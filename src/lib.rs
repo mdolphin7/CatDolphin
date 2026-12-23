@@ -1,0 +1,278 @@
+//! Durable, single-user accounting for local and delegated agent runs.
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, params};
+use serde::{Deserialize, Serialize};
+use std::{path::Path, time::Duration};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("run {0} does not exist")]
+    Missing(i64),
+    #[error("run {0} has already ended")]
+    Closed(i64),
+    #[error("finish the active children of run {0} first")]
+    ActiveChildren(i64),
+    #[error("call ID already recorded with different usage")]
+    Conflict,
+    #[error("unsupported ledger schema version {0}")]
+    Version(i64),
+    #[error(transparent)]
+    Db(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub call_id: String,
+    pub model: String,
+    /// Includes any cached input. Never add cached tokens to this number.
+    pub input: u32,
+    pub output: u32,
+    pub cached: u32,
+    pub cost_microusd: Option<u64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Event {
+    Started { label: String, parent: Option<i64> },
+    Usage(Usage),
+    Finished { outcome: Outcome },
+}
+#[derive(Debug, Serialize)]
+pub struct Entry {
+    pub seq: i64,
+    pub at: String,
+    pub run_id: i64,
+    #[serde(flatten)]
+    pub event: Event,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Totals {
+    pub calls: u64,
+    pub input: u64,
+    pub output: u64,
+    pub cached: u64,
+    pub known_cost_microusd: u64,
+    pub unpriced_calls: u64,
+}
+#[derive(Debug, Serialize)]
+pub struct Run {
+    pub id: i64,
+    pub label: String,
+    pub parent: Option<i64>,
+    pub state: String,
+    pub usage: Totals,
+}
+#[derive(Debug, Default, Serialize)]
+pub struct Status {
+    pub runs: Vec<Run>,
+    pub active: usize,
+    pub active_children: usize,
+    pub runs_without_usage: usize,
+    pub totals: Totals,
+}
+
+pub struct Ledger(Connection);
+
+fn check_text(s: &str) -> Result<()> {
+    if s.trim().is_empty() || s.len() > 256 || s.chars().any(char::is_control) {
+        return Err(Error::Invalid(
+            "expected 1–256 bytes of nonblank text without control characters",
+        ));
+    }
+    Ok(())
+}
+fn state(db: &Connection, id: i64) -> Result<String> {
+    db.query_row("SELECT state FROM runs WHERE id=?", [id], |r| r.get(0))
+        .optional()?
+        .ok_or(Error::Missing(id))
+}
+fn running(db: &Connection, id: i64) -> Result<()> {
+    if state(db, id)? != "running" {
+        return Err(Error::Closed(id));
+    }
+    Ok(())
+}
+fn append(db: &Connection, id: i64, event: &Event) -> Result<()> {
+    db.execute(
+        "INSERT INTO events(run_id,payload) VALUES (?,?)",
+        params![id, serde_json::to_string(event)?],
+    )?;
+    Ok(())
+}
+impl Ledger {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let mut db = Connection::open(path)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        let tx = db.transaction_with_behavior(Immediate)?;
+        match tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
+            0 => {
+                let occupied: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if occupied {
+                    return Err(Error::Invalid("refusing to initialize a nonempty database"));
+                }
+                tx.execute_batch(include_str!("schema.sql"))?;
+            }
+            1 => {}
+            v => return Err(Error::Version(v)),
+        }
+        tx.commit()?;
+        Ok(Self(db))
+    }
+    pub fn start(&mut self, label: &str, parent: Option<i64>) -> Result<i64> {
+        check_text(label)?;
+        let tx = self.0.transaction_with_behavior(Immediate)?;
+        if let Some(id) = parent {
+            running(&tx, id)?;
+        }
+        tx.execute(
+            "INSERT INTO runs(label,parent) VALUES (?,?)",
+            params![label, parent],
+        )?;
+        let id = tx.last_insert_rowid();
+        append(
+            &tx,
+            id,
+            &Event::Started {
+                label: label.into(),
+                parent,
+            },
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+    /// Returns false for a replay, including a retry after the run ended.
+    pub fn record(&mut self, id: i64, usage: Usage) -> Result<bool> {
+        check_text(&usage.call_id)?;
+        check_text(&usage.model)?;
+        if usage.cached > usage.input {
+            return Err(Error::Invalid("cached tokens exceed input"));
+        }
+        if usage.cost_microusd.is_some_and(|v| v > 1_000_000_000_000) {
+            return Err(Error::Invalid("cost exceeds 1 million USD per call"));
+        }
+        let tx = self.0.transaction_with_behavior(Immediate)?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT payload FROM events WHERE run_id=? AND call_id=?",
+                params![id, usage.call_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(payload) = existing {
+            return match serde_json::from_str(&payload)? {
+                Event::Usage(previous) if previous == usage => Ok(false),
+                _ => Err(Error::Conflict),
+            };
+        }
+        running(&tx, id)?;
+        append(&tx, id, &Event::Usage(usage))?;
+        tx.commit()?;
+        Ok(true)
+    }
+    pub fn finish(&mut self, id: i64, outcome: Outcome) -> Result<()> {
+        let tx = self.0.transaction_with_behavior(Immediate)?;
+        running(&tx, id)?;
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE parent=? AND state='running')",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(Error::ActiveChildren(id));
+        }
+        let name = match outcome {
+            Outcome::Succeeded => "succeeded",
+            Outcome::Failed => "failed",
+            Outcome::Cancelled => "cancelled",
+        };
+        tx.execute("UPDATE runs SET state=? WHERE id=?", params![name, id])?;
+        append(&tx, id, &Event::Finished { outcome })?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn events(&self, after: i64, limit: u32) -> Result<Vec<Entry>> {
+        if after < 0 || !(1..=1000).contains(&limit) {
+            return Err(Error::Invalid(
+                "after must be nonnegative and limit must be 1–1000",
+            ));
+        }
+        let mut stmt = self
+            .0
+            .prepare("SELECT seq,at,run_id,payload FROM events WHERE seq>? ORDER BY seq LIMIT ?")?;
+        let mut rows = stmt.query(params![after, limit])?;
+        let mut entries = vec![];
+        while let Some(row) = rows.next()? {
+            entries.push(Entry {
+                seq: row.get(0)?,
+                at: row.get(1)?,
+                run_id: row.get(2)?,
+                event: serde_json::from_str(&row.get::<_, String>(3)?)?,
+            })
+        }
+        Ok(entries)
+    }
+    pub fn status(&self) -> Result<Status> {
+        let mut stmt = self.0.prepare(
+            "SELECT r.id,r.label,r.parent,r.state,COUNT(e.call_id),
+            COALESCE(SUM(payload ->> 'input'),0),COALESCE(SUM(payload ->> 'output'),0),
+            COALESCE(SUM(payload ->> 'cached'),0),COALESCE(SUM(payload ->> 'cost_microusd'),0),
+            COUNT(e.call_id)-COUNT(payload ->> 'cost_microusd')
+            FROM runs r LEFT JOIN events e ON r.id=e.run_id AND e.call_id IS NOT NULL
+            GROUP BY r.id ORDER BY r.id",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut s = Status::default();
+        while let Some(r) = rows.next()? {
+            let run = Run {
+                id: r.get(0)?,
+                label: r.get(1)?,
+                parent: r.get(2)?,
+                state: r.get(3)?,
+                usage: Totals {
+                    calls: r.get(4)?,
+                    input: r.get(5)?,
+                    output: r.get(6)?,
+                    cached: r.get(7)?,
+                    known_cost_microusd: r.get(8)?,
+                    unpriced_calls: r.get(9)?,
+                },
+            };
+            if run.state == "running" {
+                s.active += 1;
+                s.active_children += usize::from(run.parent.is_some());
+            }
+            let u = &run.usage;
+            s.runs_without_usage += usize::from(u.calls == 0);
+            s.totals.calls += u.calls;
+            s.totals.input += u.input;
+            s.totals.output += u.output;
+            s.totals.cached += u.cached;
+            s.totals.known_cost_microusd = s
+                .totals
+                .known_cost_microusd
+                .checked_add(u.known_cost_microusd)
+                .ok_or(Error::Invalid("cost total overflow"))?;
+            s.totals.unpriced_calls += u.unpriced_calls;
+            s.runs.push(run);
+        }
+        Ok(s)
+    }
+}
