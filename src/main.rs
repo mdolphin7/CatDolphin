@@ -1,9 +1,10 @@
+mod ask;
 use catdolphin::{Ledger, Outcome, Status, Usage};
 use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
-#[command(version, about = "Track local agent runs and reported usage")]
+#[command(version, about = "Ask a local model about a file and track agent runs")]
 struct Cli {
     /// SQLite file (defaults to the user's local data directory).
     #[arg(long, global = true, env = "CATD_DB", hide_env_values = true)]
@@ -16,6 +17,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Ask a loopback model about a single file with checked source citations.
+    Ask(ask::Ask),
     /// Register a run. This does not execute a prompt.
     Start {
         label: String,
@@ -106,6 +109,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut ledger = Ledger::open(path)?;
     let result = match cli.command {
+        Command::Ask(ask) => return ask.execute(&mut ledger, cli.json),
         Command::Start { label, parent } => {
             let id = ledger.start(&label, parent)?;
             if !cli.json {

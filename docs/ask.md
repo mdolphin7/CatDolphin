@@ -1,0 +1,37 @@
+# Ask about one file
+
+Give CatDolphin a question and one local text file. The model chooses what to inspect in a bounded loop. The host attaches the numbered source excerpts to the final answer so you can check the reasoning yourself.
+
+## Try it
+
+Start a trusted OpenAI-compatible server with a local instruction model that supports JSON object responses. For example, if Ollama already serves a model named qwen3:8b on the default port, run this from the repository root.
+
+```bash
+cargo run --locked -- ask "What must happen before a parent can finish?" --file README.md --model qwen3:8b
+```
+
+Supply your own model name and use `--port` if needed. The endpoint is fixed to HTTP on 127.0.0.1, port 11434 by default, at `/v1/chat/completions`. The client ignores proxy settings, rejects redirects and sends no API keys. Use a service you trust. The service can log requests or forward them elsewhere. Anyone able to read local command arguments may see your question. The selected file, including the target of any symlink, must be safe to share with that service.
+
+If you have no model installed, `cargo test --locked --test ask` runs the protocol tests against a temporary loopback server with scripted responses.
+
+## Protocol
+
+The first request contains the question and tool instructions. The server returns a JSON string in `choices[0].message.content`. The following example takes two turns.
+
+```json
+{"action":"find","needle":"timeout_secs"}
+```
+
+For a matching line 12, the host returns a numbered excerpt to the model. The model can inspect more lines with `{"action":"read","start":12}` or answer using that evidence.
+
+```json
+{"action":"answer","text":"The timeout is configurable.","lines":[12]}
+```
+
+- Only the caller chooses a path. The controller takes one snapshot of a regular UTF-8 file up to 256 KiB. The model can inspect any part of it, but cannot request a different file, write files, or run commands.
+- Each observation includes up to eight lines and at most 512 Unicode characters per line. Search is literal and case-sensitive. On long lines the excerpt can start at the match. Citations refer to the most recently returned excerpt for a line.
+- The host rejects missing, blank and unobserved citations. A valid citation proves that a line was shown. Check whether the quoted evidence supports the claim.
+- Defaults are six calls and 90 seconds for the loop. Use `--max-steps` (1–12) and `--timeout-secs` (1–600). The timeout bounds model requests across the loop. File loading, SQLite lock waits and cleanup can take additional time. The client requests 512 output tokens per call and rejects response bodies over 64 KiB. These limits do not enforce a provider billing cap.
+- Ctrl+C during a request cancels the local run. A disconnected server may keep generating. A killed process can leave an unfinished run. After confirming it stopped, close it using `catd finish ID cancelled`.
+
+Use `--json` for the run ID, step count, number of responses without usage, answer and evidence. Only reported token counts appear in ledger totals. If cache details are absent the recorded cached count defaults to zero. Cost stays unpriced. The CLI records the label `ask` and model usage without saving questions, file paths, answers or excerpts in the ledger.
