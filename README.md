@@ -40,3 +40,17 @@ cargo test --locked
 ```
 
 [Phase 0 acceptance criteria](docs/phase-0.md) · [Design and roadmap](docs/architecture.md) · [Apache 2.0](LICENSE)
+
+### Coverage and review
+
+The Ubuntu check runs the tests under LLVM instrumentation and fails below 85% line coverage of production code. Test files are excluded. Download the Cobertura report from the **rust-coverage** artifact. A separate job also attempts to publish it to GitHub Code Quality for same-repository PRs and main. The local threshold applies even when publication is unavailable. LLVM and Cobertura can count executable lines differently.
+
+To reproduce the threshold with stable Rust, run the following from the repository root.
+
+```bash
+rustup component add llvm-tools-preview
+cargo install --locked cargo-llvm-cov --version 0.9.4
+cargo llvm-cov --locked --ignore-filename-regex '(^|/)tests/' --fail-under-lines 85
+```
+
+Review [the contribution guidelines](AGENTS.md) before submitting changes.
