@@ -61,11 +61,14 @@ fn display(s: &Status) {
         s.active, s.active_children, s.runs_without_usage
     );
     for run in &s.runs {
-        let usage = if run.usage.calls == 0 {
+        let mut usage = if run.usage.calls == 0 {
             "unknown".into()
         } else {
             format!("{} in / {} out", run.usage.input, run.usage.output)
         };
+        if run.usage.unreported_calls > 0 {
+            usage.push_str(&format!(" · {} missing usage", run.usage.unreported_calls));
+        }
         let parent = run.parent.map(|p| format!(" ← #{p}")).unwrap_or_default();
         println!(
             "#{}{}  {:<10}  {}  [{}]",
@@ -73,6 +76,12 @@ fn display(s: &Status) {
         );
     }
     let t = &s.totals;
+    if t.unreported_calls > 0 {
+        println!(
+            "Usage unavailable for {} additional response(s)",
+            t.unreported_calls
+        );
+    }
     if t.calls > 0 {
         println!(
             "Reported: {} calls · {} input ({} cached) · {} output",

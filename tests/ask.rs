@@ -190,6 +190,10 @@ fn missing_usage_and_text_controls() {
     );
     assert!(out.status.success());
     assert_eq!(s.totals.calls, 1);
+    assert_eq!(s.totals.unreported_calls, 1);
+    assert_eq!(s.runs[0].usage.unreported_calls, 1);
+    assert_eq!(s.totals.unpriced_calls, 1);
+    assert_eq!(s.totals.input, 21);
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "a b\nL1  a b\n");
 }
 #[test]
@@ -315,4 +319,16 @@ fn incomplete_choices_cannot_finish_a_run_even_with_valid_json() {
         assert_eq!(status.totals.calls, 2);
         assert_eq!(status.runs[0].state, "failed");
     }
+}
+
+#[test]
+fn failed_action_keeps_missing_usage_after_reopening() {
+    let body = json!({"choices":[{"message":{"content":"invalid"}}]});
+    let (out, status, _) = simulate("sample", vec![body.to_string()], &[]);
+    assert!(!out.status.success());
+    assert_eq!(status.runs[0].state, "failed");
+    assert_eq!(status.runs_without_usage, 1);
+    assert_eq!(status.totals.unreported_calls, 1);
+    assert_eq!(status.totals.calls, 0);
+    assert_eq!(status.totals.unpriced_calls, 0);
 }

@@ -51,7 +51,8 @@ fn runs_and_costs_survive_reopening() {
     assert!(matches!(
         page[0].event,
         Event::Finished {
-            outcome: Outcome::Failed
+            outcome: Outcome::Failed,
+            unreported_calls: None
         }
     ));
     assert_eq!(db.events(7, 5).unwrap().len(), 1);

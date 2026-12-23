@@ -46,9 +46,16 @@ pub struct Usage {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
-    Started { label: String, parent: Option<i64> },
+    Started {
+        label: String,
+        parent: Option<i64>,
+    },
     Usage(Usage),
-    Finished { outcome: Outcome },
+    Finished {
+        outcome: Outcome,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unreported_calls: Option<u32>,
+    },
 }
 #[derive(Debug, Serialize)]
 pub struct Entry {
@@ -61,7 +68,10 @@ pub struct Entry {
 
 #[derive(Debug, Default, Serialize)]
 pub struct Totals {
+    /// Calls with actual usage observations.
     pub calls: u64,
+    /// Additional responses explicitly counted as missing usage at finish.
+    pub unreported_calls: u64,
     pub input: u64,
     pub output: u64,
     pub cached: u64,
@@ -189,6 +199,17 @@ impl Ledger {
         Ok(true)
     }
     pub fn finish(&mut self, id: i64, outcome: Outcome) -> Result<()> {
+        self.finish_with_usage_gaps(id, outcome, None)
+    }
+
+    /// Persist known gaps in the same transaction as the terminal state.
+    /// None means the caller did not track missing responses.
+    pub fn finish_with_usage_gaps(
+        &mut self,
+        id: i64,
+        outcome: Outcome,
+        unreported_calls: Option<u32>,
+    ) -> Result<()> {
         let tx = self.0.transaction_with_behavior(Immediate)?;
         running(&tx, id)?;
         if tx.query_row(
@@ -204,7 +225,14 @@ impl Ledger {
             Outcome::Cancelled => "cancelled",
         };
         tx.execute("UPDATE runs SET state=? WHERE id=?", params![name, id])?;
-        append(&tx, id, &Event::Finished { outcome })?;
+        append(
+            &tx,
+            id,
+            &Event::Finished {
+                outcome,
+                unreported_calls,
+            },
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -234,8 +262,9 @@ impl Ledger {
             "SELECT r.id,r.label,r.parent,r.state,COUNT(e.call_id),
             COALESCE(SUM(payload ->> 'input'),0),COALESCE(SUM(payload ->> 'output'),0),
             COALESCE(SUM(payload ->> 'cached'),0),COALESCE(SUM(payload ->> 'cost_microusd'),0),
-            COUNT(e.call_id)-COUNT(payload ->> 'cost_microusd')
-            FROM runs r LEFT JOIN events e ON r.id=e.run_id AND e.call_id IS NOT NULL
+            COUNT(e.call_id)-COUNT(payload ->> 'cost_microusd'),
+            COALESCE(SUM(payload ->> 'unreported_calls'),0)
+            FROM runs r LEFT JOIN events e ON r.id=e.run_id
             GROUP BY r.id ORDER BY r.id",
         )?;
         let mut rows = stmt.query([])?;
@@ -253,6 +282,7 @@ impl Ledger {
                     cached: r.get(7)?,
                     known_cost_microusd: r.get(8)?,
                     unpriced_calls: r.get(9)?,
+                    unreported_calls: r.get(10)?,
                 },
             };
             if run.state == "running" {
@@ -262,6 +292,7 @@ impl Ledger {
             let u = &run.usage;
             s.runs_without_usage += usize::from(u.calls == 0);
             s.totals.calls += u.calls;
+            s.totals.unreported_calls += u.unreported_calls;
             s.totals.input += u.input;
             s.totals.output += u.output;
             s.totals.cached += u.cached;
