@@ -190,6 +190,10 @@ fn missing_usage_and_text_controls() {
     );
     assert!(out.status.success());
     assert_eq!(s.totals.calls, 1);
+    assert_eq!(s.totals.unreported_calls, 1);
+    assert_eq!(s.runs[0].usage.unreported_calls, 1);
+    assert_eq!(s.totals.unpriced_calls, 1);
+    assert_eq!(s.totals.input, 21);
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "a b\nL1  a b\n");
 }
 #[test]
@@ -314,5 +318,47 @@ fn incomplete_choices_cannot_finish_a_run_even_with_valid_json() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("incomplete model choice"));
         assert_eq!(status.totals.calls, 2);
         assert_eq!(status.runs[0].state, "failed");
+    }
+}
+
+#[test]
+fn failed_action_keeps_missing_usage_after_reopening() {
+    let body = json!({"choices":[{"message":{"content":"invalid"}}]});
+    let (out, status, _) = simulate("sample", vec![body.to_string()], &[]);
+    assert!(!out.status.success());
+    assert_eq!(status.runs[0].state, "failed");
+    assert_eq!(status.runs_without_usage, 1);
+    assert_eq!(status.totals.unreported_calls, 1);
+    assert_eq!(status.totals.calls, 0);
+    assert_eq!(status.totals.unpriced_calls, 0);
+}
+
+#[test]
+fn partial_usage_does_not_discard_a_valid_answer_or_invent_zero_counts() {
+    let mut read: Value = serde_json::from_str(&reply(json!({"action":"read","start":1}))).unwrap();
+    read["usage"] = json!({"prompt_tokens":0,"completion_tokens":0});
+    let mut answer: Value =
+        serde_json::from_str(&reply(json!({"action":"answer","text":"42","lines":[1]}))).unwrap();
+    for partial in [
+        json!({}),
+        json!({"prompt_tokens":21}),
+        json!({"completion_tokens":4,"prompt_tokens":null}),
+    ] {
+        answer["usage"] = partial;
+        let (out, status, _) = simulate(
+            "limit = 42",
+            vec![read.to_string(), answer.to_string()],
+            &["--json"],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(result["unreported_calls"], 1);
+        assert_eq!(status.totals.unreported_calls, 1);
+        assert_eq!(status.totals.calls, 1);
+        assert_eq!((status.totals.input, status.totals.output), (0, 0));
     }
 }

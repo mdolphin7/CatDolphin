@@ -101,3 +101,32 @@ fn text_output_distinguishes_prices_and_retries() {
     assert!(status.contains("1 unpriced"));
     assert!(run(&["events", "--after", "2"]).contains("second"));
 }
+
+#[test]
+fn known_usage_gaps_are_counted_once_per_run() {
+    use catdolphin::{Ledger, Outcome};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger");
+    let mut ledger = Ledger::open(&db).unwrap();
+    for missing in [Some(1), Some(2), Some(0), None] {
+        let id = ledger.start("fixture", None).unwrap();
+        ledger
+            .finish_with_usage_gaps(id, Outcome::Cancelled, missing)
+            .unwrap();
+    }
+    drop(ledger);
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .env("CATD_DB", &db)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let status = run(&["status"]);
+    assert!(status.contains("Usage unavailable for 3 additional response(s)"));
+    let events: Value = serde_json::from_str(&run(&["events", "--json"])).unwrap();
+    assert_eq!(events[5]["unreported_calls"], 0);
+    assert!(events[7].get("unreported_calls").is_none());
+}

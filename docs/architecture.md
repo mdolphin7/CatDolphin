@@ -6,7 +6,7 @@ One local controller owns the record of delegated work. The public Rust interfac
 
 The SQLite database stores current run states and a journal. Each command acquires a write transaction before checking the state, so concurrent clients cannot both win a conflicting transition. A unique run and call pair prevents double billing. An event insertion failure rolls back the command. Status aggregates the recorded calls in a single snapshot. This favors a simple auditable design over fast queries on large histories. Benchmark before caching totals.
 
-The storage format uses SQLite user version 1. Unknown versions fail closed. The journal is an application log, with no tamper protection. The local owner is trusted. A network adapter will need authentication, authorization, scoped access and independent validation of results. A successful run records the caller's report. It cannot grant permission to send, publish or execute anything.
+New ledgers start at SQLite user version 1. The first missing usage event or positive gap summary marks the ledger as version 2 in the same transaction. Older clients then refuse to reopen it to prevent inaccurate totals. Unknown versions fail closed. The journal is an application log, with no tamper protection. The local owner is trusted. A network adapter will need authentication, authorization, scoped access and independent validation of results. A successful run records the caller's report. It cannot grant permission to send, publish or execute anything.
 
 ## Roadmap
 

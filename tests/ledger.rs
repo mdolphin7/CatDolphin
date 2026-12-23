@@ -5,6 +5,13 @@ use std::{
     thread,
 };
 
+fn ledger_version(path: &std::path::Path) -> i64 {
+    Connection::open(path)
+        .unwrap()
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap()
+}
+
 fn sample(key: &str) -> Usage {
     Usage {
         call_id: key.into(),
@@ -51,7 +58,8 @@ fn runs_and_costs_survive_reopening() {
     assert!(matches!(
         page[0].event,
         Event::Finished {
-            outcome: Outcome::Failed
+            outcome: Outcome::Failed,
+            unreported_calls: None
         }
     ));
     assert_eq!(db.events(7, 5).unwrap().len(), 1);
@@ -138,7 +146,11 @@ fn journal_failure_rolls_back_state() {
     let mut db = Ledger::open(&path).unwrap();
     let id = db.start("one", None).unwrap();
     Connection::open(&path).unwrap().execute_batch("CREATE TRIGGER fail BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'simulated failure'); END;").unwrap();
-    assert!(db.finish(id, Outcome::Succeeded).is_err());
+    assert!(
+        db.finish_with_usage_gaps(id, Outcome::Succeeded, Some(1))
+            .is_err()
+    );
+    assert_eq!(ledger_version(&path), 1);
     assert!(db.start("two", None).is_err());
     assert_eq!(db.status().unwrap().active, 1);
     assert_eq!(db.events(0, 100).unwrap().len(), 1);
@@ -170,5 +182,62 @@ fn never_initialize_an_unrelated_database() {
         sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
         0
+    );
+}
+
+#[test]
+fn missing_usage_survives_an_unfinished_run_and_deduplicates_replays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("db");
+    let mut ledger = Ledger::open(&path).unwrap();
+    let id = ledger.start("ask", None).unwrap();
+    let missing = |db: &mut Ledger| db.record_missing(id, "1".into(), "fixture".into());
+    assert_eq!(ledger_version(&path), 1);
+    assert!(missing(&mut ledger).unwrap());
+    drop(ledger);
+    assert_eq!(ledger_version(&path), 2);
+
+    let mut ledger = Ledger::open(&path).unwrap();
+    let s = ledger.status().unwrap();
+    assert_eq!(s.active, 1);
+    assert_eq!(s.totals.unreported_calls, 1);
+    assert_eq!((s.totals.calls, s.totals.unpriced_calls), (0, 0));
+    assert!(!missing(&mut ledger).unwrap());
+    assert!(matches!(
+        ledger.record(id, sample("1")),
+        Err(Error::Conflict)
+    ));
+    ledger.record(id, sample("2")).unwrap();
+    ledger
+        .finish_with_usage_gaps(id, Outcome::Cancelled, Some(1))
+        .unwrap();
+    assert!(!missing(&mut ledger).unwrap());
+    let s = ledger.status().unwrap();
+    assert_eq!((s.totals.calls, s.totals.unreported_calls), (1, 1));
+    assert_eq!(s.totals.input, 100);
+    assert_eq!(ledger.events(0, 10).unwrap().len(), 4);
+}
+
+#[test]
+fn summary_only_promotes_the_ledger_for_positive_gaps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("db");
+    for (summary, expected) in [(None, 1), (Some(0), 1), (Some(2), 2), (None, 2)] {
+        let mut ledger = Ledger::open(&path).unwrap();
+        let id = ledger.start("summary", None).unwrap();
+        ledger
+            .finish_with_usage_gaps(id, Outcome::Succeeded, summary)
+            .unwrap();
+        drop(ledger);
+        assert_eq!(ledger_version(&path), expected);
+    }
+    assert_eq!(
+        Ledger::open(path)
+            .unwrap()
+            .status()
+            .unwrap()
+            .totals
+            .unreported_calls,
+        2
     );
 }

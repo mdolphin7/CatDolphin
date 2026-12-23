@@ -34,4 +34,10 @@ For a matching line 12, the host returns a numbered excerpt to the model. The mo
 - Defaults are six calls and 90 seconds for the loop. Use `--max-steps` (1–12) and `--timeout-secs` (1–600). The timeout bounds model requests across the loop. File loading, SQLite lock waits and cleanup can take additional time. The client requests 512 output tokens per call and rejects response bodies over 64 KiB. These limits do not enforce a provider billing cap.
 - Ctrl+C during a request cancels the local run. A disconnected server may keep generating. A killed process can leave an unfinished run. After confirming it stopped, close it using `catd finish ID cancelled`.
 
-Use `--json` for the run ID, step count, number of responses without usage, answer and evidence. Only reported token counts appear in ledger totals. If cache details are absent the recorded cached count defaults to zero. Cost stays unpriced. The CLI records the label `ask` and model usage without saving questions, file paths, answers or excerpts in the ledger.
+## Usage accounting
+
+Use `--json` for the run ID, step count, number of responses without complete usage, answer and evidence. Both `prompt_tokens` and `completion_tokens` must be present and non-null for a response to contribute to totals. Zero counts are valid. Missing either counter leaves the whole response unreported, even if the other counter is known. The answer can still be used. If cache details are absent the recorded cached count defaults to zero. Cost stays unpriced.
+
+Each decoded response without complete usage produces a `usage_missing` event before the next model request. Committed events survive even if the process exits before the run is closed. Inspect the per-run and aggregate `unreported_calls` in `catd status --json`. This count is separate from reported calls with unknown prices. An optional summary on a finish event is a total. The ledger takes the larger of the summary and observed gap count to avoid double counting. Close older clients before upgrading. After the first missing usage event or positive gap summary, older clients will refuse to reopen this ledger. Requests interrupted before a response is decoded are outside both counts.
+
+The CLI records the label `ask` and model usage without saving questions, file paths, answers or excerpts in the ledger.
