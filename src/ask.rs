@@ -138,14 +138,13 @@ impl Ask {
             return Err("expected 1 byte to 256 KiB of UTF-8".into());
         }
         let id = ledger.start("ask", None)?;
-        let mut unreported_calls = 0;
-        let answer = self.solve(ledger, id, &data, &mut unreported_calls);
+        let answer = self.solve(ledger, id, &data);
         let outcome = match &answer {
             Ok(Some(_)) => Outcome::Succeeded,
             Ok(None) => Outcome::Cancelled,
             Err(_) => Outcome::Failed,
         };
-        ledger.finish_with_usage_gaps(id, outcome, Some(unreported_calls))?;
+        ledger.finish(id, outcome)?;
         let answer = answer?.ok_or("interrupted")?;
         if as_json {
             println!("{}", serde_json::to_string(&answer)?)
@@ -163,13 +162,7 @@ impl Ask {
         }
         Ok(())
     }
-    fn solve(
-        &self,
-        ledger: &mut Ledger,
-        id: i64,
-        data: &str,
-        unreported_calls: &mut u32,
-    ) -> Result<Option<Answer>> {
+    fn solve(&self, ledger: &mut Ledger, id: i64, data: &str) -> Result<Option<Answer>> {
         let rt = Builder::new_current_thread().enable_all().build()?;
         let interrupt = tokio::signal::ctrl_c();
         tokio::pin!(interrupt);
@@ -188,6 +181,7 @@ impl Ask {
             json!({"role":"user","content":self.question}),
         ];
         let deadline = Instant::now() + Duration::from_secs(self.timeout_secs);
+        let mut unreported_calls = 0;
         for step in 1..=self.max_steps {
             let body = Request {
                 model: &self.model,
@@ -230,8 +224,8 @@ impl Ask {
                         cost_microusd: None,
                     },
                 )?;
-            } else {
-                *unreported_calls += 1;
+            } else if ledger.record_missing(id, step.to_string(), self.model.clone())? {
+                unreported_calls += 1;
             }
             let choice = response.choices.get(0).ok_or("missing model choice")?;
             // Some local servers omit this field. An explicit non-stop result
@@ -266,7 +260,7 @@ impl Ask {
                     return Ok(Some(Answer {
                         run_id: id,
                         steps: step,
-                        unreported_calls: *unreported_calls,
+                        unreported_calls,
                         text,
                         evidence: source.citations(lines)?,
                     }));

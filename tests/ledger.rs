@@ -173,3 +173,42 @@ fn never_initialize_an_unrelated_database() {
         0
     );
 }
+
+#[test]
+fn missing_usage_survives_an_unfinished_run_and_deduplicates_replays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("db");
+    let mut ledger = Ledger::open(&path).unwrap();
+    let id = ledger.start("ask", None).unwrap();
+    let missing = |db: &mut Ledger| db.record_missing(id, "1".into(), "fixture".into());
+    let version = || {
+        Connection::open(&path)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(version(), 1);
+    assert!(missing(&mut ledger).unwrap());
+    drop(ledger);
+    assert_eq!(version(), 2);
+
+    let mut ledger = Ledger::open(&path).unwrap();
+    let s = ledger.status().unwrap();
+    assert_eq!(s.active, 1);
+    assert_eq!(s.totals.unreported_calls, 1);
+    assert_eq!((s.totals.calls, s.totals.unpriced_calls), (0, 0));
+    assert!(!missing(&mut ledger).unwrap());
+    assert!(matches!(
+        ledger.record(id, sample("1")),
+        Err(Error::Conflict)
+    ));
+    ledger.record(id, sample("2")).unwrap();
+    ledger
+        .finish_with_usage_gaps(id, Outcome::Cancelled, Some(1))
+        .unwrap();
+    assert!(!missing(&mut ledger).unwrap());
+    let s = ledger.status().unwrap();
+    assert_eq!((s.totals.calls, s.totals.unreported_calls), (1, 1));
+    assert_eq!(s.totals.input, 100);
+    assert_eq!(ledger.events(0, 10).unwrap().len(), 4);
+}
