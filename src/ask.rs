@@ -223,9 +223,17 @@ impl Ask {
             } else {
                 unreported_calls += 1
             }
-            let content = response
-                .choices
-                .pointer("/0/message/content")
+            let choice = response.choices.get(0).ok_or("missing model choice")?;
+            // Some local servers omit this field. An explicit non-stop result
+            // can still contain parseable JSON, but cannot authorize an action.
+            if choice
+                .get("finish_reason")
+                .is_some_and(|reason| reason != "stop")
+            {
+                return Err("incomplete model choice".into());
+            }
+            let content = choice
+                .pointer("/message/content")
                 .and_then(Value::as_str)
                 .ok_or("missing model content")?;
             if content.len() > 8192 {

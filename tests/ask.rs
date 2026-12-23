@@ -295,3 +295,24 @@ fn interrupt_in_flight_marks_the_run_cancelled() {
     assert_eq!(status.runs[0].state, "cancelled");
     assert_eq!(status.totals.calls, 0);
 }
+
+#[test]
+fn incomplete_choices_cannot_finish_a_run_even_with_valid_json() {
+    let mut read: Value = serde_json::from_str(&reply(json!({"action":"read","start":1}))).unwrap();
+    read["choices"][0]["finish_reason"] = json!("stop");
+    let mut answer: Value =
+        serde_json::from_str(&reply(json!({"action":"answer","text":"42","lines":[1]}))).unwrap();
+    for reason in [json!("length"), json!("content_filter"), Value::Null] {
+        answer["choices"][0]["finish_reason"] = reason;
+        let (out, status, _) = simulate(
+            "limit = 42",
+            vec![read.to_string(), answer.to_string()],
+            &["--json"],
+        );
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("incomplete model choice"));
+        assert_eq!(status.totals.calls, 2);
+        assert_eq!(status.runs[0].state, "failed");
+    }
+}

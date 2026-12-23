@@ -16,7 +16,7 @@ If you have no model installed, `cargo test --locked --test ask` runs the protoc
 
 ## Protocol
 
-The first request contains the question and tool instructions. The server returns a JSON string in `choices[0].message.content`. The following example takes two turns.
+The first request contains the question and tool instructions. The server returns a JSON string in `choices[0].message.content`. If the server supplies `finish_reason`, it must be `stop`. The host records reported usage but rejects truncated or filtered choices before acting on them, even when the JSON is complete. The following example takes two turns.
 
 ```json
 {"action":"find","needle":"timeout_secs"}
