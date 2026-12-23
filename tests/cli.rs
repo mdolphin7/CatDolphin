@@ -60,3 +60,44 @@ fn cli_round_trip_across_processes() {
         json!([])
     );
 }
+
+#[test]
+fn text_output_distinguishes_prices_and_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .env("CATD_DB", dir.path().join("usage.sqlite3"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    run(&["start", "report"]);
+    let call = [
+        "record",
+        "1",
+        "--model",
+        "fixture",
+        "--input",
+        "9",
+        "--cached",
+        "7",
+        "--output",
+        "2",
+        "--call-id",
+    ];
+    let priced = [call.as_slice(), &["first", "--cost-microusd", "1000025"]].concat();
+    assert!(run(&priced).contains("Usage recorded"));
+    assert!(run(&priced).contains("Already recorded"));
+    run(&[call.as_slice(), &["second"]].concat());
+    let status = run(&["status"]);
+    assert!(status.contains("18 input (14 cached)"));
+    assert!(status.contains("$1.000025 USD"));
+    assert!(status.contains("1 unpriced"));
+    assert!(run(&["events", "--after", "2"]).contains("second"));
+}
