@@ -1,0 +1,174 @@
+use catdolphin::{Error, Event, Ledger, Outcome, Usage};
+use rusqlite::Connection;
+use std::{
+    sync::{Arc, Barrier},
+    thread,
+};
+
+fn sample(key: &str) -> Usage {
+    Usage {
+        call_id: key.into(),
+        model: "fixture".into(),
+        input: 100,
+        output: 20,
+        cached: 60,
+        cost_microusd: Some(125),
+    }
+}
+
+#[test]
+fn runs_and_costs_survive_reopening() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("db");
+    let mut db = Ledger::open(&path).unwrap();
+    let root = db.start("report", None).unwrap();
+    let child = db.start("research", Some(root)).unwrap();
+    let other = db.start("pending", None).unwrap();
+    db.record(root, sample("one")).unwrap();
+    let mut free = sample("two");
+    free.cost_microusd = Some(0);
+    db.record(root, free).unwrap();
+    let mut unknown = sample("one");
+    unknown.cost_microusd = None;
+    db.record(child, unknown).unwrap();
+    drop(db);
+    let mut db = Ledger::open(&path).unwrap();
+    let s = db.status().unwrap();
+    assert_eq!(
+        (s.active, s.active_children, s.runs_without_usage),
+        (3, 1, 1)
+    );
+    assert_eq!(s.runs[1].parent, Some(root));
+    assert_eq!(s.runs[2].id, other);
+    let t = s.totals;
+    assert_eq!((t.calls, t.input, t.cached, t.output), (3, 300, 180, 60));
+    assert_eq!((t.known_cost_microusd, t.unpriced_calls), (125, 1));
+    db.finish(child, Outcome::Failed).unwrap();
+    db.finish(root, Outcome::Cancelled).unwrap();
+    assert_eq!(db.status().unwrap().active, 1);
+    let page = db.events(6, 1).unwrap();
+    assert_eq!(page[0].seq, 7);
+    assert!(matches!(
+        page[0].event,
+        Event::Finished {
+            outcome: Outcome::Failed
+        }
+    ));
+    assert_eq!(db.events(7, 5).unwrap().len(), 1);
+    assert!(db.events(8, 99).unwrap().is_empty());
+    assert!(db.events(-1, 1).is_err());
+    assert!(db.events(0, 1001).is_err());
+}
+
+#[test]
+fn close_children_first_and_reject_late_writes() {
+    let mut db = Ledger::open(":memory:").unwrap();
+    assert!(matches!(
+        db.start("orphan", Some(42)),
+        Err(Error::Missing(42))
+    ));
+    let root = db.start("a", None).unwrap();
+    let child = db.start("b", Some(root)).unwrap();
+    assert!(matches!(
+        db.finish(root, Outcome::Succeeded),
+        Err(Error::ActiveChildren(_))
+    ));
+    db.record(child, sample("one")).unwrap();
+    db.finish(child, Outcome::Succeeded).unwrap();
+    assert!(!db.record(child, sample("one")).unwrap());
+    assert!(matches!(
+        db.record(child, sample("two")),
+        Err(Error::Closed(_))
+    ));
+    assert!(matches!(db.start("c", Some(child)), Err(Error::Closed(_))));
+    assert!(db.finish(child, Outcome::Failed).is_err());
+    db.finish(root, Outcome::Succeeded).unwrap();
+    assert_eq!(db.events(0, 100).unwrap().len(), 5);
+}
+
+#[test]
+fn invalid_observations_leave_no_event() {
+    let mut db = Ledger::open(":memory:").unwrap();
+    for label in ["  ", "bad\nlabel", &"x".repeat(257)] {
+        assert!(db.start(label, None).is_err())
+    }
+    let id = db.start("猫海豚", None).unwrap();
+    let mut bad = sample("call");
+    bad.cached = 101;
+    assert!(db.record(id, bad).is_err());
+    assert!(db.record(id, sample("")).is_err());
+    db.record(id, sample("call")).unwrap();
+    let mut conflict = sample("call");
+    conflict.output += 1;
+    assert!(matches!(db.record(id, conflict), Err(Error::Conflict)));
+    assert_eq!(db.events(0, 100).unwrap().len(), 2);
+}
+
+#[test]
+fn concurrent_delivery_only_counts_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("db");
+    let mut db = Ledger::open(&path).unwrap();
+    let id = db.start("one", None).unwrap();
+    let gate = Arc::new(Barrier::new(8));
+    let jobs: Vec<_> = (0..8)
+        .map(|_| {
+            let gate = gate.clone();
+            let path = path.clone();
+            thread::spawn(move || {
+                let mut db = Ledger::open(path).unwrap();
+                gate.wait();
+                db.record(id, sample("key")).unwrap()
+            })
+        })
+        .collect();
+    let inserted = jobs
+        .into_iter()
+        .map(|j| j.join().unwrap())
+        .filter(|&v| v)
+        .count();
+    assert_eq!(inserted, 1);
+    assert_eq!(db.status().unwrap().totals.calls, 1);
+}
+
+#[test]
+fn journal_failure_rolls_back_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("db");
+    let mut db = Ledger::open(&path).unwrap();
+    let id = db.start("one", None).unwrap();
+    Connection::open(&path).unwrap().execute_batch("CREATE TRIGGER fail BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'simulated failure'); END;").unwrap();
+    assert!(db.finish(id, Outcome::Succeeded).is_err());
+    assert!(db.start("two", None).is_err());
+    assert_eq!(db.status().unwrap().active, 1);
+    assert_eq!(db.events(0, 100).unwrap().len(), 1);
+}
+
+#[test]
+fn future_schema_is_preserved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("db");
+    let sql = Connection::open(&path).unwrap();
+    sql.pragma_update(None, "user_version", 99).unwrap();
+    assert!(matches!(Ledger::open(&path), Err(Error::Version(99))));
+    assert_eq!(
+        sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        99
+    );
+}
+
+#[test]
+fn never_initialize_an_unrelated_database() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("db");
+    let sql = Connection::open(&path).unwrap();
+    sql.execute_batch("CREATE TABLE other (id INTEGER);")
+        .unwrap();
+    assert!(matches!(Ledger::open(&path), Err(Error::Invalid(_))));
+    assert_eq!(
+        sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}

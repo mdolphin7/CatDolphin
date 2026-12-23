@@ -1,0 +1,23 @@
+[package]
+name = "catdolphin"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Local run ledger for CatDolphin"
+repository = "https://github.com/mdolphin7/CatDolphin"
+publish = false
+
+[[bin]]
+name = "catd"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive", "env"] }
+dirs = "6"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

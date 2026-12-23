@@ -1,0 +1,188 @@
+use catdolphin::{Ledger, Outcome, Status, Usage};
+use clap::{Parser, Subcommand};
+use std::{path::PathBuf, process::ExitCode};
+
+#[derive(Parser)]
+#[command(version, about = "Track local agent runs and reported usage")]
+struct Cli {
+    /// SQLite file (defaults to the user's local data directory).
+    #[arg(long, global = true, env = "CATD_DB", hide_env_values = true)]
+    db: Option<PathBuf>,
+    /// Emit machine-readable JSON on stdout.
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+#[derive(Subcommand)]
+enum Command {
+    /// Register a run. This does not execute a prompt.
+    Start {
+        label: String,
+        #[arg(long)]
+        parent: Option<i64>,
+    },
+    /// Record one model call. Reuse the same call ID for retries.
+    Record {
+        run: i64,
+        #[arg(long)]
+        call_id: String,
+        #[arg(long)]
+        model: String,
+        /// Total input tokens, including cached tokens.
+        #[arg(long)]
+        input: u32,
+        #[arg(long)]
+        output: u32,
+        #[arg(long, default_value_t = 0)]
+        cached: u32,
+        /// Cost in millionths of USD. Omit when unknown.
+        #[arg(long)]
+        cost_microusd: Option<u64>,
+    },
+    /// End a run after its children finish.
+    Finish { run: i64, outcome: Outcome },
+    /// List all runs and lifetime usage for this ledger.
+    Status,
+    /// Read the next page of the event log.
+    Events {
+        #[arg(long, default_value_t = 0)]
+        after: i64,
+        #[arg(long, default_value_t = 100)]
+        limit: u32,
+    },
+}
+fn display(s: &Status) {
+    println!(
+        "{} active ({} children) · {} runs without usage",
+        s.active, s.active_children, s.runs_without_usage
+    );
+    for run in &s.runs {
+        let usage = if run.usage.calls == 0 {
+            "unknown".into()
+        } else {
+            format!("{} in / {} out", run.usage.input, run.usage.output)
+        };
+        let parent = run.parent.map(|p| format!(" ← #{p}")).unwrap_or_default();
+        println!(
+            "#{}{}  {:<10}  {}  [{}]",
+            run.id, parent, run.state, run.label, usage
+        );
+    }
+    let t = &s.totals;
+    if t.calls > 0 {
+        println!(
+            "Reported: {} calls · {} input ({} cached) · {} output",
+            t.calls, t.input, t.cached, t.output
+        );
+        let cost = t.known_cost_microusd;
+        println!(
+            "Priced subtotal: ${}.{:06} USD · {} unpriced calls",
+            cost / 1_000_000,
+            cost % 1_000_000,
+            t.unpriced_calls
+        );
+    }
+}
+fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let path = match cli.db {
+        Some(path) => path,
+        None => dirs::data_local_dir()
+            .ok_or("no data directory, use --db")?
+            .join("catdolphin/ledger.sqlite3"),
+    };
+    if path.as_os_str().is_empty() {
+        return Err("empty database path".into());
+    }
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(dir)?;
+    }
+    let mut ledger = Ledger::open(path)?;
+    let result = match cli.command {
+        Command::Start { label, parent } => {
+            let id = ledger.start(&label, parent)?;
+            if !cli.json {
+                println!("Started run #{id}");
+                return Ok(());
+            }
+            serde_json::json!({"id":id})
+        }
+        Command::Record {
+            run,
+            call_id,
+            model,
+            input,
+            output,
+            cached,
+            cost_microusd,
+        } => {
+            let recorded = ledger.record(
+                run,
+                Usage {
+                    call_id,
+                    model,
+                    input,
+                    output,
+                    cached,
+                    cost_microusd,
+                },
+            )?;
+            if !cli.json {
+                println!(
+                    "{}",
+                    if recorded {
+                        "Usage recorded"
+                    } else {
+                        "Already recorded"
+                    }
+                );
+                return Ok(());
+            }
+            serde_json::json!({"recorded":recorded})
+        }
+        Command::Finish { run, outcome } => {
+            ledger.finish(run, outcome)?;
+            if !cli.json {
+                println!("Finished run #{run}");
+                return Ok(());
+            }
+            serde_json::json!({"id":run,"outcome":outcome})
+        }
+        Command::Status => {
+            let s = ledger.status()?;
+            if !cli.json {
+                display(&s);
+                return Ok(());
+            }
+            serde_json::to_value(s)?
+        }
+        Command::Events { after, limit } => {
+            let events = ledger.events(after, limit)?;
+            if !cli.json {
+                for e in events {
+                    println!("{} {} #{} {:?}", e.seq, e.at, e.run_id, e.event);
+                }
+                return Ok(());
+            }
+            serde_json::to_value(events)?
+        }
+    };
+    println!("{result}");
+    Ok(())
+}
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("catd: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -1,0 +1,22 @@
+# From observations to autonomy
+
+One local controller owns the record of delegated work. The public Rust interface is `Ledger`. A future Tokio executor can open a run, record each billable call once and end the run after its children settle. Keep SQLite work off asynchronous I/O threads. A future TypeScript dashboard can read status snapshots and follow the event cursor.
+
+## Operational contract
+
+The SQLite database stores current run states and a journal. Each command acquires a write transaction before checking the state, so concurrent clients cannot both win a conflicting transition. A unique run and call pair prevents double billing. An event insertion failure rolls back the command. Status aggregates the recorded calls in a single snapshot. This favors a simple auditable design over fast queries on large histories. Benchmark before caching totals.
+
+The storage format uses SQLite user version 1. Unknown versions fail closed. The journal is an application log, with no tamper protection. The local owner is trusted. A network adapter will need authentication, authorization, scoped access and independent validation of results. A successful run records the caller's report. It cannot grant permission to send, publish or execute anything.
+
+## Roadmap
+
+| Phase | Deliverable | Evidence for moving on |
+|---|---|---|
+| 0 | Local run ledger and CLI | Restart, concurrency and accounting tests |
+| 1 | Bounded agent loop and tools | Verified output on a real task under an explicit budget |
+| 2 | Memory | Relevant, scoped context survives restart and can be removed |
+| 3 | Skill learning | Held-out tasks need less intervention without quality loss |
+| 4 | Scheduled and event-driven work | Deduplicated intake, recovery, cancellation and escalation |
+| 5 | Remote workers | Independently verified results, stale replies rejected |
+| 6 | Control center | Live run tree, usage, approvals and replay |
+| 7 | Personal delegation | User-defined limits and auditable outcomes across workflows |
