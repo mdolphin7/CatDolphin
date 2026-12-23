@@ -43,7 +43,7 @@ cargo test --locked
 
 ### Coverage and review
 
-The Ubuntu check runs the tests under LLVM instrumentation and fails below 85% line coverage of production code. Test files are excluded. Download the Cobertura report from the **rust-coverage** artifact. A separate job also attempts to publish it to GitHub Code Quality for same-repository PRs and main. The local threshold applies even when publication is unavailable. LLVM and Cobertura can count executable lines differently.
+The Ubuntu check runs the tests under LLVM instrumentation and fails below 85% line coverage of production code. Test files are excluded. Download the Cobertura report from the **rust-coverage** artifact. To publish to GitHub Code Quality, first enable the service, then set the repository variable CATD_PUBLISH_COVERAGE to true. This optional job handles same-repository PRs and main. The required Ubuntu check enforces the threshold independently. PR tests run against the merge, while coverage uses the exact PR head. LLVM and Cobertura can count executable lines differently.
 
 To reproduce the threshold with stable Rust, run the following from the repository root.
 
