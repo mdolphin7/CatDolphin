@@ -1,0 +1,318 @@
+use catdolphin::{Ledger, Status};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    process::{Command, Output},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn reply(action: Value) -> String {
+    json!({"choices":[{"message":{"content":action.to_string()}}],"usage":{"prompt_tokens":21,"completion_tokens":4,"prompt_tokens_details":{"cached_tokens":7}}}).to_string()
+}
+
+fn accept(listener: &TcpListener) -> std::net::TcpStream {
+    let start = Instant::now();
+    let stream = loop {
+        match listener.accept() {
+            Ok((s, _)) => break s,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    && start.elapsed() < Duration::from_secs(8) =>
+            {
+                thread::sleep(Duration::from_millis(5))
+            }
+            Err(e) => panic!("missing model request: {e}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+    stream
+}
+
+// Each fixture runs a real CLI process against an ephemeral loopback listener.
+fn simulate(file: &str, replies: Vec<String>, args: &[&str]) -> (Output, Status, Vec<Value>) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger");
+    fs::write(dir.path().join("note.txt"), file).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let server = thread::spawn(move || {
+        let mut requests = Vec::new();
+        for reply in replies {
+            let mut stream = accept(&listener);
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut size = None;
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("POST /v1/chat/completions "));
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    size = Some(n.trim().parse::<usize>().unwrap())
+                }
+            }
+            let mut data = vec![0; size.unwrap()];
+            reader.read_exact(&mut data).unwrap();
+            requests.push(serde_json::from_slice::<Value>(&data).unwrap());
+            if reply == "stall" {
+                thread::sleep(Duration::from_millis(1250));
+                continue;
+            }
+            let status = if reply == "redirect" {
+                "302 Found\r\nLocation: http://127.0.0.1:1/"
+            } else {
+                "200 OK"
+            };
+            write!(stream,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",reply.len(),reply).unwrap();
+        }
+        requests
+    });
+    let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(dir.path())
+        .env("CATD_DB", &db)
+        .args([
+            "ask",
+            "What is the limit?",
+            "--file",
+            "note.txt",
+            "--model",
+            "fixture",
+            "--port",
+            &port.to_string(),
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("note.txt")).unwrap(),
+        file
+    );
+    (out, Ledger::open(db).unwrap().status().unwrap(), requests)
+}
+#[test]
+fn evidence_is_copied_from_observed_source_only() {
+    let file = "private unrelated text\nlimit = 42\n";
+    let (out, s, requests) = simulate(
+        file,
+        vec![
+            reply(json!({"action":"find","needle":"limit ="})),
+            reply(json!({"action":"answer","text":"42","lines":[2]})),
+        ],
+        &["--json"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        answer["evidence"],
+        json!([{"line":2,"excerpt":"limit = 42"}])
+    );
+    assert_eq!(answer["steps"], 2);
+    assert_eq!(answer["unreported_calls"], 0);
+    assert!(!requests[0].to_string().contains("limit = 42"));
+    assert!(!requests[1].to_string().contains("private unrelated text"));
+    assert!(requests[1].to_string().contains("limit = 42"));
+    assert_eq!(
+        (
+            s.totals.calls,
+            s.totals.input,
+            s.totals.cached,
+            s.totals.output
+        ),
+        (2, 42, 14, 8)
+    );
+    assert_eq!(s.runs[0].state, "succeeded");
+}
+#[test]
+fn no_unseen_line_or_unapproved_action() {
+    for action in [
+        json!({"action":"answer","text":"unsourced","lines":[1]}),
+        json!({"action":"read","start":1,"path":"other"}),
+        json!({"action":"read","start":0}),
+        json!({"action":"find","needle":" "}),
+        json!({"action":"write"}),
+    ] {
+        let (out, s, _) = simulate("a", vec![reply(action)], &[]);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert_eq!(s.runs[0].state, "failed");
+        assert_eq!(s.totals.calls, 1);
+    }
+}
+#[test]
+fn budgets_and_protocol_errors_close_the_run() {
+    for (body, expected) in [
+        (reply(json!({"action":"read","start":1})), "step budget"),
+        ("redirect".into(), "HTTP 302"),
+        ("stall".into(), "time budget"),
+        ("x".repeat(65537), "too large"),
+        ("private error".into(), "invalid completion"),
+    ] {
+        let (out, s, _) = simulate(
+            "hello",
+            vec![body],
+            &["--max-steps", "1", "--timeout-secs", "1"],
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(expected), "{err}");
+        assert!(!err.contains("private error"));
+        assert!(!out.status.success());
+        assert_eq!(s.active, 0);
+        assert_eq!(s.runs[0].state, "failed");
+    }
+}
+#[test]
+fn missing_usage_and_text_controls() {
+    let mut first: Value =
+        serde_json::from_str(&reply(json!({"action":"read","start":1}))).unwrap();
+    first["usage"] = Value::Null;
+    let (out, s, _) = simulate(
+        "a\tb",
+        vec![
+            first.to_string(),
+            reply(json!({"action":"answer","text":"a\nb","lines":[1]})),
+        ],
+        &[],
+    );
+    assert!(out.status.success());
+    assert_eq!(s.totals.calls, 1);
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "a b\nL1  a b\n");
+}
+#[test]
+fn invalid_source_never_opens_a_run() {
+    for value in [String::new(), "x".repeat(262145)] {
+        let (out, s, _) = simulate(&value, vec![], &[]);
+        assert!(!out.status.success());
+        assert!(s.runs.is_empty());
+    }
+}
+
+#[test]
+fn malformed_choice_preserves_reported_cost_inputs() {
+    let body = json!({"choices":[{"message":{"content":null}}],"usage":{"prompt_tokens":123,"completion_tokens":4}});
+    let (out, s, _) = simulate("a", vec![body.to_string()], &[]);
+    assert!(!out.status.success());
+    assert_eq!(s.totals.input, 123);
+    assert_eq!(s.runs[0].state, "failed");
+}
+
+#[test]
+fn long_unicode_lines_keep_the_search_match_and_excerpts_are_bounded() {
+    let file = format!("{}needle{}", "猫".repeat(900), "🐬".repeat(900));
+    let (out, _, _) = simulate(
+        &file,
+        vec![
+            reply(json!({"action":"find","needle":"needle"})),
+            reply(json!({"action":"answer","text":"match","lines":[1]})),
+        ],
+        &["--json"],
+    );
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let excerpt = answer["evidence"][0]["excerpt"].as_str().unwrap();
+    assert_eq!(excerpt.chars().count(), 512);
+    assert!(excerpt.starts_with("needle"));
+}
+
+#[test]
+fn read_does_not_disclose_a_ninth_line() {
+    let (out, _, requests) = simulate(
+        "a\nb\nc\nd\ne\nf\ng\nh\nPRIVATE",
+        vec![
+            reply(json!({"action":"read","start":1})),
+            reply(json!({"action":"answer","text":"guess","lines":[9]})),
+        ],
+        &[],
+    );
+    assert!(!out.status.success());
+    assert!(!requests[1].to_string().contains("PRIVATE"));
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupt_in_flight_marks_the_run_cancelled() {
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger");
+    fs::write(dir.path().join("note.txt"), "sample").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let child = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(dir.path())
+        .env("CATD_DB", &db)
+        .args([
+            "ask",
+            "question",
+            "--file",
+            "note.txt",
+            "--model",
+            "fixture",
+            "--port",
+            &port,
+            "--timeout-secs",
+            "5",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Keep the connection open and interrupt only after the model request starts.
+    let mut stream = accept(&listener);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut method = [0; 4];
+    stream.read_exact(&mut method).unwrap();
+    assert_eq!(&method, b"POST");
+    assert!(
+        Command::new("kill")
+            .arg("-INT")
+            .arg(child.id().to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("interrupted"));
+    let status = Ledger::open(db).unwrap().status().unwrap();
+    assert_eq!(status.active, 0);
+    assert_eq!(status.runs[0].state, "cancelled");
+    assert_eq!(status.totals.calls, 0);
+}
+
+#[test]
+fn incomplete_choices_cannot_finish_a_run_even_with_valid_json() {
+    let mut read: Value = serde_json::from_str(&reply(json!({"action":"read","start":1}))).unwrap();
+    read["choices"][0]["finish_reason"] = json!("stop");
+    let mut answer: Value =
+        serde_json::from_str(&reply(json!({"action":"answer","text":"42","lines":[1]}))).unwrap();
+    for reason in [json!("length"), json!("content_filter"), Value::Null] {
+        answer["choices"][0]["finish_reason"] = reason;
+        let (out, status, _) = simulate(
+            "limit = 42",
+            vec![read.to_string(), answer.to_string()],
+            &["--json"],
+        );
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("incomplete model choice"));
+        assert_eq!(status.totals.calls, 2);
+        assert_eq!(status.runs[0].state, "failed");
+    }
+}
