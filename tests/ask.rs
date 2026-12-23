@@ -332,3 +332,33 @@ fn failed_action_keeps_missing_usage_after_reopening() {
     assert_eq!(status.totals.calls, 0);
     assert_eq!(status.totals.unpriced_calls, 0);
 }
+
+#[test]
+fn partial_usage_does_not_discard_a_valid_answer_or_invent_zero_counts() {
+    let mut read: Value = serde_json::from_str(&reply(json!({"action":"read","start":1}))).unwrap();
+    read["usage"] = json!({"prompt_tokens":0,"completion_tokens":0});
+    let mut answer: Value =
+        serde_json::from_str(&reply(json!({"action":"answer","text":"42","lines":[1]}))).unwrap();
+    for partial in [
+        json!({}),
+        json!({"prompt_tokens":21}),
+        json!({"completion_tokens":4,"prompt_tokens":null}),
+    ] {
+        answer["usage"] = partial;
+        let (out, status, _) = simulate(
+            "limit = 42",
+            vec![read.to_string(), answer.to_string()],
+            &["--json"],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(result["unreported_calls"], 1);
+        assert_eq!(status.totals.unreported_calls, 1);
+        assert_eq!(status.totals.calls, 1);
+        assert_eq!((status.totals.input, status.totals.output), (0, 0));
+    }
+}

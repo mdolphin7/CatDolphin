@@ -211,16 +211,20 @@ impl Ask {
             let Some(response) = response else {
                 return Ok(None);
             };
-            if let Some(usage) = response.usage {
+            if let Some(Counts {
+                prompt_tokens: Some(input),
+                completion_tokens: Some(output),
+                prompt_tokens_details,
+            }) = response.usage
+            {
                 ledger.record(
                     id,
                     Usage {
                         call_id: step.to_string(),
                         model: self.model.clone(),
-                        input: usage.prompt_tokens,
-                        output: usage.completion_tokens,
-                        cached: usage
-                            .prompt_tokens_details
+                        input,
+                        output,
+                        cached: prompt_tokens_details
                             .and_then(|d| d.cached_tokens)
                             .unwrap_or(0),
                         cost_microusd: None,
@@ -297,8 +301,8 @@ struct Completion {
 }
 #[derive(Deserialize)]
 struct Counts {
-    prompt_tokens: u32,
-    completion_tokens: u32,
+    prompt_tokens: Option<u32>,
+    completion_tokens: Option<u32>,
     prompt_tokens_details: Option<Details>,
 }
 #[derive(Deserialize)]
