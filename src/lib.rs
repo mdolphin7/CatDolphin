@@ -120,7 +120,18 @@ fn running(db: &Connection, id: i64) -> Result<()> {
     }
     Ok(())
 }
-fn append(db: &Connection, id: i64, event: &Event) -> Result<()> {
+fn append(db: &rusqlite::Transaction<'_>, id: i64, event: &Event) -> Result<()> {
+    // Prevent v1 readers from miscounting a gap or silently ignoring a summary.
+    if matches!(
+        event,
+        Event::UsageMissing { .. }
+            | Event::Finished {
+                unreported_calls: Some(1..),
+                ..
+            }
+    ) {
+        db.pragma_update(None, "user_version", 2)?;
+    }
     db.execute(
         "INSERT INTO events(run_id,payload) VALUES (?,?)",
         params![id, serde_json::to_string(event)?],
@@ -214,11 +225,6 @@ impl Ledger {
             };
         }
         running(&tx, id)?;
-        // Older readers count every call ID as priced or unpriced usage.
-        // Guard them from miscounting gaps as soon as the first gap is stored.
-        if matches!(event, Event::UsageMissing { .. }) {
-            tx.pragma_update(None, "user_version", 2)?;
-        }
         append(&tx, id, &event)?;
         tx.commit()?;
         Ok(true)
