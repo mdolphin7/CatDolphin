@@ -13,6 +13,24 @@ fn reply(action: Value) -> String {
     json!({"choices":[{"message":{"content":action.to_string()}}],"usage":{"prompt_tokens":21,"completion_tokens":4,"prompt_tokens_details":{"cached_tokens":7}}}).to_string()
 }
 
+fn accept(listener: &TcpListener) -> std::net::TcpStream {
+    let start = Instant::now();
+    let stream = loop {
+        match listener.accept() {
+            Ok((s, _)) => break s,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    && start.elapsed() < Duration::from_secs(8) =>
+            {
+                thread::sleep(Duration::from_millis(5))
+            }
+            Err(e) => panic!("missing model request: {e}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+    stream
+}
+
 // Each fixture runs a real CLI process against an ephemeral loopback listener.
 fn simulate(file: &str, replies: Vec<String>, args: &[&str]) -> (Output, Status, Vec<Value>) {
     let dir = tempfile::tempdir().unwrap();
@@ -24,20 +42,7 @@ fn simulate(file: &str, replies: Vec<String>, args: &[&str]) -> (Output, Status,
     let server = thread::spawn(move || {
         let mut requests = Vec::new();
         for reply in replies {
-            let start = Instant::now();
-            let mut stream = loop {
-                match listener.accept() {
-                    Ok((s, _)) => break s,
-                    Err(e)
-                        if e.kind() == std::io::ErrorKind::WouldBlock
-                            && start.elapsed() < Duration::from_secs(8) =>
-                    {
-                        thread::sleep(Duration::from_millis(5))
-                    }
-                    Err(e) => panic!("missing model request: {e}"),
-                }
-            };
-            stream.set_nonblocking(false).unwrap();
+            let mut stream = accept(&listener);
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
@@ -234,4 +239,59 @@ fn read_does_not_disclose_a_ninth_line() {
     );
     assert!(!out.status.success());
     assert!(!requests[1].to_string().contains("PRIVATE"));
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupt_in_flight_marks_the_run_cancelled() {
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger");
+    fs::write(dir.path().join("note.txt"), "sample").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let child = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(dir.path())
+        .env("CATD_DB", &db)
+        .args([
+            "ask",
+            "question",
+            "--file",
+            "note.txt",
+            "--model",
+            "fixture",
+            "--port",
+            &port,
+            "--timeout-secs",
+            "5",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Keep the connection open and interrupt only after the model request starts.
+    let mut stream = accept(&listener);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut method = [0; 4];
+    stream.read_exact(&mut method).unwrap();
+    assert_eq!(&method, b"POST");
+    assert!(
+        Command::new("kill")
+            .arg("-INT")
+            .arg(child.id().to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("interrupted"));
+    let status = Ledger::open(db).unwrap().status().unwrap();
+    assert_eq!(status.active, 0);
+    assert_eq!(status.runs[0].state, "cancelled");
+    assert_eq!(status.totals.calls, 0);
 }
