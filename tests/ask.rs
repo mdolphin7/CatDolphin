@@ -763,12 +763,21 @@ fn repair_retries_in_the_sandbox_and_leaves_the_checkout_untouched() {
         "import os\nentries = len(os.listdir('.'))\ndef inc(x):\n    return x - 1\n",
     )
     .unwrap();
+    let host = TcpListener::bind("127.0.0.1:0").unwrap();
     fs::write(
         &test,
-        r#"import os, sys, unittest
+        r#"import os, sys, unittest, socket
+
 from app import inc
 class Case(unittest.TestCase):
     def test_inc(self): self.assertEqual(inc(2),3)
+    def test_isolation(self):
+        with self.assertRaises(OSError):
+            with open('probe', 'xb'):
+                pass
+        with self.assertRaises(OSError):
+            with socket.create_connection(('127.0.0.1', HOST_PORT), timeout=1):
+                pass
     def test_baseline_descriptor_is_closed(self):
         with self.assertRaises(OSError):
             os.lseek(0, 0, os.SEEK_SET)
@@ -784,7 +793,8 @@ class Case(unittest.TestCase):
                 os._exit(0)
             os.waitpid(pid, 0)
             self.fail('unexpected child process')
-"#,
+"#
+        .replace("HOST_PORT", &host.local_addr().unwrap().port().to_string()),
     )
     .unwrap();
     let git = |args: &[&str]| {
@@ -833,36 +843,40 @@ class Case(unittest.TestCase):
     let status = Ledger::open(db).unwrap().status().unwrap();
     assert_eq!(status.runs[0].state, "failed");
     assert_eq!(status.totals.calls, 0);
-    #[cfg(target_os = "macos")]
-    if !std::path::Path::new(
-        "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework",
-    )
-    .exists()
-    {
-        return;
+    // Local development may lack a sandbox. CI must exercise the real runner.
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        #[cfg(target_os = "macos")]
+        if !std::path::Path::new(
+            "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework",
+        )
+        .exists()
+        {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if !Command::new("/usr/bin/bwrap")
+            .args([
+                "--unshare-all",
+                "--ro-bind",
+                "/usr",
+                "/usr",
+                "--ro-bind-try",
+                "/lib",
+                "/lib",
+                "--ro-bind-try",
+                "/lib64",
+                "/lib64",
+                "--",
+                "/usr/bin/python3",
+                "-V",
+            ])
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
     }
-    #[cfg(target_os = "linux")]
-    if !Command::new("/usr/bin/bwrap")
-        .args([
-            "--unshare-all",
-            "--ro-bind",
-            "/usr",
-            "/usr",
-            "--ro-bind-try",
-            "/lib",
-            "/lib",
-            "--ro-bind-try",
-            "/lib64",
-            "/lib64",
-            "--",
-            "/usr/bin/python3",
-            "-V",
-        ])
-        .output()
-        .is_ok_and(|o| o.status.success())
-    {
-        return;
-    }
+    interrupt_repair(root);
     for success in [false, true] {
         let mut replies = vec!["return abs(x) + 1", "return x + entries - 2"];
         if success {
@@ -926,4 +940,47 @@ class Case(unittest.TestCase):
             assert!(out.stdout.is_empty());
         }
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn interrupt_repair(root: &std::path::Path) {
+    use std::process::Stdio;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let db = root.join("cancelled");
+    let child = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .env("CATD_DB", &db)
+        .args([
+            "repair",
+            "fix",
+            "--file",
+            "app.py",
+            "--test",
+            "test_app.py",
+            "--model",
+            "fixture",
+            "--port",
+            &listener.local_addr().unwrap().port().to_string(),
+            "--timeout-secs",
+            "10",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _connection = accept(&listener);
+    assert!(
+        Command::new("kill")
+            .arg("-INT")
+            .arg(child.id().to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    let status = Ledger::open(db).unwrap().status().unwrap();
+    assert_eq!(status.active, 0);
+    assert_eq!(status.runs[0].state, "cancelled");
 }
