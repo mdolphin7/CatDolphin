@@ -68,13 +68,15 @@ def source_lines(source):
 def check_edit(source, result, expected, is_json):
     lines = source_lines(source)
     evidence = result.get('evidence', [])
-    if not evidence or not result.get('replacement'):
+    replacement = result.get('replacement')
+    if (not evidence or not isinstance(replacement, list) or not 1 <= len(replacement) <= 8
+            or any(not isinstance(line, str) or '\n' in line or '\r' in line for line in replacement)):
         return False
     start = evidence[0]['line'] - 1
     for i, item in enumerate(evidence, start):
         if not 0 <= i < len(lines) or item != {'line': i + 1, 'excerpt': lines[i]}:
             return False
-    lines[start:start + len(evidence)] = result['replacement']
+    lines[start:start + len(evidence)] = replacement
     candidate = chr(10).join(lines)
     if not is_json:
         return candidate == expected

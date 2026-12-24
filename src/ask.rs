@@ -100,6 +100,19 @@ struct Answer {
     verification: Option<&'static str>,
 }
 
+// The single-command CLI exits after finalizing the ledger. A stalled consumer
+// must not keep the caller's source lock or run open indefinitely.
+fn publish(bytes: Vec<u8>) -> Result<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new().spawn(move || {
+        let mut out = io::stdout().lock();
+        let _ = tx.send(out.write_all(&bytes).and_then(|_| out.flush()));
+    })?;
+    rx.recv_timeout(Duration::from_secs(3))
+        .map_err(|_| "output stalled")??;
+    Ok(())
+}
+
 impl Ask {
     pub fn execute(self, ledger: &mut Ledger, as_json: bool) -> Result<()> {
         if self.question.trim().is_empty() || self.question.len() > 4096 {
@@ -121,12 +134,10 @@ impl Ask {
                 answer.source_sha256 = Some(snapshot.digest());
             }
             let bytes = self.render(answer, as_json)?;
-            let mut out = io::stdout().lock();
             if self.propose {
-                snapshot.publish(&self.file, &bytes, out)?;
+                snapshot.publish(&self.file, || publish(bytes))?;
             } else {
-                out.write_all(&bytes)?;
-                out.flush()?;
+                publish(bytes)?;
             }
             Ok(Some(()))
         });

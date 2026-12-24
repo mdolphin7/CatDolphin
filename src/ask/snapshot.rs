@@ -5,14 +5,14 @@ use same_file::Handle;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{File, Metadata},
-    io::{Read, Seek, Write},
+    io::{Read, Seek},
     path::Path,
 };
 
 const FILE_LIMIT: u64 = 256 * 1024;
 
 pub(super) struct Snapshot {
-    file: File,
+    file: Option<File>,
     before: Metadata,
     pub(super) data: String,
 }
@@ -40,7 +40,11 @@ impl Snapshot {
         if data.is_empty() || data.len() as u64 > FILE_LIMIT {
             return Err("expected 1 byte to 256 KiB of UTF-8".into());
         }
-        let snapshot = Self { file, before, data };
+        let snapshot = Self {
+            file: propose.then_some(file),
+            before,
+            data,
+        };
         if propose {
             snapshot.check_version(path)?;
         }
@@ -49,6 +53,12 @@ impl Snapshot {
 
     pub(super) fn digest(&self) -> String {
         format!("{:x}", Sha256::digest(self.data.as_bytes()))
+    }
+
+    fn handle(&self) -> Result<&File> {
+        self.file
+            .as_ref()
+            .ok_or_else(|| "missing proposal handle".into())
     }
 
     fn check_version(&self, path: &Path) -> Result<()> {
@@ -60,7 +70,7 @@ impl Snapshot {
         };
         #[cfg(not(unix))]
         let same = metadata.is_file()
-            && Handle::from_path(path)? == Handle::from_file(self.file.try_clone()?)?;
+            && Handle::from_path(path)? == Handle::from_file(self.handle()?.try_clone()?)?;
         if !same
             || !metadata.is_file()
             || metadata.len() != self.data.len() as u64
@@ -74,20 +84,18 @@ impl Snapshot {
 
     // Consume the snapshot so dropping the handle releases the lock even on errors.
     // Writers that ignore advisory locks may still race with stdout.
-    pub(super) fn publish(mut self, path: &Path, bytes: &[u8], mut out: impl Write) -> Result<()> {
-        self.file.try_lock_shared()?;
+    pub(super) fn publish(self, path: &Path, emit: impl FnOnce() -> Result<()>) -> Result<()> {
+        let mut file = self.handle()?;
+        file.try_lock_shared()?;
         self.check_version(path)?;
         let mut current = Vec::with_capacity(self.data.len());
-        let file = &mut self.file;
         file.rewind()?;
         file.take(FILE_LIMIT + 1).read_to_end(&mut current)?;
         if current != self.data.as_bytes() {
             return Err("file changed during proposal".into());
         }
         self.check_version(path)?;
-        out.write_all(bytes)?;
-        out.flush()?;
-        Ok(())
+        emit()
     }
 }
 
@@ -95,6 +103,7 @@ impl Snapshot {
 mod tests {
     use super::*;
     use std::fs::{self, OpenOptions};
+    use std::io::Write;
 
     #[test]
     fn replacing_path_with_same_bytes_invalidates_snapshot() {
@@ -104,9 +113,11 @@ mod tests {
         let snapshot = Snapshot::open(&path, true).unwrap();
         fs::rename(&path, dir.path().join("old")).unwrap();
         fs::write(&path, "original").unwrap();
-        let mut out = Vec::new();
-        assert!(snapshot.publish(&path, b"proposal", &mut out).is_err());
-        assert!(out.is_empty());
+        assert!(
+            snapshot
+                .publish(&path, || panic!("unexpected output"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -122,9 +133,11 @@ mod tests {
             .unwrap()
             .set_modified(snapshot.before.modified().unwrap())
             .unwrap();
-        let mut out = Vec::new();
-        assert!(snapshot.publish(&path, b"proposal", &mut out).is_err());
-        assert!(out.is_empty());
+        assert!(
+            snapshot
+                .publish(&path, || panic!("unexpected output"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -135,9 +148,11 @@ mod tests {
         let snapshot = Snapshot::open(&path, true).unwrap();
         let writer = OpenOptions::new().write(true).open(&path).unwrap();
         writer.try_lock().unwrap();
-        let mut out = Vec::new();
-        assert!(snapshot.publish(&path, b"proposal", &mut out).is_err());
-        assert!(out.is_empty());
+        assert!(
+            snapshot
+                .publish(&path, || panic!("unexpected output"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -165,7 +180,11 @@ mod tests {
         let probe = Probe(File::options().write(true).open(&path).unwrap());
         Snapshot::open(&path, true)
             .unwrap()
-            .publish(&path, b"test", &probe)
+            .publish(&path, || {
+                (&probe).write_all(b"test")?;
+                (&probe).flush()?;
+                Ok(())
+            })
             .unwrap();
         probe.0.try_lock().unwrap();
     }
@@ -196,11 +215,12 @@ mod tests {
         );
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut out = Vec::new();
-            let failed = snapshot.publish(&path, b"preview", &mut out).is_err();
-            tx.send((failed, out)).unwrap();
+            let failed = snapshot
+                .publish(&path, || panic!("unexpected output"))
+                .is_err();
+            tx.send(failed).unwrap();
         });
         let result = rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
-        assert_eq!(result, (true, vec![]));
+        assert!(result);
     }
 }

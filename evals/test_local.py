@@ -4,6 +4,11 @@ from evals.local import check_edit, source_lines
 
 
 class EditScoring(unittest.TestCase):
+    def test_replacement_must_be_bounded_complete_lines(self):
+        result = dict(evidence=[dict(line=1, excerpt='37')], verification='json_syntax')
+        for value in [{'42': None}, '42', [42], ['42\n'], ['42'] + [''] * 8]:
+            self.assertFalse(check_edit('37', dict(result, replacement=value), '42', True))
+
     def test_duplicate_keys_do_not_pass_by_last_value(self):
         source = '{"debug":true}'
         expected = '{"debug":false}'

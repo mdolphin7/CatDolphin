@@ -446,6 +446,13 @@ fn streaming_rejects_truncation_and_ambiguous_frames() {
             "invalid provider usage",
         ),
         (
+            stream.replace(
+                "data: [DONE]",
+                "data: {\"choices\":[],\"usage\":{}}\n\ndata: broken",
+            ),
+            "invalid provider usage",
+        ),
+        (
             "data: private-error\n\n".to_string(),
             "invalid stream event",
         ),
@@ -1253,4 +1260,103 @@ fn interrupt_repair(root: &std::path::Path) {
     let status = Ledger::open(db).unwrap().status().unwrap();
     assert_eq!(status.active, 0);
     assert_eq!(status.runs[0].state, "cancelled");
+}
+
+#[cfg(windows)]
+#[test]
+fn plain_ask_allows_an_exclusive_open_during_inference() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.txt");
+    fs::write(&path, "sample").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(dir.path())
+        .env("CATD_DB", dir.path().join("db"))
+        .args([
+            "ask",
+            "read",
+            "--file",
+            "note.txt",
+            "--model",
+            "fixture",
+            "--port",
+            &listener.local_addr().unwrap().port().to_string(),
+            "--timeout-secs",
+            "5",
+        ])
+        .spawn()
+        .unwrap();
+    let connection = accept(&listener);
+    let exclusive = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&path);
+    drop(connection);
+    child.wait().unwrap();
+    exclusive.unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn blocked_output_releases_proposal_lock_and_fails_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.txt");
+    let db = dir.path().join("db");
+    fs::write(&path, "limit = 40").unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    let mut filler = writer.try_clone().unwrap();
+    let fill = thread::spawn(move || {
+        let block = [0; 4096];
+        while filler.write_all(&block).is_ok() {}
+    });
+    let (port, server) = serve(
+        vec![
+            reply(json!({"action":"read","start":1})),
+            propose(1, 1, &["limit = 42"]),
+        ],
+        path.clone(),
+        None,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(dir.path())
+        .env("CATD_DB", &db)
+        .args([
+            "ask",
+            "edit",
+            "--file",
+            "note.txt",
+            "--model",
+            "fixture",
+            "--port",
+            &port.to_string(),
+            "--propose",
+        ])
+        .stdout(writer)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(8) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let exited = child.try_wait().unwrap().is_some();
+    drop(reader);
+    fill.join().unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(exited && !output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("output stalled"));
+    assert_eq!(server.join().unwrap().len(), 2);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .try_lock()
+        .unwrap();
+    assert_eq!(
+        Ledger::open(db).unwrap().status().unwrap().runs[0].state,
+        "failed"
+    );
 }
