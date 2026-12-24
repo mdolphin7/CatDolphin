@@ -100,17 +100,39 @@ struct Answer {
     verification: Option<&'static str>,
 }
 
-// The single-command CLI exits after finalizing the ledger. A stalled consumer
-// must not keep the caller's source lock or run open indefinitely.
+// A pipe write can block indefinitely. Only the helper owns the pending write,
+// and the caller keeps the source locked until the helper has been reaped.
 fn publish(bytes: Vec<u8>) -> Result<()> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new().spawn(move || {
-        let mut out = io::stdout().lock();
-        let _ = tx.send(out.write_all(&bytes).and_then(|_| out.flush()));
-    })?;
-    rx.recv_timeout(Duration::from_secs(3))
-        .map_err(|_| "output stalled")??;
-    Ok(())
+    use std::process::Stdio;
+    use tokio::{io::AsyncWriteExt, process::Command};
+    Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let mut writer = Command::new(std::env::current_exe()?)
+                .arg("--emit-preview")
+                .stdin(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()?;
+            let mut input = writer.stdin.take().ok_or("missing output pipe")?;
+            let send = async {
+                let sent = input.write_all(&bytes).await;
+                drop(input);
+                let status = writer.wait().await?;
+                sent?;
+                Ok::<_, io::Error>(status.success())
+            };
+            match tokio::time::timeout(Duration::from_secs(3), send).await {
+                Ok(Ok(true)) => Ok(()),
+                Ok(Ok(false)) => Err("output failed".into()),
+                Ok(Err(err)) => Err(err.into()),
+                Err(_) => {
+                    writer.kill().await?;
+                    Err("output stalled".into())
+                }
+            }
+        })
 }
 
 impl Ask {
@@ -137,7 +159,9 @@ impl Ask {
             if self.propose {
                 snapshot.publish(&self.file, || publish(bytes))?;
             } else {
-                publish(bytes)?;
+                let mut out = io::stdout().lock();
+                out.write_all(&bytes)?;
+                out.flush()?;
             }
             Ok(Some(()))
         });

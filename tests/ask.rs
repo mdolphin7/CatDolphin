@@ -1310,7 +1310,9 @@ fn blocked_output_releases_proposal_lock_and_fails_the_run() {
     let mut filler = writer.try_clone().unwrap();
     let fill = thread::spawn(move || {
         let block = [0; 4096];
-        while filler.write_all(&block).is_ok() {}
+        for _ in 0..512 {
+            filler.write_all(&block).unwrap();
+        }
     });
     let (port, server) = serve(
         vec![
@@ -1338,23 +1340,36 @@ fn blocked_output_releases_proposal_lock_and_fails_the_run() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
+    assert_eq!(server.join().unwrap().len(), 2);
+    // Hold ledger finalization open so a detached writer would have time to
+    // publish stale bytes after the source lock is released.
+    let source = fs::OpenOptions::new().write(true).open(&path).unwrap();
     let start = Instant::now();
-    while child.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(8) {
+    while source.try_lock().is_ok() {
+        source.unlock().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5));
         thread::sleep(Duration::from_millis(20));
     }
-    let exited = child.try_wait().unwrap().is_some();
-    drop(reader);
+    let ledger = rusqlite::Connection::open(&db).unwrap();
+    ledger.execute_batch("BEGIN IMMEDIATE").unwrap();
+    while source.try_lock().is_err() {
+        assert!(start.elapsed() < Duration::from_secs(7));
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(child.try_wait().unwrap().is_none());
+    source.set_len(0).unwrap();
+    let drain = thread::spawn(move || {
+        let mut data = Vec::new();
+        let mut reader = reader;
+        reader.read_to_end(&mut data).unwrap();
+        data
+    });
     fill.join().unwrap();
+    ledger.execute_batch("ROLLBACK").unwrap();
     let output = child.wait_with_output().unwrap();
-    assert!(exited && !output.status.success());
+    assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("output stalled"));
-    assert_eq!(server.join().unwrap().len(), 2);
-    fs::OpenOptions::new()
-        .write(true)
-        .open(path)
-        .unwrap()
-        .try_lock()
-        .unwrap();
+    assert_eq!(drain.join().unwrap(), vec![0; 512 * 4096]);
     assert_eq!(
         Ledger::open(db).unwrap().status().unwrap().runs[0].state,
         "failed"
