@@ -55,6 +55,12 @@ def validate(baseline, line):
         raise ValueError('unexpected code change')
 
 
+def reject(fd, reason):
+    report = dict(rejected=True, failure=reason, tests=0, failures=0, passed=False, suite='')
+    os.write(fd, json.dumps(report).encode())
+    sys.exit(0)
+
+
 changed = int(sys.stdin.buffer.readline())
 baseline = sys.stdin.buffer.read()
 sys.stdin.close()
@@ -62,8 +68,7 @@ if changed:
     try:
         validate(baseline, changed)
     except (ValueError, SyntaxError):
-        print(json.dumps(dict(rejected=True, tests=0, failures=0, passed=False, suite='')))
-        sys.exit(0)
+        reject(1, 'Unsupported return expression.')
 
 del baseline, changed
 sys.path[:0] = ['src', '.']
@@ -73,7 +78,14 @@ os.dup2(2, 1)
 # CPython wraps standard streams with closefd=False. Close fd 0 after dup
 # so it cannot be reused as the receipt channel.
 os.close(0)
-suite = unittest.defaultTestLoader.discover(str(Path(test).parent), pattern=Path(test).name)
+# Avoid silently resolving a top-level project import to a runner dependency.
+module = Path(source.removeprefix('src/')).with_suffix('').parts[0]
+if module in sys.modules or Path(test).stem in sys.modules:
+    reject(output, 'Module name conflicts with a loaded Python module.')
+loader = unittest.TestLoader()
+suite = loader.discover(str(Path(test).parent), pattern=Path(test).name)
+if loader.errors:
+    reject(output, 'Test discovery failed while importing the project.')
 
 
 def names(suite):

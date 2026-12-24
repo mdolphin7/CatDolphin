@@ -105,6 +105,9 @@ impl Repair {
     async fn solve(&self, ledger: &mut Ledger, id: i64) -> Result<Receipt> {
         let project = Project::load(self).await?;
         let baseline = project.verify(None).await?;
+        if baseline.rejected {
+            return Err(format!("baseline rejected: {}", baseline.failure).into());
+        }
         if baseline.errors > 0 {
             return Err("baseline tests raised an exception".into());
         }
@@ -135,7 +138,9 @@ impl Repair {
                 "Return one changed return expression on an existing return line.".to_owned();
             if let Some((patch, expected, line)) = edit.and_then(|e| project.proposal(e)) {
                 let check = project.verify(Some((&patch, &expected, line))).await?;
-                if !check.rejected {
+                if check.rejected {
+                    feedback = format!("{} {feedback}", check.failure);
+                } else {
                     if check.tests != baseline.tests || check.suite != baseline.suite {
                         return Err("test suite changed".into());
                     }

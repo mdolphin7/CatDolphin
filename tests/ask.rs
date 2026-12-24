@@ -769,6 +769,7 @@ fn repair_retries_in_the_sandbox_and_leaves_the_checkout_untouched() {
         r#"import os, sys, unittest, socket
 
 from app import inc
+inc(42)
 class Case(unittest.TestCase):
     def test_inc(self): self.assertEqual(inc(2),3)
     def test_isolation(self):
@@ -889,9 +890,13 @@ class Case(unittest.TestCase):
     interrupt_repair(root);
     for success in [false, true] {
         let mut replies = vec![
-            "return abs(x) + 1",
+            if success {
+                "return 1 / (x - 42)"
+            } else {
+                "return abs(x) + 1"
+            },
             "return x + entries - 2",
-            "return expression",
+            "return x if x == 42 else expression",
         ];
         if success {
             replies.push("return(x + 1)");
@@ -941,6 +946,7 @@ class Case(unittest.TestCase):
         );
         assert_eq!(fs::read_to_string(&file).unwrap(), "local edits");
         if success {
+            assert!(requests[1].to_string().contains("Test discovery failed"));
             assert!(requests[2].to_string().contains("2 != 3"));
             let result: Value = serde_json::from_slice(&out.stdout).unwrap();
             assert!(requests[3].to_string().contains("Exception during tests"));
@@ -957,7 +963,13 @@ class Case(unittest.TestCase):
         }
     }
     // An existing error is not a repairable assertion failure.
-    fs::write(&file, "def inc(x):\n    return missing_name\n").unwrap();
+    fs::write(
+        &file,
+        "def inc(x):\n    return x if x == 42 else missing_name\n",
+    )
+    .unwrap();
+    fs::write(root.join("json.py"), "def inc(x):\n    return x - 1\n").unwrap();
+    git(&["add", "app.py", "json.py"]);
     git(&[
         "-c",
         "user.name=Fixture",
@@ -966,26 +978,29 @@ class Case(unittest.TestCase):
         "commit",
         "-qm",
         "broken baseline",
-        "--",
-        "app.py",
     ]);
-    let out = Command::new(env!("CARGO_BIN_EXE_catd"))
-        .current_dir(root)
-        .env("CATD_DB", root.join("errors"))
-        .args([
-            "repair",
-            "fix",
-            "--model",
-            "fixture",
-            "--file",
-            "app.py",
-            "--test",
-            "test_app.py",
-        ])
-        .output()
-        .unwrap();
-    assert!(!out.status.success() && out.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("baseline tests raised an exception"));
+    for (name, error) in [
+        ("app.py", "baseline tests raised an exception"),
+        ("json.py", "Module name conflicts"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", root.join("errors"))
+            .args([
+                "repair",
+                "fix",
+                "--model",
+                "fixture",
+                "--file",
+                name,
+                "--test",
+                "test_app.py",
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(error));
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

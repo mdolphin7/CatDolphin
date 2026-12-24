@@ -7,13 +7,13 @@ catd repair 'Fix the failing test.' --repo . --model qwen-eval --port 18149 > fi
 git apply --check fix.patch
 ```
 
-The default selects exactly one Python file each under src/ and tests/, ignoring __init__.py. For larger projects pass both `--file src/sample/simple.py --test tests/test_simple.py`. The files must work alone with the standard library. Both must be committed, regular non-executable UTF-8 files with LF line endings, at most 16 KiB each. The source must end with LF and contain at most 300 lines. Automatic discovery limits the path listing to 16 KiB.
+The default selects exactly one Python file each under src/ and tests/, ignoring __init__.py. For larger projects pass both `--file src/sample/simple.py --test tests/test_simple.py`. The files must work alone with the standard library and use module names distinct from preloaded Python modules. Both must be committed, regular non-executable UTF-8 files with LF line endings, at most 16 KiB each. The source must end with LF and contain at most 300 lines. Automatic discovery limits the path listing to 16 KiB.
 
 ## Verification
 
 1. Pin HEAD and copy only the two blobs to a temporary directory. Ignore local edits. Run the original tests and require a failing assertion.
 2. Request one changed return statement. The host constructs a unified diff, applies it to a fresh copy and compares the result with the expected bytes. A Python syntax tree check limits the change to one expression with arithmetic, comparisons, conditionals, names and numeric or boolean constants.
-3. Rerun the same test IDs. Reject skipped tests, errors, missing imports and empty suites. Give feedback on invalid edits, failed assertions and candidate test exceptions. A baseline with test errors stops before model inference. Stop on runner errors. Check HEAD again before accepting a result.
+3. Rerun the same test IDs. Reject skipped tests, errors, missing imports and empty suites. Give feedback on invalid edits, failed assertions, candidate discovery errors and candidate test exceptions. A baseline with test errors stops before model inference. Stop on runner errors. Check HEAD again before accepting a result.
 4. Review the patch against that commit before applying. The checkout can change after verification. Passing selected tests cannot establish general correctness. The command never applies the patch to the checkout.
 
 Use `--json` for the run ID, commit, paths, attempts, test counts and patch. Check usage with `catd events --json` using the same ledger. Keep the ledger and redirected output separate from project files. Defaults are two attempts and 90 seconds. Set `--attempts` from 1 to 4 and `--timeout-secs` from 1 to 600. Each completion requests at most 512 output tokens. Each test run has ten seconds of wall time and five CPU seconds.
