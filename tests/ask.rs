@@ -523,7 +523,7 @@ fn proposals_use_exact_original_lines_and_never_write() {
 #[test]
 fn proposals_reject_partial_or_unseen_source_and_invalid_replacements() {
     let find = reply(json!({"action":"find","needle":"limit"}));
-    let file = format!("limit\nhidden\nlimit{}", "🐬".repeat(600));
+    let file = format!("limit\nhidden\nlimit{}", "🐬".repeat(4096));
     for invalid in [
         propose(0, 1, &["x"]),
         propose(2, 1, &["x"]),
@@ -880,4 +880,49 @@ fn streamed_edit_validation_spends_only_the_original_allowance() {
             assert_eq!(answer["replacement"], json!(["42"]));
         }
     }
+}
+
+#[test]
+fn late_find_allows_a_checked_whole_line_edit_only_after_showing_the_whole_line() {
+    for length in [300, 900, 4090] {
+        let line = format!("{}needle", "猫".repeat(length));
+        let (out, _, requests) = simulate(
+            &line,
+            vec![
+                reply(json!({"action":"find","needle":"needle"})),
+                propose(1, 1, &["updated"]),
+            ],
+            &["--propose", "--json"],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(answer["evidence"][0]["excerpt"], line);
+        assert!(requests[1].to_string().contains(&line));
+    }
+}
+
+#[test]
+fn long_lines_share_the_page_budget_and_keep_a_cursor() {
+    let text = format!("{}\n{}", "a".repeat(3000), "b".repeat(2000));
+    let read = |start| reply(json!({"action":"read","start":start}));
+    let (out, _, requests) = simulate(
+        &text,
+        vec![read(1), read(2), propose(1, 2, &["smaller"])],
+        &["--propose", "--json"],
+    );
+    assert!(out.status.success());
+    let first = requests[1]["messages"][1]["content"].as_str().unwrap();
+    assert!(first.contains(r#""next_start":2"#));
+    assert!(!first.contains(&"b".repeat(2000)));
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["evidence"][1]["excerpt"], "b".repeat(2000));
+    use sha2::{Digest, Sha256};
+    assert_eq!(
+        result["source_sha256"],
+        format!("{:x}", Sha256::digest(text.as_bytes()))
+    );
 }

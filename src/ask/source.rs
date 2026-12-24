@@ -4,6 +4,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+const EXCERPT_CHARS: usize = 512;
+const PAGE_CHARS: usize = 8 * EXCERPT_CHARS;
+
 #[derive(Serialize)]
 pub(super) struct Evidence {
     pub(super) line: usize,
@@ -12,12 +15,14 @@ pub(super) struct Evidence {
 pub(super) struct Source<'a> {
     lines: Vec<&'a str>,
     seen: BTreeMap<usize, String>,
+    propose: bool,
 }
 impl<'a> Source<'a> {
-    pub(super) fn new(data: &'a str) -> Self {
+    pub(super) fn new(data: &'a str, propose: bool) -> Self {
         Self {
             lines: data.lines().collect(),
             seen: BTreeMap::new(),
+            propose,
         }
     }
     pub(super) fn line_count(&self) -> usize {
@@ -32,6 +37,7 @@ impl<'a> Source<'a> {
             return Err("line outside the file".into());
         }
         let mut items = vec![];
+        let mut remaining = PAGE_CHARS;
         let mut next_start = None;
         for (i, line) in self.lines.iter().enumerate().skip(start - 1) {
             let Some(offset) = line.find(needle) else {
@@ -42,12 +48,26 @@ impl<'a> Source<'a> {
                 next_start = Some(i + 1);
                 break;
             }
-            // A hit on a long line should include the match, even past the first 512 characters.
-            let excerpt: String = if line[..offset].chars().take(257).count() > 256 {
-                line[offset..].chars().take(512).collect()
+            // A proposal may spend the page budget on one whole line. Never
+            // promote an unseen suffix to evidence merely because a prefix matched.
+            let limit = if self.propose {
+                PAGE_CHARS
             } else {
-                line.chars().take(512).collect()
+                EXCERPT_CHARS
             };
+            let excerpt = if line.chars().nth(limit).is_none() {
+                (*line).to_owned()
+            } else if line[..offset].chars().take(257).count() > 256 {
+                line[offset..].chars().take(EXCERPT_CHARS).collect()
+            } else {
+                line.chars().take(EXCERPT_CHARS).collect()
+            };
+            let chars = excerpt.chars().count();
+            if chars > remaining {
+                next_start = Some(i + 1);
+                break;
+            }
+            remaining -= chars;
             self.seen.insert(i + 1, excerpt.clone());
             items.push(Evidence {
                 line: i + 1,
@@ -128,7 +148,7 @@ mod tests {
     #[test]
     fn exactly_eight_matches_and_empty_search_are_terminal() {
         let text = "hit\n".repeat(8);
-        let mut source = Source::new(&text);
+        let mut source = Source::new(&text, false);
         assert!(source.observe(0, "hit").is_err());
         assert!(source.observe(9, "hit").is_err());
         assert_eq!(source.observe(1, "no hits").unwrap()["matches"], json!([]));
