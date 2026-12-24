@@ -537,3 +537,71 @@ fn proposals_reject_partial_or_unseen_source_and_invalid_replacements() {
     let (out, _, _) = simulate(&file, vec![find, propose(1, 1, &["x"])], &[]);
     assert!(!out.status.success());
 }
+
+#[test]
+fn json_validation_can_correct_one_proposal_without_sending_other_lines() {
+    let file = "{\n  \"private\": 42,\n  \"limit\": 40,\n}";
+    let (out, s, requests) = simulate(
+        file,
+        vec![
+            reply(json!({"action":"find","needle":"limit"})),
+            propose(3, 3, &[r#"  "limit": 42,"#]),
+            propose(3, 3, &[r#"  "limit": 42"#]),
+        ],
+        &[
+            "--json",
+            "--propose",
+            "--check-json",
+            "--max-output-tokens",
+            "12",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["verification"], "json_syntax");
+    assert_eq!(answer["steps"], 3);
+    assert_eq!(answer["replacement"][0], r#"  "limit": 42"#);
+    assert_eq!(requests[2]["max_tokens"], 4);
+    assert!(!requests[2].to_string().contains("private"));
+    let feedback: Value = serde_json::from_str(
+        requests[2]["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(feedback["line"].is_number());
+    assert!(feedback["column"].is_number());
+    assert_eq!(s.totals.output, 12);
+}
+
+#[test]
+fn invalid_json_never_escapes_as_a_successful_proposal() {
+    for (cap, expected) in [(8, 2), (200, 3)] {
+        let mut replies = vec![
+            reply(json!({"action":"read","start":1})),
+            propose(1, 1, &["["]),
+        ];
+        if expected == 3 {
+            replies.push(propose(1, 1, &["{"]));
+        }
+        let (out, s, requests) = simulate(
+            "null",
+            replies,
+            &[
+                "--propose",
+                "--check-json",
+                "--max-output-tokens",
+                &cap.to_string(),
+            ],
+        );
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("failed JSON validation"));
+        assert_eq!(s.runs[0].state, "failed");
+        assert_eq!(requests.len(), expected);
+    }
+}
