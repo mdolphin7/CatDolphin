@@ -36,6 +36,9 @@ pub struct Ask {
     /// Request one checked line replacement for review. Never writes the file.
     #[arg(long)]
     propose: bool,
+    /// Require the proposed document to parse as JSON. Allow one bounded correction.
+    #[arg(long, requires = "propose")]
+    check_json: bool,
     /// One UTF-8 file, at most 256 KiB.
     #[arg(long)]
     file: PathBuf,
@@ -92,6 +95,8 @@ struct Answer {
     evidence: Vec<Evidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
     replacement: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verification: Option<&'static str>,
 }
 
 struct Source<'a> {
@@ -150,6 +155,14 @@ impl Source<'_> {
             })
             .collect())
     }
+    // Range and replacement were checked by original(). Build a disposable candidate.
+    fn json_error(&self, start: usize, end: usize, replacement: &[String]) -> Option<Value> {
+        let mut lines = self.lines.clone();
+        lines.splice(start - 1..end, replacement.iter().map(String::as_str));
+        serde_json::from_str::<Value>(&lines.join("\n")).err().map(|err| {
+            json!({"error":"invalid JSON in proposed document", "line":err.line(),"column":err.column()})
+        })
+    }
     fn citations(&self, lines: Vec<usize>) -> Result<Vec<Evidence>> {
         if !(1..=8).contains(&lines.len()) {
             return Err("expected 1 to 8 citations".into());
@@ -206,6 +219,9 @@ impl Ask {
                     answer.unreported_calls
                 );
             }
+            if answer.verification.is_some() {
+                println!("JSON syntax verified");
+            }
             println!("{}", clean(&answer.text));
             let prefix = if self.propose { "- " } else { "" };
             for item in answer.evidence {
@@ -246,11 +262,15 @@ impl Ask {
             lines: data.lines().collect(),
             seen: BTreeMap::new(),
         };
-        let system = if self.propose { PROPOSE } else { SYSTEM };
+        let mut system = String::from(if self.propose { PROPOSE } else { SYSTEM });
+        if self.check_json {
+            system.push_str(" The resulting file must parse as JSON. On a syntax error, revise the replacement against the original snapshot.");
+        }
         let mut messages = vec![
             json!({"role":"system","content":system}),
             json!({"role":"user","content":self.question}),
         ];
+        let mut corrected = false;
         let deadline = Instant::now() + Duration::from_secs(self.timeout_secs);
         let mut unreported_calls = 0;
         let mut budget = self.max_output_tokens.unwrap_or(512 * self.max_steps);
@@ -352,11 +372,21 @@ impl Ask {
                             end,
                             replacement,
                             text,
-                        } if self.propose => (
-                            text,
-                            source.original(start, end, &replacement)?,
-                            Some(replacement),
-                        ),
+                        } if self.propose => {
+                            let evidence = source.original(start, end, &replacement)?;
+                            if self.check_json
+                                && let Some(error) = source.json_error(start, end, &replacement)
+                            {
+                                if corrected || step == self.max_steps || budget == 0 {
+                                    return Err("proposed document failed JSON validation".into());
+                                }
+                                corrected = true;
+                                messages.push(json!({"role":"assistant","content":content}));
+                                messages.push(json!({"role":"user","content":error.to_string()}));
+                                continue;
+                            }
+                            (text, evidence, Some(replacement))
+                        }
                         _ => return Err("unexpected action for this mode".into()),
                     };
                     if text.trim().is_empty() {
@@ -369,6 +399,7 @@ impl Ask {
                         text,
                         evidence,
                         replacement,
+                        verification: self.check_json.then_some("json_syntax"),
                     }));
                 }
             };

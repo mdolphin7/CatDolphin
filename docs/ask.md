@@ -61,3 +61,13 @@ catd ask "Suggest a clearer title" --file README.md --model qwen3:8b --propose -
 In this mode the model must read or find the affected lines before proposing a single replacement. The host rejects unseen or truncated lines, unchanged replacements, and a file whose content differs when reread before reporting. Both the original inclusive range and its replacement are limited to 1–8 lines. A replacement line may contain tabs but no other control characters.
 
 The response includes the model's explanation in `text`, the original numbered lines in `evidence` and the proposed lines in `replacement`. The text view is a preview. Use JSON for exact indentation and review against the current file before editing. No edit is applied and no code is executed. A successful proposal establishes that the range matched the snapshot at verification time. It does not test the proposed behavior or prevent later changes.
+
+### Verify JSON syntax before returning a proposal
+
+```bash
+catd ask "Fix the trailing comma" --file config.json --model qwen3:8b --propose --check-json --json
+```
+
+With `--check-json`, CatDolphin assembles the entire proposed document in memory and parses it with serde_json. An invalid proposal can trigger one correction within the existing time, call and output budgets. Only a generic error and its line and column are added to the conversation. The next proposal still targets the original file. A second validation failure ends the run without printing the invalid proposal.
+
+Success includes `"verification":"json_syntax"`. This verifies parseability under serde_json's numeric and nesting limits. It does not check schema, duplicate keys or intended behavior. The source file remains unchanged.
