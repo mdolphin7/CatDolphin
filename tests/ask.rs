@@ -783,6 +783,16 @@ class Case(unittest.TestCase):
             os.lseek(0, 0, os.SEEK_SET)
         with self.assertRaises(OSError):
             os.write(0, b'x')
+    def test_linux_namespaces(self):
+        if sys.platform.startswith('linux'):
+            import resource
+            # Bubblewrap runs init as PID 1 and the verifier as its child.
+            self.assertEqual(os.getppid(), 1)
+            self.assertEqual(os.getcwd(), '/work')
+            self.assertTrue(os.statvfs('.').f_flag & os.ST_RDONLY)
+            self.assertEqual({name for _, name in socket.if_nameindex()}, {'lo'})
+            self.assertEqual(resource.getrlimit(resource.RLIMIT_NPROC), (0, 0))
+            self.assertEqual(resource.getrlimit(resource.RLIMIT_AS), (256 << 20,) * 2)
     def test_process_limit(self):
         if sys.platform.startswith('linux'):
             try:
@@ -930,6 +940,7 @@ class Case(unittest.TestCase):
             assert!(requests[2].to_string().contains("2 != 3"));
             let result: Value = serde_json::from_slice(&out.stdout).unwrap();
             assert_eq!(result["attempts"], 3);
+            assert_eq!(result["tests"], 5);
             assert!(
                 result["patch"]
                     .as_str()
