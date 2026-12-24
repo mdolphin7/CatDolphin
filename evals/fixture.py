@@ -6,7 +6,7 @@ import threading
 
 
 @contextmanager
-def model_server(actions):
+def model_server(actions, *, report_usage=True):
     actions = iter(actions)
 
     class Model(BaseHTTPRequestHandler):
@@ -15,7 +15,7 @@ def model_server(actions):
             self.rfile.read(int(self.headers['Content-Length']))
             edit = json.dumps(next(actions))
             reply = json.dumps(dict(choices=[dict(message=dict(content=edit))],
-                                    usage=dict(prompt_tokens=7, completion_tokens=3))).encode()
+                                    usage=dict(prompt_tokens=7, completion_tokens=3) if report_usage else None)).encode()
             self.send_response(200)
             self.send_header('Content-Length', str(len(reply)))
             self.end_headers()

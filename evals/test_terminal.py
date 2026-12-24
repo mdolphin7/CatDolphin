@@ -62,3 +62,25 @@ class TerminalOutput(unittest.TestCase):
             finally:
                 os.close(slave)
                 os.close(master)
+
+    def test_replaced_source_is_protected_from_errors_and_usage_warnings(self):
+        for failure in (True, False):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                source = Path(tmp) / 'input'
+                log = Path(tmp) / 'log'
+                source.write_text('limit = 40', encoding='utf8')
+                log.write_bytes(b'replacement')
+
+                def replies():
+                    yield dict(action='read', start=1)
+                    source.unlink()
+                    os.link(log, source)
+                    yield dict(action='invalid') if failure else dict(action='answer', text='40', lines=[1])
+
+                with log.open('ab') as stderr, model_server(replies(), report_usage=False) as port:
+                    cli = [os.environ['CATD_REPAIR_BINARY'], '--db', str(Path(tmp)/'db')]
+                    result = subprocess.run(cli + ['ask', 'read', '--file', str(source), '--model',
+                                                  'fixture', '--port', str(port)], stderr=stderr,
+                                            stdout=subprocess.PIPE, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(source.read_bytes(), b'replacement')

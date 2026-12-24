@@ -15,58 +15,113 @@ const FILE_LIMIT: u64 = 256 * 1024;
 #[error("stderr aliases the source file")]
 pub(crate) struct SourceOnStderr;
 
-// Check the parsed path before diagnostics or ledger setup. Check the opened
-// file again because the pathname may have changed in the meantime.
-pub(super) fn check_path(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    let source = rustix::fs::stat(path)?;
-    #[cfg(not(unix))]
-    let source = Handle::from_path(path);
-    check_outputs(source)
+#[cfg(unix)]
+mod identity {
+    use rustix::fs::{FileType, Stat, fstat, stat};
+    use std::{fs::File, io, path::Path};
+
+    pub type Id = Stat;
+    pub fn path(p: &Path) -> io::Result<Id> {
+        Ok(stat(p)?)
+    }
+    pub fn file(f: &File) -> io::Result<Id> {
+        Ok(fstat(f)?)
+    }
+    pub fn stdout() -> io::Result<Id> {
+        Ok(fstat(io::stdout())?)
+    }
+    pub fn stderr() -> io::Result<Option<Id>> {
+        let stat = fstat(io::stderr())?;
+        Ok((FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile).then_some(stat))
+    }
+    pub fn same(a: &Id, b: &Id) -> bool {
+        (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+    }
 }
 
-#[cfg(unix)]
-fn check_outputs(source: rustix::fs::Stat) -> Result<()> {
-    use rustix::fs::fstat;
-    let same =
-        |stat: rustix::fs::Stat| (stat.st_dev, stat.st_ino) == (source.st_dev, source.st_ino);
-    if fstat(std::io::stderr()).is_ok_and(same) {
-        return Err(SourceOnStderr.into());
+#[cfg(not(unix))]
+mod identity {
+    use std::{fs::File, io, path::Path};
+    pub type Id = same_file::Handle;
+    pub fn path(p: &Path) -> io::Result<Id> {
+        Id::from_path(p)
     }
-    if same(fstat(std::io::stdout())?) {
-        return Err("stdout aliases the source file".into());
+    pub fn file(f: &File) -> io::Result<Id> {
+        Id::from_file(f.try_clone()?)
+    }
+    pub fn stdout() -> io::Result<Id> {
+        Id::stdout()
+    }
+    pub fn stderr() -> io::Result<Option<Id>> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::{AsHandle, AsRawHandle};
+            use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
+            let stderr = io::stderr();
+            // SAFETY: GetFileType only inspects the borrowed standard handle.
+            if unsafe { GetFileType(stderr.as_raw_handle()) } != FILE_TYPE_DISK {
+                return Ok(None);
+            }
+            let handle = stderr.as_handle().try_clone_to_owned()?;
+            Id::from_file(File::from(handle)).map(Some)
+        }
+        #[cfg(not(windows))]
+        Id::stderr().map(Some)
+    }
+    pub fn same(a: &Id, b: &Id) -> bool {
+        a == b
+    }
+}
+
+// Without a parsed source, only non-file diagnostics are safe. A missing
+// path is distinct from an inaccessible file (including exclusive stderr).
+pub(crate) fn diagnostics_allowed(source: Option<&Path>) -> bool {
+    let target = match identity::stderr() {
+        Ok(None) => return true,
+        Ok(Some(target)) => target,
+        Err(_) => return false,
+    };
+    let Some(path) = source else { return false };
+    match identity::path(path) {
+        Ok(input) => !identity::same(&input, &target),
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+pub(super) fn check_path(path: &Path) -> Result<()> {
+    check_outputs(&identity::path(path)?)
+}
+
+pub(super) fn check_ledger(path: &Path, db: &Path) -> Result<()> {
+    let source = identity::path(path)?;
+    // SQLite may also write or remove sidecars next to the resolved database.
+    let resolved = match db.canonicalize() {
+        Ok(path) => path,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => db.to_owned(),
+        Err(err) => return Err(err.into()),
+    };
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let mut candidate = resolved.as_os_str().to_owned();
+        candidate.push(suffix);
+        match identity::path(Path::new(&candidate)) {
+            Ok(target) if identity::same(&source, &target) => {
+                return Err("ledger aliases the source file".into());
+            }
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+            _ => (),
+        }
     }
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn check_outputs(source: std::io::Result<Handle>) -> Result<()> {
-    #[cfg(windows)]
+fn check_outputs(source: &identity::Id) -> Result<()> {
+    if identity::stderr()
+        .map_err(|_| SourceOnStderr)?
+        .is_some_and(|target| identity::same(source, &target))
     {
-        use std::os::windows::io::{AsHandle, AsRawHandle};
-        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
-        let stderr = std::io::stderr();
-        // SAFETY: GetFileType only inspects the borrowed standard handle.
-        if unsafe { GetFileType(stderr.as_raw_handle()) } == FILE_TYPE_DISK {
-            // An exclusive append handle can prevent opening the source. Never
-            // send a lookup failure to a file that might be that very source.
-            let input = source.as_ref().map_err(|_| SourceOnStderr)?;
-            let output = stderr
-                .as_handle()
-                .try_clone_to_owned()
-                .and_then(|handle| Handle::from_file(File::from(handle)))
-                .map_err(|_| SourceOnStderr)?;
-            if &output == input {
-                return Err(SourceOnStderr.into());
-            }
-        }
-    }
-    let source = source?;
-    #[cfg(not(windows))]
-    if Handle::stderr()? == source {
         return Err(SourceOnStderr.into());
     }
-    if Handle::stdout()? == source {
+    if identity::same(source, &identity::stdout()?) {
         return Err("stdout aliases the source file".into());
     }
     Ok(())
@@ -107,10 +162,7 @@ impl Snapshot {
         if !before.is_file() {
             return Err("expected a regular file".into());
         }
-        #[cfg(unix)]
-        check_outputs(rustix::fs::fstat(&file)?)?;
-        #[cfg(not(unix))]
-        check_outputs(file.try_clone().and_then(Handle::from_file))?;
+        check_outputs(&identity::file(&file)?)?;
         let mut data = String::new();
         (&mut file).take(FILE_LIMIT + 1).read_to_string(&mut data)?;
         if data.is_empty() || data.len() as u64 > FILE_LIMIT {

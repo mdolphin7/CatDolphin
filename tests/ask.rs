@@ -1525,3 +1525,50 @@ fn exclusive_stderr_cannot_append_a_lookup_error_to_the_source() {
         assert!(!db.exists());
     }
 }
+
+#[test]
+fn hard_linked_ledger_cannot_initialize_an_empty_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    fs::write(&source, b"").unwrap();
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let alias = dir.path().join(format!("ledger{suffix}"));
+        fs::hard_link(&source, &alias).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(dir.path())
+            .env("CATD_DB", "ledger")
+            .args(["ask", "read", "--file", "source", "--model", "fixture"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("ledger aliases"));
+        assert_eq!(fs::metadata(&source).unwrap().len(), 0);
+        fs::remove_file(alias).unwrap();
+    }
+}
+
+#[test]
+fn parse_errors_do_not_append_to_input_but_missing_sources_are_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    fs::write(&source, "original").unwrap();
+    for name in ["source", "missing"] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_catd"));
+        cmd.current_dir(dir.path())
+            .env("CATD_DB", "ledger")
+            .stderr(fs::OpenOptions::new().append(true).open(&source).unwrap())
+            .args(["ask", "read", "--file", name, "--model", "fixture"]);
+        if name == "source" {
+            cmd.args(["--propose", "--verbatim"]);
+        }
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success());
+        let contents = fs::read_to_string(&source).unwrap();
+        if name == "source" {
+            assert_eq!(contents, "original");
+        } else {
+            assert!(contents.starts_with("originalcatd: "));
+        }
+        assert!(!dir.path().join("ledger").exists());
+    }
+}

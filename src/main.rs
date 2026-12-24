@@ -127,6 +127,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         builder.create(dir)?;
     }
+    if let Command::Ask(ask) = &cli.command {
+        ask.check_ledger(&path)?;
+    }
     let mut ledger = Ledger::open(path)?;
     let result = match cli.command {
         Command::Repair(repair) => return repair.execute(&mut ledger, cli.json),
@@ -203,11 +206,31 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => {
+            if !err.use_stderr() {
+                let _ = output::publish(err.to_string().into_bytes());
+            } else if ask::diagnostics_allowed(None) {
+                output::warn(err.to_string());
+            }
+            return ExitCode::from(err.exit_code() as u8);
+        }
+    };
+    let source = match &cli.command {
+        Command::Ask(ask) => Some(ask.source().to_owned()),
+        _ => None,
+    };
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) if err.is::<ask::SourceOnStderr>() => ExitCode::FAILURE,
         Err(err) => {
-            output::warn(format!("catd: {err}\n"));
+            if source
+                .as_deref()
+                .is_none_or(|path| ask::diagnostics_allowed(Some(path)))
+            {
+                output::warn(format!("catd: {err}\n"));
+            }
             ExitCode::FAILURE
         }
     }

@@ -7,7 +7,7 @@ use clap::Args;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use snapshot::Snapshot;
-pub(crate) use snapshot::SourceOnStderr;
+pub(crate) use snapshot::{SourceOnStderr, diagnostics_allowed};
 use source::{Evidence, Source};
 use std::{
     io::Write,
@@ -102,6 +102,14 @@ struct Answer {
 }
 
 impl Ask {
+    pub fn source(&self) -> &std::path::Path {
+        &self.file
+    }
+
+    pub fn check_ledger(&self, db: &std::path::Path) -> Result<()> {
+        snapshot::check_ledger(&self.file, db)
+    }
+
     pub fn check_outputs(&self) -> Result<()> {
         snapshot::check_path(&self.file)
     }
@@ -131,6 +139,7 @@ impl Ask {
             } else {
                 None
             };
+            self.check_outputs()?;
             crate::output::publish(bytes)?;
             Ok(Some(()))
         });
@@ -148,7 +157,7 @@ impl Ask {
             serde_json::to_writer(&mut bytes, &answer)?;
             bytes.push(10);
         } else {
-            if answer.unreported_calls > 0 {
+            if answer.unreported_calls > 0 && diagnostics_allowed(Some(&self.file)) {
                 crate::output::warn(format!(
                     "catd: usage missing for {} call(s)\n",
                     answer.unreported_calls
