@@ -206,9 +206,14 @@ impl<'a> Project<'a> {
         }
         let mut line = 0;
         if let Some((patch, expected, changed)) = candidate {
-            fs::write(root.join("baseline.txt"), &self.source)?;
-            fs::write(root.join("change.patch"), patch)?;
-            git(&root, &["apply", "--whitespace=nowarn", "change.patch"]).await?;
+            fs::create_dir(root.join(".catd"))?;
+            fs::write(root.join(".catd/baseline.txt"), &self.source)?;
+            fs::write(root.join(".catd/change.patch"), patch)?;
+            git(
+                &root,
+                &["apply", "--whitespace=nowarn", ".catd/change.patch"],
+            )
+            .await?;
             if fs::read_to_string(root.join(&self.file))? != expected
                 || fs::read_to_string(root.join(&self.test))? != self.tests
             {
@@ -356,6 +361,27 @@ mod tests {
             assert!(edit(line, value).is_none());
         }
         let (patch, expected, n) = edit(2, "return x + 1").unwrap();
+        for dir in ["baseline.txt", "change.patch"] {
+            let nested = Project {
+                spec: &spec,
+                file: format!("{dir}/app.py"),
+                test: test.into(),
+                base: project.base.clone(),
+                source: project.source.clone(),
+                tests: project.tests.clone(),
+            };
+            let (diff, text, line) = nested
+                .proposal(Edit {
+                    line: 2,
+                    replacement: "return x + 1".into(),
+                })
+                .unwrap();
+            let (copy, _) = nested.stage(Some((&diff, &text, line))).await?;
+            assert_eq!(
+                fs::read_to_string(copy.path().join(&nested.file))?,
+                expected
+            );
+        }
         let (stage, _) = project.stage(Some((&patch, &expected, n))).await?;
         assert_eq!(
             fs::read_to_string(stage.path().join(file))?,

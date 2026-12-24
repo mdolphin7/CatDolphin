@@ -25,7 +25,7 @@ def validate():
     # Only one expression can change. Compare the rest of the AST as well
     # so that a semicolon or a continuation cannot introduce another statement.
     line = int(changed)
-    original = ast.parse(Path('baseline.txt').read_bytes())
+    original = ast.parse(Path('.catd/baseline.txt').read_bytes())
     candidate = ast.parse(Path(source).read_bytes())
     before = return_expression(original, line)
     after = return_expression(candidate, line)
