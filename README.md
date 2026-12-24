@@ -43,7 +43,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-[Phase 0 acceptance criteria](docs/phase-0.md) · [Design and roadmap](docs/architecture.md) · [Apache 2.0](LICENSE)
+[Phase 0 acceptance criteria](docs/phase-0.md) · [Phase 1 acceptance exercise](docs/phase-1.md) · [Design and roadmap](docs/architecture.md) · [Apache 2.0](LICENSE)
 
 ### Coverage and review
 

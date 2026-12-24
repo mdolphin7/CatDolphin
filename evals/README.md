@@ -24,7 +24,7 @@ Apple M4 Max, llama.cpp b13678, Qwen2.5 Instruct Q4_K_M, temperature 0, seed 42,
 | 1.5B | Development SSE | 4/5 | 5/5 | 0.174 | 10 |
 | 1.5B | Probes | 0/3 | 3/3 | 0.227 | 6 |
 
-Both models missed the strict format on additional tasks. For example, returning a whole assignment when the task asks for a value fails the exact test. The CLI checks source provenance, while this harness scores a narrow set of factual claims. Neither certifies arbitrary free-form answers.
+These first results preceded the fix that retains the first search literal. After that change the 1.5B model passed 1/3 probes, including the field beyond page one. The 0.5B model still passed 0/3. For example, returning a whole assignment when the task asks for a value fails the exact test. The CLI checks source provenance, while this harness scores a narrow set of factual claims. Neither certifies arbitrary free-form answers.
 
 ## Edit proposals
 
