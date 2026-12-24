@@ -21,7 +21,7 @@ pub(super) fn check_path(path: &Path) -> Result<()> {
     #[cfg(unix)]
     let source = rustix::fs::stat(path)?;
     #[cfg(not(unix))]
-    let source = Handle::from_path(path)?;
+    let source = Handle::from_path(path);
     check_outputs(source)
 }
 
@@ -40,7 +40,29 @@ fn check_outputs(source: rustix::fs::Stat) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn check_outputs(source: Handle) -> Result<()> {
+fn check_outputs(source: std::io::Result<Handle>) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{AsHandle, AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
+        let stderr = std::io::stderr();
+        // SAFETY: GetFileType only inspects the borrowed standard handle.
+        if unsafe { GetFileType(stderr.as_raw_handle()) } == FILE_TYPE_DISK {
+            // An exclusive append handle can prevent opening the source. Never
+            // send a lookup failure to a file that might be that very source.
+            let input = source.as_ref().map_err(|_| SourceOnStderr)?;
+            let output = stderr
+                .as_handle()
+                .try_clone_to_owned()
+                .and_then(|handle| Handle::from_file(File::from(handle)))
+                .map_err(|_| SourceOnStderr)?;
+            if &output == input {
+                return Err(SourceOnStderr.into());
+            }
+        }
+    }
+    let source = source?;
+    #[cfg(not(windows))]
     if Handle::stderr()? == source {
         return Err(SourceOnStderr.into());
     }
@@ -54,6 +76,17 @@ pub(super) struct Snapshot {
     file: Option<File>,
     before: Metadata,
     pub(super) data: String,
+}
+
+pub(super) struct PublicationLock(Snapshot);
+
+impl Drop for PublicationLock {
+    fn drop(&mut self) {
+        // A concurrent fork or duplicate descriptor can keep the file open.
+        if let Some(file) = &self.0.file {
+            let _ = file.unlock();
+        }
+    }
 }
 
 impl Snapshot {
@@ -77,7 +110,7 @@ impl Snapshot {
         #[cfg(unix)]
         check_outputs(rustix::fs::fstat(&file)?)?;
         #[cfg(not(unix))]
-        check_outputs(Handle::from_file(file.try_clone()?)?)?;
+        check_outputs(file.try_clone().and_then(Handle::from_file))?;
         let mut data = String::new();
         (&mut file).take(FILE_LIMIT + 1).read_to_string(&mut data)?;
         if data.is_empty() || data.len() as u64 > FILE_LIMIT {
@@ -127,18 +160,20 @@ impl Snapshot {
 
     // The caller must retain the returned handle until output is complete.
     // Writers that ignore advisory locks may still race with stdout.
-    pub(super) fn lock_for_publication(self, path: &Path) -> Result<Self> {
-        let mut file = self.handle()?;
-        file.try_lock_shared()?;
-        self.check_version(path)?;
-        let mut current = Vec::with_capacity(self.data.len());
+    pub(super) fn lock_for_publication(self, path: &Path) -> Result<PublicationLock> {
+        self.handle()?.try_lock_shared()?;
+        let guard = PublicationLock(self);
+        let snapshot = &guard.0;
+        snapshot.check_version(path)?;
+        let mut current = Vec::with_capacity(snapshot.data.len());
+        let mut file = snapshot.handle()?;
         file.rewind()?;
         file.take(FILE_LIMIT + 1).read_to_end(&mut current)?;
-        if current != self.data.as_bytes() {
+        if current != snapshot.data.as_bytes() {
             return Err("file changed during proposal".into());
         }
-        self.check_version(path)?;
-        Ok(self)
+        snapshot.check_version(path)?;
+        Ok(guard)
     }
 }
 
@@ -215,6 +250,8 @@ mod tests {
             .unwrap();
         (&probe).write_all(b"test").unwrap();
         (&probe).flush().unwrap();
+        #[cfg(unix)]
+        let _duplicate = guard.0.handle().unwrap().try_clone().unwrap();
         drop(guard);
         probe.0.try_lock().unwrap();
     }

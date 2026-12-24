@@ -1493,3 +1493,35 @@ fn append_redirection_cannot_modify_the_source() {
         }
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn exclusive_stderr_cannot_append_a_lookup_error_to_the_source() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("input");
+    let alias = dir.path().join("alias");
+    let db = dir.path().join("ledger");
+    fs::write(&file, "original\n").unwrap();
+    fs::hard_link(&file, &alias).unwrap();
+    for target in [&file, &alias] {
+        let stderr = fs::OpenOptions::new()
+            .append(true)
+            .share_mode(0)
+            .open(target)
+            .unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .env("CATD_DB", &db)
+            .current_dir(dir.path())
+            .args([
+                "ask", "read", "--file", "input", "--model", "fixture", "--port", "1",
+            ])
+            .stderr(stderr)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "original\n");
+        assert!(!db.exists());
+    }
+}
