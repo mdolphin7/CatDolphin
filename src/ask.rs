@@ -7,6 +7,8 @@ use clap::Args;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use snapshot::Snapshot;
+#[cfg(unix)]
+pub(crate) use snapshot::SourceOnStderr;
 use source::{Evidence, Source};
 use std::{
     io::Write,

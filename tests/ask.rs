@@ -1451,3 +1451,43 @@ fn multibyte_preview_survives_pipe_boundaries() {
         assert_eq!(server.join().unwrap().len(), 2);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn append_redirection_cannot_modify_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("input");
+    let alias = dir.path().join("alias");
+    let db = dir.path().join("ledger");
+    fs::write(&file, "original\n").unwrap();
+    fs::hard_link(&file, &alias).unwrap();
+    for target in [&file, &alias] {
+        for diagnostic in [false, true] {
+            let append = fs::OpenOptions::new().append(true).open(target).unwrap();
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_catd"));
+            cmd.env("CATD_DB", &db).current_dir(dir.path()).args([
+                "ask",
+                "edit",
+                "--propose",
+                "--file",
+                "input",
+                "--model",
+                "fixture",
+                "--port",
+                "1",
+            ]);
+            if diagnostic {
+                cmd.stderr(append);
+            } else {
+                cmd.stdout(append);
+            }
+            let out = cmd.output().unwrap();
+            assert!(!out.status.success());
+            if !diagnostic {
+                assert!(String::from_utf8_lossy(&out.stderr).contains("stdout aliases"));
+            }
+            assert_eq!(fs::read_to_string(&file).unwrap(), "original\n");
+        }
+    }
+    assert!(Ledger::open(db).unwrap().status().unwrap().runs.is_empty());
+}

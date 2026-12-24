@@ -202,6 +202,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
+        #[cfg(unix)]
+        Err(err) if err.is::<ask::SourceOnStderr>() => ExitCode::FAILURE,
         Err(err) => {
             output::warn(format!("catd: {err}\n"));
             ExitCode::FAILURE

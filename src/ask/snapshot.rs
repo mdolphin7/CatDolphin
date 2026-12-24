@@ -11,6 +11,27 @@ use std::{
 
 const FILE_LIMIT: u64 = 256 * 1024;
 
+#[cfg(unix)]
+#[derive(Debug, thiserror::Error)]
+#[error("stderr aliases the source file")]
+pub(crate) struct SourceOnStderr;
+
+#[cfg(unix)]
+fn check_outputs(file: &File) -> Result<()> {
+    use rustix::fs::fstat;
+    let source = fstat(file)?;
+    let same =
+        |stat: rustix::fs::Stat| (stat.st_dev, stat.st_ino) == (source.st_dev, source.st_ino);
+    // Check diagnostics first so even the rejection cannot append to the input.
+    if fstat(std::io::stderr()).is_ok_and(same) {
+        return Err(SourceOnStderr.into());
+    }
+    if same(fstat(std::io::stdout())?) {
+        return Err("stdout aliases the source file".into());
+    }
+    Ok(())
+}
+
 pub(super) struct Snapshot {
     file: Option<File>,
     before: Metadata,
@@ -35,6 +56,8 @@ impl Snapshot {
         if !before.is_file() {
             return Err("expected a regular file".into());
         }
+        #[cfg(unix)]
+        check_outputs(&file)?;
         let mut data = String::new();
         (&mut file).take(FILE_LIMIT + 1).read_to_string(&mut data)?;
         if data.is_empty() || data.len() as u64 > FILE_LIMIT {
