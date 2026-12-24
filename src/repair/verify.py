@@ -70,6 +70,9 @@ sys.path[:0] = ['src', '.']
 # Keep test output out of the controller protocol.
 output = os.dup(1)
 os.dup2(2, 1)
+# CPython wraps standard streams with closefd=False. Close fd 0 after dup
+# so it cannot be reused as the receipt channel.
+os.close(0)
 suite = unittest.defaultTestLoader.discover(str(Path(test).parent), pattern=Path(test).name)
 
 

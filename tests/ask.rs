@@ -769,6 +769,11 @@ fn repair_retries_in_the_sandbox_and_leaves_the_checkout_untouched() {
 from app import inc
 class Case(unittest.TestCase):
     def test_inc(self): self.assertEqual(inc(2),3)
+    def test_baseline_descriptor_is_closed(self):
+        with self.assertRaises(OSError):
+            os.lseek(0, 0, os.SEEK_SET)
+        with self.assertRaises(OSError):
+            os.write(0, b'x')
     def test_process_limit(self):
         if sys.platform.startswith('linux'):
             try:
