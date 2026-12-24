@@ -25,7 +25,7 @@ sha2 = "0.10.9"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-rustix = { version = "1", features = ["fs", "event", "termios"] }
+rustix = { version = "1", features = ["fs", "event"] }
 
 [target.'cfg(not(unix))'.dependencies]
 same-file = "1.0.6"

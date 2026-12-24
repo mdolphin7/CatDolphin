@@ -1306,13 +1306,19 @@ fn check_blocked_output(proposal: bool, kill: bool) {
     let path = dir.path().join("note.txt");
     let db = dir.path().join("db");
     fs::write(&path, "limit = 40").unwrap();
-    let (mut reader, mut writer) = std::io::pipe().unwrap();
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    // Readiness is only a snapshot. Exhaust capacity through a different
+    // writer before the CLI gets to write, preserving the original flags.
+    let mut ready = [PollFd::new(&writer, PollFlags::OUT)];
+    assert_eq!(poll(&mut ready, Some(&Timespec::default())).unwrap(), 1);
+    let mut competing = writer.try_clone().unwrap();
     let flags = fcntl_getfl(&writer).unwrap();
     fcntl_setfl(&writer, flags | OFlags::NONBLOCK).unwrap();
     let mut filled = 0;
     for size in [4096, 1] {
         loop {
-            match writer.write(&[0; 4096][..size]) {
+            match competing.write(&[0; 4096][..size]) {
                 Ok(n) if n > 0 => filled += n,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 other => panic!("unexpected pipe result {other:?}"),
@@ -1320,7 +1326,7 @@ fn check_blocked_output(proposal: bool, kill: bool) {
         }
     }
     fcntl_setfl(&writer, flags).unwrap();
-    let retained = writer.try_clone().unwrap();
+    let retained = competing;
     let flags = fcntl_getfl(&retained).unwrap();
     assert!(!flags.contains(OFlags::NONBLOCK));
     let answer = if proposal {

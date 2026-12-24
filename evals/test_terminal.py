@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -36,6 +37,26 @@ class TerminalOutput(unittest.TestCase):
                 self.assertIn(b'output stalled', result.stderr)
                 with source.open('r+') as handle:
                     fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                status = json.loads(subprocess.check_output(cli + ['status'], timeout=5))
+                self.assertEqual(status['runs'][0]['state'], 'failed')
+            finally:
+                os.close(slave)
+                os.close(master)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux PTY multiplexer')
+    def test_master_is_rejected_instead_of_opening_another_terminal(self):
+        replies = [dict(action='read', start=1), dict(action='answer', text='42', lines=[1])]
+        with tempfile.TemporaryDirectory() as tmp, model_server(replies) as port:
+            source = Path(tmp) / 'source.txt'
+            source.write_text('answer = 42', encoding='utf8')
+            cli = [os.environ['CATD_REPAIR_BINARY'], '--db', str(Path(tmp)/'db'), '--json']
+            master, slave = os.openpty()
+            try:
+                result = subprocess.run(cli + ['ask', 'answer', '--file', str(source), '--model',
+                                               'fixture', '--port', str(port)], stdout=master,
+                                        stderr=subprocess.PIPE, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b'refusing PTY master', result.stderr)
                 status = json.loads(subprocess.check_output(cli + ['status'], timeout=5))
                 self.assertEqual(status['runs'][0]['state'], 'failed')
             finally:
