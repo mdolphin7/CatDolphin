@@ -1572,3 +1572,65 @@ fn parse_errors_do_not_append_to_input_but_missing_sources_are_reported() {
         assert!(!dir.path().join("ledger").exists());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn dangling_ledger_symlink_cannot_touch_target_sidecars() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = root.join("input");
+    fs::write(&source, "original").unwrap();
+    fs::create_dir(root.join("nested")).unwrap();
+    std::os::unix::fs::symlink("nested/db", root.join("ledger")).unwrap();
+    fs::hard_link(&source, root.join("nested/db-journal")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .env("CATD_DB", "ledger")
+        .args([
+            "ask", "read", "--file", "input", "--model", "fixture", "--port", "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(fs::read(&source).unwrap(), b"original");
+    assert!(!root.join("nested/db").exists());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unresolved ledger"));
+}
+
+#[test]
+fn help_cannot_append_to_an_ask_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("input");
+    fs::write(&source, "original").unwrap();
+    fs::hard_link(&source, dir.path().join("alias")).unwrap();
+    for args in [
+        vec!["--file", "input", "--help"],
+        vec!["-h", "--file=alias"],
+        vec!["--file", "--help"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(dir.path())
+            .arg("ask")
+            .args(args)
+            .stdout(fs::OpenOptions::new().append(true).open(&source).unwrap())
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert_eq!(fs::read(&source).unwrap(), b"original");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .args(["ask", "--help"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("--file"));
+    let help = dir.path().join("help.txt");
+    let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(dir.path())
+        .args(["ask", "--help", "--file=input"])
+        .stdout(fs::File::create(&help).unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(fs::read_to_string(help).unwrap().contains("--file"));
+}

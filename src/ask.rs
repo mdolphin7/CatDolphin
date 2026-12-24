@@ -7,7 +7,7 @@ use clap::Args;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use snapshot::Snapshot;
-pub(crate) use snapshot::{SourceOnStderr, diagnostics_allowed};
+pub(crate) use snapshot::{SourceOnStderr, diagnostics_allowed, help_allowed};
 use source::{Evidence, Source};
 use std::{
     io::Write,

@@ -27,8 +27,9 @@ mod identity {
     pub fn file(f: &File) -> io::Result<Id> {
         Ok(fstat(f)?)
     }
-    pub fn stdout() -> io::Result<Id> {
-        Ok(fstat(io::stdout())?)
+    pub fn stdout() -> io::Result<Option<Id>> {
+        let stat = fstat(io::stdout())?;
+        Ok((FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile).then_some(stat))
     }
     pub fn stderr() -> io::Result<Option<Id>> {
         let stat = fstat(io::stderr())?;
@@ -49,21 +50,29 @@ mod identity {
     pub fn file(f: &File) -> io::Result<Id> {
         Id::from_file(f.try_clone()?)
     }
-    pub fn stdout() -> io::Result<Id> {
-        Id::stdout()
+    #[cfg(windows)]
+    fn redirected(stream: impl std::os::windows::io::AsHandle) -> io::Result<Option<Id>> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
+        let handle = stream.as_handle();
+        // SAFETY: GetFileType only inspects the borrowed standard handle.
+        if unsafe { GetFileType(handle.as_raw_handle()) } != FILE_TYPE_DISK {
+            return Ok(None);
+        }
+        Id::from_file(File::from(handle.try_clone_to_owned()?)).map(Some)
+    }
+    pub fn stdout() -> io::Result<Option<Id>> {
+        #[cfg(windows)]
+        {
+            redirected(io::stdout())
+        }
+        #[cfg(not(windows))]
+        Id::stdout().map(Some)
     }
     pub fn stderr() -> io::Result<Option<Id>> {
         #[cfg(windows)]
         {
-            use std::os::windows::io::{AsHandle, AsRawHandle};
-            use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
-            let stderr = io::stderr();
-            // SAFETY: GetFileType only inspects the borrowed standard handle.
-            if unsafe { GetFileType(stderr.as_raw_handle()) } != FILE_TYPE_DISK {
-                return Ok(None);
-            }
-            let handle = stderr.as_handle().try_clone_to_owned()?;
-            Id::from_file(File::from(handle)).map(Some)
+            redirected(io::stderr())
         }
         #[cfg(not(windows))]
         Id::stderr().map(Some)
@@ -71,6 +80,39 @@ mod identity {
     pub fn same(a: &Id, b: &Id) -> bool {
         a == b
     }
+}
+
+// Clap can return help before parsing --file. Inspect all candidate sources,
+// including those after --help, without executing a partially parsed command.
+pub(crate) fn help_allowed() -> bool {
+    let target = match identity::stdout() {
+        Ok(None) => return true,
+        Ok(Some(target)) => target,
+        Err(_) => return false,
+    };
+    let mut args = std::env::args_os().skip(1).peekable();
+    while let Some(arg) = args.next() {
+        let path = if arg == "--file" {
+            let Some(value) = args.peek() else {
+                return false;
+            };
+            if value.as_encoded_bytes().starts_with(b"-") {
+                return false;
+            }
+            Path::new(value)
+        } else if arg.as_encoded_bytes().starts_with(b"--file=") {
+            let Some(value) = arg.to_str().and_then(|s| s.strip_prefix("--file=")) else {
+                return false;
+            };
+            Path::new(value)
+        } else {
+            continue;
+        };
+        if !identity::path(path).is_ok_and(|input| !identity::same(&input, &target)) {
+            return false;
+        }
+    }
+    true
 }
 
 // Without a parsed source, only non-file diagnostics are safe. A missing
@@ -97,7 +139,11 @@ pub(super) fn check_ledger(path: &Path, db: &Path) -> Result<()> {
     // SQLite may also write or remove sidecars next to the resolved database.
     let resolved = match db.canonicalize() {
         Ok(path) => path,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => db.to_owned(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => match db.symlink_metadata() {
+            Ok(_) => return Err("unresolved ledger path".into()),
+            Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => db.to_owned(),
+            Err(other) => return Err(other.into()),
+        },
         Err(err) => return Err(err.into()),
     };
     for suffix in ["", "-journal", "-wal", "-shm"] {
@@ -121,7 +167,7 @@ fn check_outputs(source: &identity::Id) -> Result<()> {
     {
         return Err(SourceOnStderr.into());
     }
-    if identity::same(source, &identity::stdout()?) {
+    if identity::stdout()?.is_some_and(|target| identity::same(source, &target)) {
         return Err("stdout aliases the source file".into());
     }
     Ok(())
