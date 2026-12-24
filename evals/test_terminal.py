@@ -43,8 +43,10 @@ class TerminalOutput(unittest.TestCase):
                 os.close(slave)
                 os.close(master)
 
-    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux PTY multiplexer')
-    def test_master_is_rejected_instead_of_opening_another_terminal(self):
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'Linux or macOS PTY')
+    def test_master_is_rejected_without_sending_input_to_the_slave(self):
+        import select
+        import tty
         replies = [dict(action='read', start=1), dict(action='answer', text='42', lines=[1])]
         with tempfile.TemporaryDirectory() as tmp, model_server(replies) as port:
             source = Path(tmp) / 'source.txt'
@@ -52,11 +54,13 @@ class TerminalOutput(unittest.TestCase):
             cli = [os.environ['CATD_REPAIR_BINARY'], '--db', str(Path(tmp)/'db'), '--json']
             master, slave = os.openpty()
             try:
+                tty.setraw(slave)
                 result = subprocess.run(cli + ['ask', 'answer', '--file', str(source), '--model',
                                                'fixture', '--port', str(port)], stdout=master,
                                         stderr=subprocess.PIPE, timeout=10)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(b'refusing PTY master', result.stderr)
+                self.assertFalse(select.select([slave], [], [], 0)[0])
                 status = json.loads(subprocess.check_output(cli + ['status'], timeout=5))
                 self.assertEqual(status['runs'][0]['state'], 'failed')
             finally:

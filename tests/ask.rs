@@ -1646,7 +1646,16 @@ fn ledger_symlink_checks_sidecars_at_both_names() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(&db, &link).unwrap();
     #[cfg(windows)]
-    std::os::windows::fs::symlink_file(&db, &link).unwrap();
+    if let Err(error) = std::os::windows::fs::symlink_file(&db, &link) {
+        use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
+        if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD as i32)
+            && std::env::var_os("GITHUB_ACTIONS").is_none()
+        {
+            eprintln!("Skipping ledger symlink test because Windows denied symlink creation");
+            return;
+        }
+        panic!("could not create ledger symlink: {error}");
+    }
     let source = root.join("input");
     fs::write(&source, b"original").unwrap();
     for name in [

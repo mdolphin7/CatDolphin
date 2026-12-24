@@ -41,6 +41,12 @@ fn send(
     use rustix::io::{Errno, write};
     use std::{os::unix::thread::JoinHandleExt, thread};
 
+    // macOS PTY masters are identified by their paired slave, not by a
+    // fixed multiplexer device number. No probe bytes are sent.
+    #[cfg(target_os = "macos")]
+    if rustix::pty::ptsname(&fd, Vec::new()).is_ok() {
+        return Err(io::Error::other("refusing PTY master output"));
+    }
     #[cfg(target_os = "linux")]
     {
         use rustix::fs::{FileType, fstat, makedev};
