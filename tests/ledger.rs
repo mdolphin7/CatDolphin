@@ -241,3 +241,51 @@ fn summary_only_promotes_the_ledger_for_positive_gaps() {
         2
     );
 }
+
+#[test]
+fn adopt_only_matching_legacy_ledgers() {
+    let tmp = tempfile::tempdir().unwrap();
+    for version in [1, 2] {
+        let path = tmp.path().join(version.to_string());
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(include_str!("../src/schema.sql")).unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
+        db.execute("INSERT INTO runs(label) VALUES ('legacy')", [])
+            .unwrap();
+        let ledger = Ledger::open(&path).unwrap();
+        assert_eq!(ledger.status().unwrap().runs[0].label, "legacy");
+        assert_eq!(ledger_version(&path), version);
+        assert_eq!(
+            db.pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0))
+                .unwrap(),
+            i32::from_be_bytes(*b"CATD")
+        );
+        drop(ledger);
+        db.execute_batch("DROP INDEX history").unwrap();
+        assert!(matches!(Ledger::open(&path), Err(Error::Invalid(_))));
+    }
+}
+
+#[test]
+fn foreign_databases_are_never_claimed() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (version, app) in [(0, 99), (1, 0), (2, 0), (2, 99)] {
+        let path = tmp.path().join(format!("{version}-{app}"));
+        let db = Connection::open(&path).unwrap();
+        if app == 0 {
+            db.execute_batch(
+                "CREATE TABLE runs(id INTEGER PRIMARY KEY); CREATE TABLE events(payload TEXT);",
+            )
+            .unwrap();
+        }
+        if app == 99 && version == 2 {
+            db.execute_batch(include_str!("../src/schema.sql")).unwrap();
+        }
+        db.pragma_update(None, "application_id", app).unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
+        drop(db);
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(matches!(Ledger::open(&path), Err(Error::Invalid(_))));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+}

@@ -54,6 +54,8 @@ pub enum Event {
     UsageMissing {
         call_id: String,
         model: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        invalid: bool,
     },
     Finished {
         outcome: Outcome,
@@ -76,6 +78,8 @@ pub struct Totals {
     pub calls: u64,
     /// Additional responses without complete usage.
     pub unreported_calls: u64,
+    /// Subset of unreported calls with malformed or inconsistent provider counts.
+    pub invalid_calls: u64,
     pub input: u64,
     pub output: u64,
     pub cached: u64,
@@ -138,26 +142,56 @@ fn append(db: &rusqlite::Transaction<'_>, id: i64, event: &Event) -> Result<()> 
     )?;
     Ok(())
 }
+const APPLICATION_ID: i64 = i32::from_be_bytes(*b"CATD") as i64;
+const SCHEMA: &str = include_str!("schema.sql");
+
+// Compare persisted definitions, including constraints, generated columns and indexes.
+// Both legacy versions used the same DDL. Ignore internal SQLite statistics tables.
+fn definitions(db: &Connection) -> Result<Vec<String>> {
+    let mut query = db.prepare(
+        "SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name",
+    )?;
+    let rows = query.query_map([], |row| {
+        row.get::<_, String>(0).map(|s| s.replace("\r\n", "\n"))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn validate_schema(db: &Connection) -> Result<()> {
+    static EXPECTED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    if EXPECTED.get().is_none() {
+        let reference = Connection::open_in_memory()?;
+        reference.execute_batch(SCHEMA)?;
+        let _ = EXPECTED.set(definitions(&reference)?);
+    }
+    if EXPECTED.get() != Some(&definitions(db)?) {
+        return Err(Error::Invalid("unrecognized ledger schema"));
+    }
+    Ok(())
+}
+
 impl Ledger {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
         let tx = db.transaction_with_behavior(Immediate)?;
+        let app_id = tx.pragma_query_value(None, "application_id", |row| row.get::<_, i64>(0))?;
+        if app_id != 0 && app_id != APPLICATION_ID {
+            return Err(Error::Invalid("database belongs to another application"));
+        }
         match tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
+            0 if app_id == 0 && definitions(&tx)?.is_empty() => tx.execute_batch(SCHEMA)?,
             0 => {
-                let occupied: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')",
-                    [],
-                    |row| row.get(0),
-                )?;
-                if occupied {
-                    return Err(Error::Invalid("refusing to initialize a nonempty database"));
-                }
-                tx.execute_batch(include_str!("schema.sql"))?;
+                return Err(Error::Invalid(
+                    "refusing to initialize a nonempty or marked database",
+                ));
             }
-            1 | 2 => {}
+            1 | 2 => validate_schema(&tx)?,
             v => return Err(Error::Version(v)),
+        }
+        if app_id == 0 {
+            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         }
         tx.commit()?;
         Ok(Self(db))
@@ -197,14 +231,32 @@ impl Ledger {
 
     /// Journal a decoded response before another request can start.
     pub fn record_missing(&mut self, id: i64, call_id: String, model: String) -> Result<bool> {
-        self.record_call(id, Event::UsageMissing { call_id, model })
+        self.record_call(
+            id,
+            Event::UsageMissing {
+                call_id,
+                model,
+                invalid: false,
+            },
+        )
+    }
+
+    /// Record a provider anomaly without persisting an untrusted value or raw payload.
+    pub fn record_invalid(&mut self, id: i64, call_id: String, model: String) -> Result<bool> {
+        self.record_call(
+            id,
+            Event::UsageMissing {
+                call_id,
+                model,
+                invalid: true,
+            },
+        )
     }
 
     fn record_call(&mut self, id: i64, event: Event) -> Result<bool> {
         let (call_id, model) = match &event {
-            Event::Usage(Usage { call_id, model, .. }) | Event::UsageMissing { call_id, model } => {
-                (call_id, model)
-            }
+            Event::Usage(Usage { call_id, model, .. })
+            | Event::UsageMissing { call_id, model, .. } => (call_id, model),
             _ => return Err(Error::Invalid("expected a model call")),
         };
         check_text(call_id)?;
@@ -295,7 +347,8 @@ impl Ledger {
             COALESCE(SUM(payload ->> 'cached'),0),COALESCE(SUM(payload ->> 'cost_microusd'),0),
             COUNT(payload ->> 'input')-COUNT(payload ->> 'cost_microusd'),
             MAX(COUNT(*) FILTER (WHERE payload ->> 'kind' = 'usage_missing'),
-                COALESCE(MAX(payload ->> 'unreported_calls'),0))
+                COALESCE(MAX(payload ->> 'unreported_calls'),0)),
+            COUNT(*) FILTER (WHERE payload ->> 'kind'='usage_missing' AND payload ->> 'invalid'=1)
             FROM runs r LEFT JOIN events e ON r.id=e.run_id
             GROUP BY r.id ORDER BY r.id",
         )?;
@@ -315,6 +368,7 @@ impl Ledger {
                     known_cost_microusd: r.get(8)?,
                     unpriced_calls: r.get(9)?,
                     unreported_calls: r.get(10)?,
+                    invalid_calls: r.get(11)?,
                 },
             };
             if run.state == "running" {
@@ -325,6 +379,7 @@ impl Ledger {
             s.runs_without_usage += usize::from(u.calls == 0);
             s.totals.calls += u.calls;
             s.totals.unreported_calls += u.unreported_calls;
+            s.totals.invalid_calls += u.invalid_calls;
             s.totals.input += u.input;
             s.totals.output += u.output;
             s.totals.cached += u.cached;

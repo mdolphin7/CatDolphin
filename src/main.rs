@@ -82,6 +82,9 @@ fn display(s: &Status) {
             t.unreported_calls
         );
     }
+    if t.invalid_calls > 0 {
+        println!("Invalid usage reports among these: {}", t.invalid_calls);
+    }
     if t.calls > 0 {
         println!(
             "Reported: {} calls · {} input ({} cached) · {} output",
