@@ -1,7 +1,10 @@
+import json
+import subprocess
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from compare import probe, summarize
+from compare import probe, repair, summarize
 
 
 class Comparison(unittest.TestCase):
@@ -35,3 +38,21 @@ class Comparison(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             probe(1234, 'fixture')
         self.assertEqual(connection.return_value.close.call_count, 2)
+
+    @patch('compare.subprocess.check_output')
+    @patch('compare.subprocess.run')
+    def test_repair_timeouts_preserve_usage_and_allow_next_task(self, run, status):
+        args = SimpleNamespace(binary='catd', port=1234, model='fixture')
+        for calls in (0, 1):
+            totals = dict(calls=calls, input=7*calls, output=3*calls, unreported_calls=0)
+            status.side_effect = [json.dumps(dict(totals=totals)),
+                                  json.dumps(dict(totals=dict(totals, calls=1, input=10)))]
+            receipt = json.dumps(dict(tests=1, baseline_failures=1, patch='patch'))
+            run.side_effect = [None]*3 + [subprocess.TimeoutExpired('catd', 60)] + [None]*3 + [
+                subprocess.CompletedProcess('catd', 0, receipt)]
+            rows = [repair(args, name, 'x - 1', [(1, 2)]) for name in ('a', 'b')]
+            self.assertEqual(rows[0]['exit_code'], 124)
+            self.assertEqual(rows[0]['tokens'], 10*calls)
+            self.assertFalse(rows[0]['passed'])
+            self.assertTrue(rows[1]['passed'])
+            self.assertIsNone(summarize(rows)['tokens_per_success'])

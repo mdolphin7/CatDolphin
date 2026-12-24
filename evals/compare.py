@@ -54,13 +54,15 @@ def repair(args, name, expression, examples):
         original = src.read_bytes(), test.read_bytes()
         cli = [args.binary, '--db', str(root / 'run.db'), '--json']
         start = time.monotonic()
-        run = subprocess.run(cli + ['repair', 'Fix the failing test.', '--repo', tmp, '--file', src.name,
-                                    '--test', test.name, '--model', args.model, '--port', str(args.port),
-                                    '--attempts', '2', '--timeout-secs', '45'], capture_output=True, timeout=60)
+        command = cli + ['repair', 'Fix the failing test.', '--repo', tmp, '--file', src.name,
+                         '--test', test.name, '--model', args.model, '--port', str(args.port),
+                         '--attempts', '2', '--timeout-secs', '45']
+        try:
+            run = subprocess.run(command, capture_output=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            run = subprocess.CompletedProcess(command, 124, b'', b'')
         elapsed = time.monotonic() - start
         totals = json.loads(subprocess.check_output(cli + ['status'], timeout=10))['totals']
-        if not totals['calls'] and not totals['unreported_calls']:
-            raise RuntimeError(f'{name}: no decoded model response, check sandbox and server')
         result = json.loads(run.stdout) if run.returncode == 0 else {}
         passed = (result.get('tests') == 1 and result.get('baseline_failures') == 1
                   and bool(result.get('patch')) and original == (src.read_bytes(), test.read_bytes()))
@@ -72,7 +74,7 @@ def repair(args, name, expression, examples):
 def summarize(rows):
     wins = sum(row['passed'] for row in rows)
     tokens = sum(row['tokens'] for row in rows)
-    complete = all(not row['missing'] and row['responses'] for row in rows)
+    complete = all(not row['missing'] and row['responses'] and row['exit_code'] != 124 for row in rows)
     answers = [row for row in rows if 'cited' in row]
     fixes = [row for row in rows if 'cited' not in row]
     return dict(passed=wins, cases=len(rows), reported_tokens=tokens,
