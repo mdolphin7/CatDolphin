@@ -105,6 +105,9 @@ impl Repair {
     async fn solve(&self, ledger: &mut Ledger, id: i64) -> Result<Receipt> {
         let project = Project::load(self).await?;
         let baseline = project.verify(None).await?;
+        if baseline.errors > 0 {
+            return Err("baseline tests raised an exception".into());
+        }
         if baseline.passed || baseline.failures == 0 {
             return Err("no failing assertion reproduced".into());
         }
@@ -136,7 +139,7 @@ impl Repair {
                     if check.tests != baseline.tests || check.suite != baseline.suite {
                         return Err("test suite changed".into());
                     }
-                    if check.passed && check.failures == 0 {
+                    if check.passed && check.failures == 0 && check.errors == 0 {
                         project.ensure_current().await?;
                         return Ok(Receipt {
                             run_id: id,

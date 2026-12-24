@@ -25,6 +25,8 @@ pub(super) struct Check {
     pub rejected: bool,
     pub tests: u32,
     pub failures: u32,
+    #[serde(default)]
+    pub errors: u32,
     pub passed: bool,
     pub suite: String,
     #[serde(default)]
@@ -176,8 +178,15 @@ impl<'a> Project<'a> {
         let old = *lines.get(i)?;
         let indent = &old[..old.len() - old.trim_start().len()];
         let new = format!("{indent}{}", e.replacement.trim_start());
-        if !old.trim_start().starts_with("return ")
-            || !new.trim_start().starts_with("return ")
+        // Python also accepts return(x), return-x and a bare return.
+        // The verifier checks the actual AST before importing the candidate.
+        let is_return = |s: &str| {
+            s.trim_start()
+                .strip_prefix("return")
+                .is_some_and(|tail| !tail.starts_with(|c: char| c == '_' || c.is_alphanumeric()))
+        };
+        if !is_return(old)
+            || !is_return(&new)
             || old == new
             || new.len() > 512
             || e.replacement.chars().any(char::is_control)

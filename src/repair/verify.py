@@ -90,11 +90,14 @@ suite.run(result)
 loaded = {os.path.realpath(m.__file__) for m in list(sys.modules.values())
           if getattr(m, '__file__', None)}
 if (os.path.realpath(source) not in loaded or os.path.realpath(test) not in loaded
-        or not ids or len(ids) != result.testsRun or result.errors or result.skipped
+        or not ids or len(ids) != result.testsRun or result.skipped
         or result.expectedFailures or result.unexpectedSuccesses):
     sys.exit(2)
 report = dict(tests=len(ids), suite=hashlib.sha256(json.dumps(ids).encode()).hexdigest(),
               failures=len(result.failures), passed=result.wasSuccessful())
-if result.failures:
+if result.errors:
+    report['errors'] = len(result.errors)
+    report['failure'] = 'Exception during tests. Check variable names and operations.'
+elif result.failures:
     report['failure'] = result.failures[0][1].splitlines()[-1][:256]
 os.write(output, json.dumps(report).encode())
