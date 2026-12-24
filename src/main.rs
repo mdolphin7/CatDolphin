@@ -1,5 +1,6 @@
 mod ask;
 mod model;
+mod output;
 mod repair;
 use catdolphin::{Ledger, Outcome, Status, Usage};
 use clap::{Parser, Subcommand};
@@ -202,7 +203,7 @@ fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("catd: {err}");
+            output::warn(format!("catd: {err}\n"));
             ExitCode::FAILURE
         }
     }

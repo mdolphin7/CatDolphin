@@ -1325,11 +1325,11 @@ fn check_blocked_output(proposal: bool, kill: bool) {
     } else {
         reply(json!({"action":"answer","text":"40","lines":[1]}))
     };
-    let (port, server) = serve(
-        vec![reply(json!({"action":"read","start":1})), answer],
-        path.clone(),
-        None,
-    );
+    let mut read: Value = serde_json::from_str(&reply(json!({"action":"read","start":1}))).unwrap();
+    if !proposal {
+        read["usage"] = Value::Null;
+    }
+    let (port, server) = serve(vec![read.to_string(), answer], path.clone(), None);
     let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
         .current_dir(dir.path())
         .env("CATD_DB", &db)
@@ -1344,8 +1344,12 @@ fn check_blocked_output(proposal: bool, kill: bool) {
             &port.to_string(),
             if proposal { "--propose" } else { "--verbatim" },
         ])
+        .stderr(if proposal {
+            std::process::Stdio::piped()
+        } else {
+            writer.try_clone().unwrap().into()
+        })
         .stdout(writer)
-        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     assert_eq!(server.join().unwrap().len(), 2);
@@ -1355,6 +1359,25 @@ fn check_blocked_output(proposal: bool, kill: bool) {
         // source for writing once the CLI is known to have exited.
         thread::sleep(Duration::from_millis(250));
         child.kill().unwrap();
+    }
+    let mut data = Vec::new();
+    if proposal && !kill {
+        let state = Ledger::open(&db).unwrap();
+        while state.status().unwrap().totals.calls < 2 {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Keep the CLI inside ledger.finish while the consumer resumes.
+        let ledger = rusqlite::Connection::open(&db).unwrap();
+        ledger.execute_batch("BEGIN IMMEDIATE").unwrap();
+        thread::sleep(Duration::from_millis(3400));
+        assert!(child.try_wait().unwrap().is_none());
+        let source = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        source.try_lock().unwrap();
+        source.set_len(0).unwrap();
+        data.resize(filled, 0);
+        reader.read_exact(&mut data).unwrap();
+        ledger.execute_batch("ROLLBACK").unwrap();
     }
     while child.try_wait().unwrap().is_none() {
         if start.elapsed() > Duration::from_secs(8) {
@@ -1368,12 +1391,13 @@ fn check_blocked_output(proposal: bool, kill: bool) {
     let source = fs::OpenOptions::new().write(true).open(&path).unwrap();
     source.try_lock().unwrap();
     source.set_len(0).unwrap();
-    let mut data = Vec::new();
     reader.read_to_end(&mut data).unwrap();
     assert_eq!(data.len(), filled);
     assert!(data.iter().all(|&byte| byte == 0));
     if !kill {
-        assert!(String::from_utf8_lossy(&output.stderr).contains("output stalled"));
+        if proposal {
+            assert!(String::from_utf8_lossy(&output.stderr).contains("output stalled"));
+        }
         assert_eq!(
             Ledger::open(db).unwrap().status().unwrap().runs[0].state,
             "failed"

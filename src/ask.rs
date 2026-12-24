@@ -9,7 +9,7 @@ use serde_json::json;
 use snapshot::Snapshot;
 use source::{Evidence, Source};
 use std::{
-    io::{self, Write},
+    io::Write,
     num::NonZeroU16,
     path::PathBuf,
     time::{Duration, Instant},
@@ -100,21 +100,6 @@ struct Answer {
     verification: Option<&'static str>,
 }
 
-// This is a single-command process. The writer owns the locked snapshot until
-// it flushes or the process exits. It cannot outlive the CLI, even on SIGKILL.
-fn publish(bytes: Vec<u8>, guard: Option<Snapshot>) -> Result<()> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new().spawn(move || {
-        let mut out = io::stdout().lock();
-        let result = out.write_all(&bytes).and_then(|_| out.flush());
-        drop(guard);
-        let _ = tx.send(result);
-    })?;
-    rx.recv_timeout(Duration::from_secs(3))
-        .map_err(|_| "output stalled")??;
-    Ok(())
-}
-
 impl Ask {
     pub fn execute(self, ledger: &mut Ledger, as_json: bool) -> Result<()> {
         if self.question.trim().is_empty() || self.question.len() > 4096 {
@@ -136,12 +121,12 @@ impl Ask {
                 answer.source_sha256 = Some(snapshot.digest());
             }
             let bytes = self.render(answer, as_json)?;
-            let guard = if self.propose {
+            let _guard = if self.propose {
                 Some(snapshot.lock_for_publication(&self.file)?)
             } else {
                 None
             };
-            publish(bytes, guard)?;
+            crate::output::publish(bytes)?;
             Ok(Some(()))
         });
         let outcome = match &publication {
@@ -159,10 +144,10 @@ impl Ask {
             bytes.push(10);
         } else {
             if answer.unreported_calls > 0 {
-                eprintln!(
-                    "catd: usage missing for {} call(s)",
+                crate::output::warn(format!(
+                    "catd: usage missing for {} call(s)\n",
                     answer.unreported_calls
-                );
+                ));
             }
             let displayed = clean(&answer.text);
             if self.verbatim && displayed != answer.text {
