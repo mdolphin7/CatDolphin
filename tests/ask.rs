@@ -1320,6 +1320,9 @@ fn check_blocked_output(proposal: bool, kill: bool) {
         }
     }
     fcntl_setfl(&writer, flags).unwrap();
+    let retained = writer.try_clone().unwrap();
+    let flags = fcntl_getfl(&retained).unwrap();
+    assert!(!flags.contains(OFlags::NONBLOCK));
     let answer = if proposal {
         propose(1, 1, &["limit = 42"])
     } else {
@@ -1360,25 +1363,6 @@ fn check_blocked_output(proposal: bool, kill: bool) {
         thread::sleep(Duration::from_millis(250));
         child.kill().unwrap();
     }
-    let mut data = Vec::new();
-    if proposal && !kill {
-        let state = Ledger::open(&db).unwrap();
-        while state.status().unwrap().totals.calls < 2 {
-            assert!(start.elapsed() < Duration::from_secs(2));
-            thread::sleep(Duration::from_millis(10));
-        }
-        // Keep the CLI inside ledger.finish while the consumer resumes.
-        let ledger = rusqlite::Connection::open(&db).unwrap();
-        ledger.execute_batch("BEGIN IMMEDIATE").unwrap();
-        thread::sleep(Duration::from_millis(3400));
-        assert!(child.try_wait().unwrap().is_none());
-        let source = fs::OpenOptions::new().write(true).open(&path).unwrap();
-        source.try_lock().unwrap();
-        source.set_len(0).unwrap();
-        data.resize(filled, 0);
-        reader.read_exact(&mut data).unwrap();
-        ledger.execute_batch("ROLLBACK").unwrap();
-    }
     while child.try_wait().unwrap().is_none() {
         if start.elapsed() > Duration::from_secs(8) {
             child.kill().unwrap();
@@ -1391,6 +1375,9 @@ fn check_blocked_output(proposal: bool, kill: bool) {
     let source = fs::OpenOptions::new().write(true).open(&path).unwrap();
     source.try_lock().unwrap();
     source.set_len(0).unwrap();
+    assert_eq!(fcntl_getfl(&retained).unwrap(), flags);
+    drop(retained);
+    let mut data = Vec::new();
     reader.read_to_end(&mut data).unwrap();
     assert_eq!(data.len(), filled);
     assert!(data.iter().all(|&byte| byte == 0));

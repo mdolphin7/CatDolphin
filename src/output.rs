@@ -1,6 +1,6 @@
 //! Bound output backpressure before finalizing an ask run.
 use std::{
-    io, thread,
+    io,
     time::{Duration, Instant},
 };
 
@@ -33,26 +33,39 @@ fn stalled() -> io::Error {
 #[cfg(unix)]
 fn send(fd: impl std::os::fd::AsFd, bytes: Vec<u8>, budget: Duration) -> io::Result<()> {
     use rustix::{
-        fs::{OFlags, fcntl_getfl, fcntl_setfl},
+        event::{PollFd, PollFlags, Timespec, poll},
+        fs::{FileType, fstat},
         io::{Errno, write},
     };
     let deadline = Instant::now() + budget;
+    let kind = FileType::from_raw_mode(fstat(&fd)?.st_mode);
+    let pipe = matches!(kind, FileType::Fifo | FileType::Socket);
     let mut remaining = bytes.as_slice();
     while !remaining.is_empty() {
-        if Instant::now() >= deadline {
-            return Err(stalled());
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or_else(stalled)?;
+        if pipe {
+            // Never change flags on an inherited open file description. Use
+            // small writes (the POSIX minimum PIPE_BUF) after each readiness check.
+            let timeout = Timespec::try_from(left).map_err(|_| stalled())?;
+            match poll(&mut [PollFd::new(&fd, PollFlags::OUT)], Some(&timeout)) {
+                Ok(0) => return Err(stalled()),
+                Err(Errno::INTR) => continue,
+                Err(e) => return Err(e.into()),
+                Ok(_) if Instant::now() >= deadline => return Err(stalled()),
+                Ok(_) => (),
+            }
         }
-        // Status flags are shared with duplicates. Restore before sleeping or
-        // returning, even on a broken pipe. Direct writes need no user-space flush.
-        let flags = fcntl_getfl(&fd)?;
-        fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?;
-        let result = write(&fd, remaining);
-        fcntl_setfl(&fd, flags)?;
-        match result {
+        let n = if pipe {
+            remaining.len().min(512)
+        } else {
+            remaining.len()
+        };
+        match write(&fd, &remaining[..n]) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
             Ok(n) => remaining = &remaining[n..],
-            Err(Errno::AGAIN) => thread::sleep(Duration::from_millis(10)),
-            Err(Errno::INTR) => continue,
+            Err(Errno::AGAIN | Errno::INTR) => continue,
             Err(e) => return Err(e.into()),
         }
     }
@@ -65,7 +78,7 @@ fn send(
     bytes: Vec<u8>,
     budget: Duration,
 ) -> io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
+    use std::{os::windows::io::AsRawHandle, thread};
     use windows_sys::Win32::System::IO::CancelSynchronousIo;
     let deadline = Instant::now() + budget;
     let worker = thread::Builder::new().spawn(move || {
@@ -98,4 +111,19 @@ fn send(
         .join()
         .map_err(|_| io::Error::other("output worker failed"))?;
     if expired { Err(stalled()) } else { result }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn timeout_stops_publication_before_the_caller_resumes() {
+    use std::io::Read;
+    let (mut reader, writer) = io::pipe().unwrap();
+    let result = send(writer, vec![1; 2 * 1024 * 1024], Duration::from_millis(100));
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    // The consumer resumes while this process is still alive. Only bytes
+    // already in the pipe at the deadline may arrive.
+    let buffered = rustix::io::ioctl_fionread(&reader).unwrap();
+    let mut data = Vec::new();
+    reader.read_to_end(&mut data).unwrap();
+    assert_eq!(data.len() as u64, buffered);
 }
