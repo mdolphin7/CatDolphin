@@ -171,7 +171,21 @@ fn validate_schema(db: &Connection) -> Result<()> {
 }
 
 impl Ledger {
+    /// Validate before creating directories or comparing file identities.
+    pub fn validate_path(path: &Path) -> Result<()> {
+        let name = path.as_os_str().as_encoded_bytes();
+        if name.is_empty() {
+            return Err(Error::Invalid("empty database path"));
+        }
+        if name.starts_with(b"file:") {
+            return Err(Error::Invalid("expected a database path, not a SQLite URI"));
+        }
+        Ok(())
+    }
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        Self::validate_path(path)?;
         let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;

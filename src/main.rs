@@ -3,7 +3,7 @@ mod model;
 mod output;
 mod repair;
 use catdolphin::{Ledger, Outcome, Status, Usage};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
@@ -114,9 +114,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("no data directory, use --db")?
             .join("catdolphin/ledger.sqlite3"),
     };
-    if path.as_os_str().is_empty() {
-        return Err("empty database path".into());
-    }
+    Ledger::validate_path(&path)?;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
@@ -205,13 +203,21 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     println!("{result}");
     Ok(())
 }
+// Only recover the subcommand for diagnostics. Never execute a partial parse.
+fn known_non_ask() -> bool {
+    Cli::command()
+        .ignore_errors(true)
+        .try_get_matches()
+        .is_ok_and(|matches| matches.subcommand_name().is_some_and(|name| name != "ask"))
+}
+
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(err) => {
             if !err.use_stderr() {
                 let _ = output::publish(err.to_string().into_bytes());
-            } else if ask::diagnostics_allowed(None) {
+            } else if ask::diagnostics_allowed(None) || known_non_ask() {
                 output::warn(err.to_string());
             }
             return ExitCode::from(err.exit_code() as u8);
