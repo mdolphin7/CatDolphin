@@ -649,3 +649,78 @@ fn invalid_provider_usage_is_visible_but_never_inflates_usage() {
         );
     }
 }
+
+#[test]
+fn find_pages_skip_unmatched_lines_without_revealing_the_next_hit() {
+    let text = format!("{}unrelated\nhit final", "hit\n".repeat(8));
+    let first = reply(json!({"action":"find","needle":"hit"}));
+    let last = reply(json!({"action":"answer","text":"final","lines":[10]}));
+    let (out, _, requests) = simulate(
+        &text,
+        vec![
+            first.clone(),
+            reply(json!({"action":"find","needle":"hit","start":10})),
+            last.clone(),
+        ],
+        &["--json"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let page = |i: usize| {
+        let prompt = requests[i]["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap();
+        serde_json::from_str::<Value>(
+            prompt
+                .lines()
+                .next()
+                .unwrap()
+                .strip_prefix("File data: ")
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(page(1)["matches"].as_array().unwrap().len(), 8);
+    assert_eq!(page(1)["next_start"], 10);
+    assert_eq!(page(1)["has_more"], true);
+    assert!(!requests[1].to_string().contains("hit final"));
+    assert_eq!(
+        page(2)["matches"],
+        json!([{"line":10,"excerpt":"hit final"}])
+    );
+    assert_eq!(page(2)["has_more"], false);
+    assert!(page(2)["next_start"].is_null());
+    let (out, _, _) = simulate(&text, vec![first, last], &[]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("citation was not observed"));
+}
+
+#[test]
+fn first_search_retains_its_literal_when_the_page_is_ambiguous() {
+    let text = format!("{}alpha\nbeta", "alpha beta\n".repeat(9));
+    let search = json!({"action":"find","needle":"beta"});
+    let (out, _, requests) = simulate(
+        &text,
+        vec![
+            reply(search.clone()),
+            reply(json!({"action":"find","needle":"beta","start":9})),
+            reply(json!({"action":"answer","text":"beta","lines":[11]})),
+        ],
+        &[],
+    );
+    assert!(out.status.success());
+    let messages = &requests[1]["messages"];
+    assert_eq!(messages[2]["role"], "assistant");
+    assert_eq!(
+        serde_json::from_str::<Value>(messages[2]["content"].as_str().unwrap()).unwrap(),
+        search
+    );
+    assert!(
+        messages[3]["content"]
+            .as_str()
+            .unwrap()
+            .contains(r#""next_start":9"#)
+    );
+}

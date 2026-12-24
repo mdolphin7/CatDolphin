@@ -75,3 +75,13 @@ Success includes `"verification":"json_syntax"`. This verifies parseability unde
 ## Inconsistent provider counters
 
 Malformed counters or a cached count above the input count fail the run before a tool executes. A decoded invalid report is journaled as `usage_missing` with `invalid: true`. In status, `invalid_calls` is a subset of `unreported_calls`. These observations contribute no tokens or prices. Missing fields alone still allow an answer. An undecodable response envelope cannot be counted this way.
+
+## Search pages
+
+Both read and find return a page with at most eight matching lines. A find call can include a 1-based, inclusive `start`. It defaults to 1. For example, after receiving `"next_start":15` the model can ask for the next page with the same literal search term.
+
+```json
+{"action":"find","needle":"timeout_secs","start":15}
+```
+
+The host returns `matches`, `total_lines`, `has_more` and `next_start`. The cursor points to the next matching line, or null at the end. Looking ahead for a cursor does not reveal that line's text or make it eligible for citation. The file snapshot stays fixed across pages. Each additional request consumes the same run budget. The model decides whether to request more evidence.

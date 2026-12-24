@@ -4,6 +4,8 @@ A self-evolving personal AI agent, starting with a local record of what ran and 
 
 Use the Rust CLI to [ask a local model about one file](docs/ask.md) and inspect the exact lines it cited. The first Phase 1 tool set is read-only. The run ledger tracks parent and child work and records model usage across restarts.
 
+[Local model evaluations](evals/README.md) cover exact answers and source citations separately.
+
 ## Try the ledger without a model
 
 The commands below record caller-supplied observations and need no API key.
