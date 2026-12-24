@@ -25,3 +25,13 @@ Apple M4 Max, llama.cpp b13678, Qwen2.5 Instruct Q4_K_M, temperature 0, seed 42,
 | 1.5B | Probes | 0/3 | 3/3 | 0.227 | 6 |
 
 Both models missed the strict format on additional tasks. For example, returning a whole assignment when the task asks for a value fails the exact test. The CLI checks source provenance, while this harness scores a narrow set of factual claims. Neither certifies arbitrary free-form answers.
+
+## Edit proposals
+
+```bash
+python3 evals/local.py --edits --model qwen-eval --port 18148
+```
+
+These five synthetic cases use proposal mode. The evaluator checks the original range, applies the returned lines only in memory, and compares the candidate to an independent expected result. JSON cases must pass the CLI syntax check and Python's normalized value comparison. The Rust case requires an exact line change. The evaluator never executes generated code.
+
+Using the setup above, 0.5B passed 1/5 (10 responses) and 1.5B passed 3/5 (12 responses). Both produced the requested Rust constant change. Neither repaired the trailing comma or correctly updated the JSON object. A syntactically valid replacement can still be wrong. Keep human review in the workflow.
