@@ -758,7 +758,11 @@ fn repair_retries_in_the_sandbox_and_leaves_the_checkout_untouched() {
     let root = dir.path();
     let file = root.join("app.py");
     let test = root.join("test_app.py");
-    fs::write(&file, "def inc(x):\n    return x - 1\n").unwrap();
+    fs::write(
+        &file,
+        "import os\nentries = len(os.listdir('.'))\ndef inc(x):\n    return x - 1\n",
+    )
+    .unwrap();
     fs::write(
         &test,
         r#"import os, sys, unittest
@@ -855,7 +859,7 @@ class Case(unittest.TestCase):
         return;
     }
     for success in [false, true] {
-        let mut replies = vec!["return abs(x) + 1", "return x + 2"];
+        let mut replies = vec!["return abs(x) + 1", "return x + entries - 2"];
         if success {
             replies.push("return x + 1");
         }
@@ -863,7 +867,7 @@ class Case(unittest.TestCase):
         let (port, server) = serve(
             replies
                 .into_iter()
-                .map(|r| reply(json!({"line":2,"replacement":r})))
+                .map(|r| reply(json!({"line":4,"replacement":r})))
                 .collect(),
             file.clone(),
             None,
@@ -904,7 +908,7 @@ class Case(unittest.TestCase):
         );
         assert_eq!(fs::read_to_string(&file).unwrap(), "local edits");
         if success {
-            assert!(requests[2].to_string().contains("4 != 3"));
+            assert!(requests[2].to_string().contains("2 != 3"));
             let result: Value = serde_json::from_slice(&out.stdout).unwrap();
             assert_eq!(result["attempts"], 3);
             assert!(

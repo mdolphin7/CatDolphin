@@ -22,7 +22,7 @@ if sys.platform.startswith("linux"):
         os.waitpid(child, 0)
         sys.exit(2)
     resource.setrlimit(resource.RLIMIT_AS, (256 << 20, 256 << 20))
-source, test, changed = sys.argv[1:]
+source, test = sys.argv[1:]
 
 
 def return_expression(tree, line):
@@ -32,11 +32,10 @@ def return_expression(tree, line):
     raise ValueError('expected one return expression')
 
 
-def validate():
+def validate(baseline, line):
     # Only one expression can change. Compare the rest of the AST as well
     # so that a semicolon or a continuation cannot introduce another statement.
-    line = int(changed)
-    original = ast.parse(Path('.catd/baseline.txt').read_bytes())
+    original = ast.parse(baseline)
     candidate = ast.parse(Path(source).read_bytes())
     before = return_expression(original, line)
     after = return_expression(candidate, line)
@@ -56,13 +55,17 @@ def validate():
         raise ValueError('unexpected code change')
 
 
-if changed != '0':
+changed = int(sys.stdin.buffer.readline())
+baseline = sys.stdin.buffer.read()
+sys.stdin.close()
+if changed:
     try:
-        validate()
+        validate(baseline, changed)
     except (ValueError, SyntaxError):
         print(json.dumps(dict(rejected=True, tests=0, failures=0, passed=False, suite='')))
         sys.exit(0)
 
+del baseline, changed
 sys.path[:0] = ['src', '.']
 # Keep test output out of the controller protocol.
 output = os.dup(1)

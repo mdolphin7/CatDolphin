@@ -1,6 +1,12 @@
 use super::{Edit, Repair, Result};
 use serde::Deserialize;
-use std::{fs, path::Path, process::Stdio, time::Duration};
+use std::{
+    fs,
+    io::{Seek, Write},
+    path::Path,
+    process::Stdio,
+    time::Duration,
+};
 use tokio::{io::AsyncReadExt, process::Command};
 
 const LIMIT: usize = 16384;
@@ -49,7 +55,6 @@ async fn capture(cmd: &mut Command, root: &Path, limit: usize) -> Result<String>
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
@@ -73,7 +78,9 @@ async fn capture(cmd: &mut Command, root: &Path, limit: usize) -> Result<String>
 
 async fn git(root: &Path, args: &[&str]) -> Result<String> {
     let mut cmd = Command::new("git");
-    cmd.args(["--no-pager", "--literal-pathspecs"]).args(args);
+    cmd.stdin(Stdio::null())
+        .args(["--no-pager", "--literal-pathspecs"])
+        .args(args);
     capture(&mut cmd, root, LIMIT).await
 }
 
@@ -206,14 +213,10 @@ impl<'a> Project<'a> {
         }
         let mut line = 0;
         if let Some((patch, expected, changed)) = candidate {
-            fs::create_dir(root.join(".catd"))?;
-            fs::write(root.join(".catd/baseline.txt"), &self.source)?;
-            fs::write(root.join(".catd/change.patch"), patch)?;
-            git(
-                &root,
-                &["apply", "--whitespace=nowarn", ".catd/change.patch"],
-            )
-            .await?;
+            let diff = root.join(".catd.patch");
+            fs::write(&diff, patch)?;
+            git(&root, &["apply", "--whitespace=nowarn", ".catd.patch"]).await?;
+            fs::remove_file(diff)?;
             if fs::read_to_string(root.join(&self.file))? != expected
                 || fs::read_to_string(root.join(&self.test))? != self.tests
             {
@@ -226,7 +229,14 @@ impl<'a> Project<'a> {
     pub async fn verify(&self, candidate: Option<(&str, &str, usize)>) -> Result<Check> {
         let (temp, line) = self.stage(candidate).await?;
         let root = temp.path().canonicalize()?;
+        // Send the pinned source over an anonymous file, outside the project.
+        // Both runs consume and close it before importing any project code.
+        let mut original = tempfile::tempfile()?;
+        writeln!(original, "{line}")?;
+        original.write_all(self.source.as_bytes())?;
+        original.rewind()?;
         let mut cmd = sandbox(&root)?;
+        cmd.stdin(original);
         cmd.args([
             "-I",
             "-B",
@@ -235,7 +245,6 @@ impl<'a> Project<'a> {
             include_str!("verify.py"),
             &self.file,
             &self.test,
-            &line.to_string(),
         ]);
         let out = tokio::time::timeout(Duration::from_secs(10), capture(&mut cmd, &root, 4096))
             .await
@@ -387,7 +396,7 @@ mod tests {
             fs::read_to_string(stage.path().join(file))?,
             "def inc(x):\n    return x + 1\n"
         );
-        assert!(!stage.path().join(".git").exists());
+        assert_eq!(fs::read_dir(stage.path())?.count(), 2);
         assert_eq!(fs::read_to_string(root.join(file))?, "uncommitted");
         assert!(project.stage(Some((&patch, "wrong", n))).await.is_err());
         assert!(
