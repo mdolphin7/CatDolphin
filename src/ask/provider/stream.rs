@@ -54,7 +54,9 @@ impl Stream {
         if let Some(usage) = frame.usage
             && self.usage.replace(usage).is_some()
         {
-            return Err("duplicate stream usage".into());
+            // Neither total is trustworthy. Route the whole call through the
+            // normal invalid-usage path before considering any tool action.
+            self.usage = Some(Report::Invalid(serde::de::IgnoredAny));
         }
         let choice = match frame.choices.as_slice() {
             [] => return Ok(()),

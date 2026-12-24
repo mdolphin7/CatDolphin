@@ -434,7 +434,7 @@ fn streaming_rejects_truncation_and_ambiguous_frames() {
                 "data: [DONE]",
                 "data: {\"choices\":[],\"usage\":{}}\n\ndata: [DONE]",
             ),
-            "duplicate stream usage",
+            "invalid provider usage",
         ),
         (
             "data: private-error\n\n".to_string(),
@@ -449,6 +449,11 @@ fn streaming_rejects_truncation_and_ambiguous_frames() {
             out.stderr
         );
         assert_eq!(s.runs[0].state, "failed");
+        if err == "invalid provider usage" {
+            assert_eq!(s.totals.invalid_calls, 1);
+            assert_eq!(s.totals.unreported_calls, 1);
+            assert_eq!((s.totals.calls, s.totals.input, s.totals.output), (0, 0, 0));
+        }
         if err == "incomplete model choice" || err == "stream ended" {
             assert_eq!(s.totals.output, 4);
         }
@@ -830,6 +835,49 @@ fn verbatim_preserves_significant_spaces_and_rejects_blank_answers() {
             assert_eq!(result["text"], text);
         } else {
             assert!(out.stdout.is_empty());
+        }
+    }
+}
+
+#[test]
+fn streamed_edit_validation_spends_only_the_original_allowance() {
+    let edit = |line: &str| {
+        stream_reply(
+            json!({"action":"replace","start":1,"end":1,"replacement":[line],"text":"fix"}),
+            "stop",
+        )
+    };
+    for cap in [8, 12] {
+        let mut replies = vec![
+            stream_reply(json!({"action":"read","start":1}), "stop"),
+            edit("["),
+        ];
+        if cap == 12 {
+            replies.push(edit("42"));
+        }
+        let (out, status, requests) = simulate(
+            "0",
+            replies,
+            &[
+                "--stream",
+                "--propose",
+                "--check-json",
+                "--json",
+                "--max-output-tokens",
+                &cap.to_string(),
+            ],
+        );
+        assert_eq!(status.totals.output, cap);
+        assert_eq!(requests.last().unwrap()["max_tokens"], 4);
+        if cap == 8 {
+            assert!(!out.status.success());
+            assert!(out.stdout.is_empty());
+            assert_eq!(status.runs[0].state, "failed");
+        } else {
+            assert!(out.status.success());
+            let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(answer["verification"], "json_syntax");
+            assert_eq!(answer["replacement"], json!(["42"]));
         }
     }
 }

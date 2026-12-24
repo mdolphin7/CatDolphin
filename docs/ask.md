@@ -74,7 +74,7 @@ Success includes `"verification":"json_syntax"`. This verifies parseability unde
 
 ## Inconsistent provider counters
 
-Malformed counters or a cached count above the input count fail the run before a tool executes. A decoded invalid report is journaled as `usage_missing` with `invalid: true`. In status, `invalid_calls` is a subset of `unreported_calls`. These observations contribute no tokens or prices. Missing fields alone still allow an answer. An undecodable response envelope cannot be counted this way.
+Malformed counters, multiple non-null usage reports in a single completed stream, or a cached count above the input count fail the run before a tool executes. A decoded invalid report is journaled as `usage_missing` with `invalid: true`. In status, `invalid_calls` is a subset of `unreported_calls`. These observations contribute no tokens or prices. Missing fields alone still allow an answer. An undecodable response envelope cannot be counted this way.
 
 ## Search pages
 
