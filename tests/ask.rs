@@ -31,21 +31,11 @@ fn accept(listener: &TcpListener) -> std::net::TcpStream {
     stream
 }
 
-// Each fixture runs a real CLI process against an ephemeral loopback listener.
-fn simulate(file: &str, replies: Vec<String>, args: &[&str]) -> (Output, Status, Vec<Value>) {
-    simulate_change(file, replies, args, None)
-}
-
-fn simulate_change(
-    file: &str,
+fn serve(
     replies: Vec<String>,
-    args: &[&str],
+    path: std::path::PathBuf,
     changed: Option<&'static str>,
-) -> (Output, Status, Vec<Value>) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("note.txt");
-    let db = dir.path().join("ledger");
-    fs::write(dir.path().join("note.txt"), file).unwrap();
+) -> (u16, thread::JoinHandle<Vec<Value>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     listener.set_nonblocking(true).unwrap();
@@ -92,6 +82,25 @@ fn simulate_change(
         }
         requests
     });
+    (port, server)
+}
+
+// Each fixture runs a real CLI process against an ephemeral loopback listener.
+fn simulate(file: &str, replies: Vec<String>, args: &[&str]) -> (Output, Status, Vec<Value>) {
+    simulate_change(file, replies, args, None)
+}
+
+fn simulate_change(
+    file: &str,
+    replies: Vec<String>,
+    args: &[&str],
+    changed: Option<&'static str>,
+) -> (Output, Status, Vec<Value>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.txt");
+    let db = dir.path().join("ledger");
+    fs::write(dir.path().join("note.txt"), file).unwrap();
+    let (port, server) = serve(replies, path, changed);
     let out = Command::new(env!("CARGO_BIN_EXE_catd"))
         .current_dir(dir.path())
         .env("CATD_DB", &db)
@@ -723,4 +732,154 @@ fn first_search_retains_its_literal_when_the_page_is_ambiguous() {
             .unwrap()
             .contains(r#""next_start":9"#)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn repair_retries_in_the_sandbox_and_leaves_the_checkout_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("app.py");
+    let test = root.join("test_app.py");
+    fs::write(&file, "def inc(x):\n    return x - 1\n").unwrap();
+    fs::write(&test,"import unittest\nfrom app import inc\nclass Case(unittest.TestCase):\n    def test_inc(self): self.assertEqual(inc(2),3)\n").unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(root)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+    fs::write(&file, "local edits").unwrap();
+    // Reject paths outside the checkout before any model call.
+    let db = root.join("baseline");
+    let baseline = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .env("CATD_DB", &db)
+        .args([
+            "repair",
+            "fix",
+            "--model",
+            "fixture",
+            "--file",
+            "../app.py",
+            "--test",
+            "test_app.py",
+        ])
+        .output()
+        .unwrap();
+    assert!(!baseline.status.success() && baseline.stdout.is_empty());
+    let status = Ledger::open(db).unwrap().status().unwrap();
+    assert_eq!(status.runs[0].state, "failed");
+    assert_eq!(status.totals.calls, 0);
+    #[cfg(target_os = "macos")]
+    if !std::path::Path::new(
+        "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework",
+    )
+    .exists()
+    {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if !Command::new("/usr/bin/bwrap")
+        .args([
+            "--unshare-all",
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--ro-bind-try",
+            "/lib",
+            "/lib",
+            "--ro-bind-try",
+            "/lib64",
+            "/lib64",
+            "--",
+            "/usr/bin/python3",
+            "-V",
+        ])
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return;
+    }
+    for success in [false, true] {
+        let mut replies = vec!["return abs(x) + 1", "return x + 2"];
+        if success {
+            replies.push("return x + 1");
+        }
+        let count = replies.len();
+        let (port, server) = serve(
+            replies
+                .into_iter()
+                .map(|r| reply(json!({"line":2,"replacement":r})))
+                .collect(),
+            file.clone(),
+            None,
+        );
+        let db = root.join(count.to_string());
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", &db)
+            .args([
+                "--json",
+                "repair",
+                "fix",
+                "--model",
+                "fixture",
+                "--port",
+                &port.to_string(),
+                "--file",
+                "app.py",
+                "--test",
+                "test_app.py",
+                "--attempts",
+                &count.to_string(),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.success(),
+            success,
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let requests = server.join().unwrap();
+        let status = Ledger::open(db).unwrap().status().unwrap();
+        assert_eq!(status.totals.calls, count as u64);
+        assert_eq!(
+            status.runs[0].state,
+            if success { "succeeded" } else { "failed" }
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "local edits");
+        if success {
+            assert!(requests[2].to_string().contains("4 != 3"));
+            let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(result["attempts"], 3);
+            assert!(
+                result["patch"]
+                    .as_str()
+                    .unwrap()
+                    .contains("+    return x + 1")
+            );
+        } else {
+            assert!(out.stdout.is_empty());
+        }
+    }
 }

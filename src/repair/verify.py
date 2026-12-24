@@ -1,0 +1,83 @@
+"""Fixed unittest entry point. Run only inside the platform sandbox."""
+import ast
+import hashlib
+import json
+import os
+import resource
+import sys
+import unittest
+from pathlib import Path
+
+resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
+if sys.platform.startswith("linux"):
+    resource.setrlimit(resource.RLIMIT_AS, (256 << 20, 256 << 20))
+source, test, changed = sys.argv[1:]
+
+
+def return_expression(tree, line):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Return) and node.lineno == node.end_lineno == line:
+            return node
+    raise ValueError('expected one return expression')
+
+
+def validate():
+    # Only one expression can change. Compare the rest of the AST as well
+    # so that a semicolon or a continuation cannot introduce another statement.
+    line = int(changed)
+    original = ast.parse(Path('baseline.txt').read_bytes())
+    candidate = ast.parse(Path(source).read_bytes())
+    before = return_expression(original, line)
+    after = return_expression(candidate, line)
+    allowed = (ast.Name, ast.Load, ast.Constant, ast.UnaryOp, ast.USub, ast.UAdd,
+               ast.Not, ast.BinOp, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv,
+               ast.Mod, ast.Compare, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE,
+               ast.BoolOp, ast.And, ast.Or, ast.IfExp)
+    if after.value is None or any(not isinstance(n, allowed) for n in ast.walk(after.value)):
+        raise ValueError('unsupported expression')
+    for node in ast.walk(after.value):
+        if isinstance(node, ast.Constant) and type(node.value) not in (bool, int, float):
+            raise ValueError('expected numeric or boolean constant')
+    if ast.dump(before) == ast.dump(after):
+        raise ValueError('unchanged expression')
+    after.value = before.value
+    if ast.dump(original) != ast.dump(candidate):
+        raise ValueError('unexpected code change')
+
+
+if changed != '0':
+    try:
+        validate()
+    except (ValueError, SyntaxError):
+        print(json.dumps(dict(rejected=True, tests=0, failures=0, passed=False, suite='')))
+        sys.exit(0)
+
+sys.path[:0] = ['src', '.']
+# Keep test output out of the controller protocol.
+output = os.dup(1)
+os.dup2(2, 1)
+suite = unittest.defaultTestLoader.discover(str(Path(test).parent), pattern=Path(test).name)
+
+
+def names(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from names(item)
+        else:
+            yield item.id()
+
+
+ids = sorted(names(suite))
+result = unittest.TestResult()
+suite.run(result)
+loaded = {os.path.realpath(m.__file__) for m in list(sys.modules.values())
+          if getattr(m, '__file__', None)}
+if (os.path.realpath(source) not in loaded or os.path.realpath(test) not in loaded
+        or not ids or len(ids) != result.testsRun or result.errors or result.skipped
+        or result.expectedFailures or result.unexpectedSuccesses):
+    sys.exit(2)
+report = dict(tests=len(ids), suite=hashlib.sha256(json.dumps(ids).encode()).hexdigest(),
+              failures=len(result.failures), passed=result.wasSuccessful())
+if result.failures:
+    report['failure'] = result.failures[0][1].splitlines()[-1][:256]
+os.write(output, json.dumps(report).encode())
