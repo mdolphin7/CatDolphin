@@ -1,6 +1,6 @@
 import unittest
 
-from evals.local import check_edit
+from evals.local import check_edit, source_lines
 
 
 class EditScoring(unittest.TestCase):
@@ -23,3 +23,9 @@ class EditScoring(unittest.TestCase):
                 result = dict(evidence=[dict(line=1, excerpt='0')], verification='json_syntax',
                               replacement=[candidate])
                 self.assertEqual(check_edit('0', result, expected, True), valid)
+
+    def test_source_boundaries_match_rust_lines(self):
+        self.assertEqual(source_lines(''), [])
+        self.assertEqual(source_lines('a\r\n\nb\n'), ['a', '', 'b'])
+        self.assertEqual(source_lines('a\rb\u2028c\r'), ['a\rb\u2028c\r'])
+        self.assertEqual(source_lines('a\r\r\n'), ['a\r'])

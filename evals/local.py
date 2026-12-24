@@ -57,8 +57,16 @@ def parse_document(text):
                       parse_constant=invalid_constant, object_pairs_hook=unique_object)
 
 
+def source_lines(source):
+    """Match Rust str::lines, including CRLF and a final unterminated CR."""
+    lines = source.replace('\r\n', '\n').split('\n')
+    if lines[-1] == '':
+        lines.pop()
+    return lines
+
+
 def check_edit(source, result, expected, is_json):
-    lines = source.splitlines()
+    lines = source_lines(source)
     evidence = result.get('evidence', [])
     if not evidence or not result.get('replacement'):
         return False
@@ -104,11 +112,11 @@ def evaluate(args, case):
         result = json.loads(run.stdout) if run.returncode == 0 else {}
         correct = result.get('text', '').strip() == expected
         supported = result.get('evidence') == [
-            {'line': line, 'excerpt': source.splitlines()[line - 1]}
+            {'line': line, 'excerpt': source_lines(source)[line - 1]}
         ]
         if args.edits:
             correct = check_edit(source, result, expected, name != 'rust')
-            supported = any(item['line'] == line and item['excerpt'] == source.splitlines()[line - 1]
+            supported = any(item['line'] == line and item['excerpt'] == source_lines(source)[line - 1]
                             for item in result.get('evidence', []))
         passed = correct and supported and source.encode() == path.read_bytes()
         return dict(case=name, passed=passed, exact=correct, cited=supported,

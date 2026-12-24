@@ -812,3 +812,24 @@ fn verbatim_distinguishes_raw_tabs_from_terminal_output() {
     assert_eq!(result["text"], source);
     assert_eq!(result["verification"], "literal_match");
 }
+
+#[test]
+fn verbatim_preserves_significant_spaces_and_rejects_blank_answers() {
+    for (text, accepted) in [("  value ", true), ("  value  ", false), ("  ", false)] {
+        let (out, _, _) = simulate(
+            "  value ",
+            vec![
+                reply(json!({"action":"read","start":1})),
+                reply(json!({"action":"answer","text":text,"lines":[1]})),
+            ],
+            &["--json", "--verbatim"],
+        );
+        assert_eq!(out.status.success(), accepted);
+        if accepted {
+            let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(result["text"], text);
+        } else {
+            assert!(out.stdout.is_empty());
+        }
+    }
+}
