@@ -18,7 +18,7 @@ The default selects exactly one Python file each under src/ and tests/, ignoring
 
 Use `--json` for the run ID, commit, paths, attempts, test counts and patch. Check usage with `catd events --json` using the same ledger. Keep the ledger and redirected output separate from project files. Defaults are two attempts and 90 seconds. Set `--attempts` from 1 to 4 and `--timeout-secs` from 1 to 600. Each completion requests at most 512 output tokens. Each test run has ten seconds of wall time and five CPU seconds.
 
-The runner uses macOS sandbox-exec with Command Line Tools Python or Linux /usr/bin/bwrap with namespaces and /usr/bin/python3. It refuses to run without a supported sandbox. Windows repair is unsupported. Git configuration, dependencies, operator overloads and tests must be trusted. Resource isolation is limited, particularly memory on macOS.
+The runner uses macOS sandbox-exec with Command Line Tools Python or Linux /usr/bin/bwrap with namespaces and /usr/bin/python3 as a non-root user. Linux requires an enforced zero child-process limit. It refuses to run without a supported sandbox. Windows repair is unsupported. Git configuration, dependencies, operator overloads and tests must be trusted. Resource isolation is limited, particularly memory on macOS.
 
 ## Local acceptance exercise
 

@@ -10,6 +10,17 @@ from pathlib import Path
 
 resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
 if sys.platform.startswith("linux"):
+    # RLIMIT_NPROC is per real UID. Fail closed if this process is exempt.
+    resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
+    try:
+        child = os.fork()
+    except BlockingIOError:
+        pass
+    else:
+        if child == 0:
+            os._exit(0)
+        os.waitpid(child, 0)
+        sys.exit(2)
     resource.setrlimit(resource.RLIMIT_AS, (256 << 20, 256 << 20))
 source, test, changed = sys.argv[1:]
 

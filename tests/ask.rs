@@ -734,7 +734,24 @@ fn first_search_retains_its_literal_when_the_page_is_ambiguous() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[test]
+fn unsupported_repair_starts_no_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger");
+    let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .env("CATD_DB", &db)
+        .args(["repair", "fix", "--model", "fixture"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("requires a macOS or Linux test sandbox")
+    );
+    assert!(Ledger::open(db).unwrap().status().unwrap().runs.is_empty());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn repair_retries_in_the_sandbox_and_leaves_the_checkout_untouched() {
     let dir = tempfile::tempdir().unwrap();
@@ -742,7 +759,25 @@ fn repair_retries_in_the_sandbox_and_leaves_the_checkout_untouched() {
     let file = root.join("app.py");
     let test = root.join("test_app.py");
     fs::write(&file, "def inc(x):\n    return x - 1\n").unwrap();
-    fs::write(&test,"import unittest\nfrom app import inc\nclass Case(unittest.TestCase):\n    def test_inc(self): self.assertEqual(inc(2),3)\n").unwrap();
+    fs::write(
+        &test,
+        r#"import os, sys, unittest
+from app import inc
+class Case(unittest.TestCase):
+    def test_inc(self): self.assertEqual(inc(2),3)
+    def test_process_limit(self):
+        if sys.platform.startswith('linux'):
+            try:
+                pid = os.fork()
+            except BlockingIOError:
+                return
+            if pid == 0:
+                os._exit(0)
+            os.waitpid(pid, 0)
+            self.fail('unexpected child process')
+"#,
+    )
+    .unwrap();
     let git = |args: &[&str]| {
         assert!(
             Command::new("git")
