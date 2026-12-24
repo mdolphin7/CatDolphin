@@ -1,4 +1,6 @@
 mod ask;
+mod model;
+mod repair;
 use catdolphin::{Ledger, Outcome, Status, Usage};
 use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
@@ -19,6 +21,8 @@ struct Cli {
 enum Command {
     /// Ask a loopback model about a single file with checked source citations.
     Ask(ask::Ask),
+    /// Reproduce a failing Python test at HEAD and emit a verified patch.
+    Repair(repair::Repair),
     /// Register a run. This does not execute a prompt.
     Start {
         label: String,
@@ -121,6 +125,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut ledger = Ledger::open(path)?;
     let result = match cli.command {
+        Command::Repair(repair) => return repair.execute(&mut ledger, cli.json),
         Command::Ask(ask) => return ask.execute(&mut ledger, cli.json),
         Command::Start { label, parent } => {
             let id = ledger.start(&label, parent)?;

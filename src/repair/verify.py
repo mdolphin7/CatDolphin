@@ -1,0 +1,118 @@
+"""Fixed unittest entry point. Run only inside the platform sandbox."""
+import ast
+import hashlib
+import json
+import os
+import resource
+import sys
+import unittest
+from pathlib import Path
+
+resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
+if sys.platform.startswith("linux"):
+    # RLIMIT_NPROC is per real UID. Fail closed if this process is exempt.
+    resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
+    try:
+        child = os.fork()
+    except BlockingIOError:
+        pass
+    else:
+        if child == 0:
+            os._exit(0)
+        os.waitpid(child, 0)
+        sys.exit(2)
+    resource.setrlimit(resource.RLIMIT_AS, (256 << 20, 256 << 20))
+source, test = sys.argv[1:]
+
+
+def return_expression(tree, line):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Return) and node.lineno == node.end_lineno == line:
+            return node
+    raise ValueError('expected one return expression')
+
+
+def validate(baseline, line):
+    # Only one expression can change. Compare the rest of the AST as well
+    # so that a semicolon or a continuation cannot introduce another statement.
+    original = ast.parse(baseline)
+    candidate = ast.parse(Path(source).read_bytes())
+    before = return_expression(original, line)
+    after = return_expression(candidate, line)
+    allowed = (ast.Name, ast.Load, ast.Constant, ast.UnaryOp, ast.USub, ast.UAdd,
+               ast.Not, ast.BinOp, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv,
+               ast.Mod, ast.Compare, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE,
+               ast.BoolOp, ast.And, ast.Or, ast.IfExp)
+    if after.value is None or any(not isinstance(n, allowed) for n in ast.walk(after.value)):
+        raise ValueError('unsupported expression')
+    for node in ast.walk(after.value):
+        if isinstance(node, ast.Constant) and type(node.value) not in (bool, int, float):
+            raise ValueError('expected numeric or boolean constant')
+    if ast.dump(before) == ast.dump(after):
+        raise ValueError('unchanged expression')
+    after.value = before.value
+    if ast.dump(original) != ast.dump(candidate):
+        raise ValueError('unexpected code change')
+
+
+def reject(fd, reason):
+    report = dict(rejected=True, failure=reason, tests=0, failures=0, passed=False, suite='')
+    os.write(fd, json.dumps(report).encode())
+    sys.exit(0)
+
+
+changed = int(sys.stdin.buffer.readline())
+baseline = sys.stdin.buffer.read()
+sys.stdin.close()
+if changed:
+    try:
+        validate(baseline, changed)
+    except (ValueError, SyntaxError):
+        reject(1, 'Unsupported return expression.')
+
+del baseline, changed
+sys.path[:0] = ['src', '.']
+# Keep test output out of the controller protocol.
+output = os.dup(1)
+os.dup2(2, 1)
+# CPython wraps standard streams with closefd=False. Close fd 0 after dup
+# so it cannot be reused as the receipt channel.
+os.close(0)
+# Avoid silently resolving a top-level project import to a runner dependency.
+module = Path(source.removeprefix('src/')).with_suffix('').parts[0]
+if module in sys.modules or Path(test).stem in sys.modules:
+    reject(output, 'Module name conflicts with a loaded Python module.')
+loader = unittest.TestLoader()
+suite = loader.discover(str(Path(test).parent), pattern=Path(test).name)
+if loader.errors:
+    reject(output, 'Test discovery failed while importing the project.')
+
+
+def names(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from names(item)
+        else:
+            yield item.id()
+
+
+ids = sorted(names(suite))
+result = unittest.TestResult()
+suite.run(result)
+# A failing setUpClass or setUpModule can prevent every test from starting.
+if result.errors and result.testsRun != len(ids):
+    reject(output, 'Test fixture failed before all tests could run.')
+loaded = {os.path.realpath(m.__file__) for m in list(sys.modules.values())
+          if getattr(m, '__file__', None)}
+if (os.path.realpath(source) not in loaded or os.path.realpath(test) not in loaded
+        or not ids or len(ids) != result.testsRun or result.skipped
+        or result.expectedFailures or result.unexpectedSuccesses):
+    sys.exit(2)
+report = dict(tests=len(ids), suite=hashlib.sha256(json.dumps(ids).encode()).hexdigest(),
+              failures=len(result.failures), passed=result.wasSuccessful())
+if result.errors:
+    report['errors'] = len(result.errors)
+    report['failure'] = 'Exception during tests. Check variable names and operations.'
+elif result.failures:
+    report['failure'] = result.failures[0][1].splitlines()[-1][:256]
+os.write(output, json.dumps(report).encode())
