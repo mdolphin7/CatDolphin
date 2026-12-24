@@ -105,6 +105,9 @@ fn display(s: &Status) {
     }
 }
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    if let Command::Ask(ask) = &cli.command {
+        ask.check_outputs()?;
+    }
     let path = match cli.db {
         Some(path) => path,
         None => dirs::data_local_dir()
@@ -202,7 +205,6 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
-        #[cfg(unix)]
         Err(err) if err.is::<ask::SourceOnStderr>() => ExitCode::FAILURE,
         Err(err) => {
             output::warn(format!("catd: {err}\n"));

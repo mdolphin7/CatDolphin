@@ -7,7 +7,6 @@ use clap::Args;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use snapshot::Snapshot;
-#[cfg(unix)]
 pub(crate) use snapshot::SourceOnStderr;
 use source::{Evidence, Source};
 use std::{
@@ -103,6 +102,10 @@ struct Answer {
 }
 
 impl Ask {
+    pub fn check_outputs(&self) -> Result<()> {
+        snapshot::check_path(&self.file)
+    }
+
     pub fn execute(self, ledger: &mut Ledger, as_json: bool) -> Result<()> {
         if self.question.trim().is_empty() || self.question.len() > 4096 {
             return Err("invalid question length".into());

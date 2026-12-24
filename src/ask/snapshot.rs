@@ -11,22 +11,40 @@ use std::{
 
 const FILE_LIMIT: u64 = 256 * 1024;
 
-#[cfg(unix)]
 #[derive(Debug, thiserror::Error)]
 #[error("stderr aliases the source file")]
 pub(crate) struct SourceOnStderr;
 
+// Check the parsed path before diagnostics or ledger setup. Check the opened
+// file again because the pathname may have changed in the meantime.
+pub(super) fn check_path(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    let source = rustix::fs::stat(path)?;
+    #[cfg(not(unix))]
+    let source = Handle::from_path(path)?;
+    check_outputs(source)
+}
+
 #[cfg(unix)]
-fn check_outputs(file: &File) -> Result<()> {
+fn check_outputs(source: rustix::fs::Stat) -> Result<()> {
     use rustix::fs::fstat;
-    let source = fstat(file)?;
     let same =
         |stat: rustix::fs::Stat| (stat.st_dev, stat.st_ino) == (source.st_dev, source.st_ino);
-    // Check diagnostics first so even the rejection cannot append to the input.
     if fstat(std::io::stderr()).is_ok_and(same) {
         return Err(SourceOnStderr.into());
     }
     if same(fstat(std::io::stdout())?) {
+        return Err("stdout aliases the source file".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn check_outputs(source: Handle) -> Result<()> {
+    if Handle::stderr()? == source {
+        return Err(SourceOnStderr.into());
+    }
+    if Handle::stdout()? == source {
         return Err("stdout aliases the source file".into());
     }
     Ok(())
@@ -57,7 +75,9 @@ impl Snapshot {
             return Err("expected a regular file".into());
         }
         #[cfg(unix)]
-        check_outputs(&file)?;
+        check_outputs(rustix::fs::fstat(&file)?)?;
+        #[cfg(not(unix))]
+        check_outputs(Handle::from_file(file.try_clone()?)?)?;
         let mut data = String::new();
         (&mut file).take(FILE_LIMIT + 1).read_to_string(&mut data)?;
         if data.is_empty() || data.len() as u64 > FILE_LIMIT {

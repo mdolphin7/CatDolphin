@@ -1452,7 +1452,6 @@ fn multibyte_preview_survives_pipe_boundaries() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn append_redirection_cannot_modify_the_source() {
     let dir = tempfile::tempdir().unwrap();
@@ -1462,20 +1461,23 @@ fn append_redirection_cannot_modify_the_source() {
     fs::write(&file, "original\n").unwrap();
     fs::hard_link(&file, &alias).unwrap();
     for target in [&file, &alias] {
-        for diagnostic in [false, true] {
+        for (question, propose, diagnostic, bad_db) in [
+            ("read", false, false, false),
+            ("edit", true, false, false),
+            ("edit", true, true, false),
+            (" ", false, true, false),
+            ("edit", true, true, true),
+        ] {
             let append = fs::OpenOptions::new().append(true).open(target).unwrap();
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_catd"));
-            cmd.env("CATD_DB", &db).current_dir(dir.path()).args([
-                "ask",
-                "edit",
-                "--propose",
-                "--file",
-                "input",
-                "--model",
-                "fixture",
-                "--port",
-                "1",
-            ]);
+            cmd.env("CATD_DB", if bad_db { dir.path() } else { &db })
+                .current_dir(dir.path())
+                .args([
+                    "ask", question, "--file", "input", "--model", "fixture", "--port", "1",
+                ]);
+            if propose {
+                cmd.arg("--propose");
+            }
             if diagnostic {
                 cmd.stderr(append);
             } else {
@@ -1487,7 +1489,7 @@ fn append_redirection_cannot_modify_the_source() {
                 assert!(String::from_utf8_lossy(&out.stderr).contains("stdout aliases"));
             }
             assert_eq!(fs::read_to_string(&file).unwrap(), "original\n");
+            assert!(!db.exists());
         }
     }
-    assert!(Ledger::open(db).unwrap().status().unwrap().runs.is_empty());
 }
