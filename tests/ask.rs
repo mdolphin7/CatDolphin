@@ -33,7 +33,17 @@ fn accept(listener: &TcpListener) -> std::net::TcpStream {
 
 // Each fixture runs a real CLI process against an ephemeral loopback listener.
 fn simulate(file: &str, replies: Vec<String>, args: &[&str]) -> (Output, Status, Vec<Value>) {
+    simulate_change(file, replies, args, None)
+}
+
+fn simulate_change(
+    file: &str,
+    replies: Vec<String>,
+    args: &[&str],
+    changed: Option<&'static str>,
+) -> (Output, Status, Vec<Value>) {
     let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.txt");
     let db = dir.path().join("ledger");
     fs::write(dir.path().join("note.txt"), file).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -64,6 +74,11 @@ fn simulate(file: &str, replies: Vec<String>, args: &[&str]) -> (Output, Status,
             let mut data = vec![0; size.unwrap()];
             reader.read_exact(&mut data).unwrap();
             requests.push(serde_json::from_slice::<Value>(&data).unwrap());
+            if requests.len() == 2
+                && let Some(contents) = changed
+            {
+                fs::write(&path, contents).unwrap();
+            }
             if reply == "stall" {
                 thread::sleep(Duration::from_millis(1250));
                 continue;
@@ -96,7 +111,7 @@ fn simulate(file: &str, replies: Vec<String>, args: &[&str]) -> (Output, Status,
     let requests = server.join().unwrap();
     assert_eq!(
         fs::read_to_string(dir.path().join("note.txt")).unwrap(),
-        file
+        changed.unwrap_or(file)
     );
     (out, Ledger::open(db).unwrap().status().unwrap(), requests)
 }
@@ -459,4 +474,66 @@ fn budget_exhaustion_never_dispatches_another_call() {
         assert_eq!(s.totals.output, used);
         assert_eq!(s.runs[0].state, "failed");
     }
+}
+
+fn propose(start: usize, end: usize, lines: &[&str]) -> String {
+    reply(
+        json!({"action":"replace","start":start,"end":end,"replacement":lines,"text":"Update limit"}),
+    )
+}
+
+#[test]
+fn proposals_use_exact_original_lines_and_never_write() {
+    let replies = vec![
+        reply(json!({"action":"read","start":2})),
+        propose(2, 3, &["limit = 42"]),
+    ];
+    let file = "header\r\nlimit = 40\r\n\r\nend";
+    let (out, s, _) = simulate(file, replies.clone(), &["--propose", "--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        result["evidence"],
+        json!([{"line":2,"excerpt":"limit = 40"},{"line":3,"excerpt":""}])
+    );
+    assert_eq!(result["replacement"], json!(["limit = 42"]));
+    assert_eq!(s.runs[0].label, "propose");
+    let (out, _, _) = simulate(file, replies.clone(), &["--propose"]);
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .contains("- L2  limit = 40\n- L3  \n+ limit = 42")
+    );
+    let (out, s, _) = simulate_change(file, replies, &["--propose"], Some("an independent edit"));
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("file changed"));
+    assert_eq!(s.runs[0].state, "failed");
+}
+
+#[test]
+fn proposals_reject_partial_or_unseen_source_and_invalid_replacements() {
+    let find = reply(json!({"action":"find","needle":"limit"}));
+    let file = format!("limit\nhidden\nlimit{}", "🐬".repeat(600));
+    for invalid in [
+        propose(0, 1, &["x"]),
+        propose(2, 1, &["x"]),
+        propose(1, 2, &["x"]),
+        propose(3, 3, &["x"]),
+        propose(1, 1, &["limit"]),
+        propose(1, 1, &["a\nb"]),
+        propose(1, 1, &[]),
+        reply(json!({"action":"answer","text":"ok","lines":[1]})),
+    ] {
+        let (out, s, _) = simulate(&file, vec![find.clone(), invalid], &["--propose"]);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert_eq!(s.runs[0].state, "failed");
+    }
+    let (out, _, _) = simulate(&file, vec![find, propose(1, 1, &["x"])], &[]);
+    assert!(!out.status.success());
 }
