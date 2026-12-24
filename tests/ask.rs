@@ -771,6 +771,8 @@ fn repair_retries_in_the_sandbox_and_leaves_the_checkout_untouched() {
 from app import inc
 inc(42)
 class Case(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): inc(43)
     def test_inc(self): self.assertEqual(inc(2),3)
     def test_isolation(self):
         with self.assertRaises(OSError):
@@ -893,10 +895,14 @@ class Case(unittest.TestCase):
             if success {
                 "return 1 / (x - 42)"
             } else {
-                "return abs(x) + 1"
+                "return 1 / (x - 43)"
             },
             "return x + entries - 2",
-            "return x if x == 42 else expression",
+            if success {
+                "return x if x >= 42 else expression"
+            } else {
+                "return abs(x) + 1"
+            },
         ];
         if success {
             replies.push("return(x + 1)");
@@ -959,13 +965,14 @@ class Case(unittest.TestCase):
                     .contains("+    return(x + 1)")
             );
         } else {
+            assert!(requests[1].to_string().contains("Test fixture failed"));
             assert!(out.stdout.is_empty());
         }
     }
     // An existing error is not a repairable assertion failure.
     fs::write(
         &file,
-        "def inc(x):\n    return x if x == 42 else missing_name\n",
+        "def inc(x):\n    return x if x >= 42 else missing_name\n",
     )
     .unwrap();
     fs::write(root.join("json.py"), "def inc(x):\n    return x - 1\n").unwrap();

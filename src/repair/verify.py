@@ -99,6 +99,9 @@ def names(suite):
 ids = sorted(names(suite))
 result = unittest.TestResult()
 suite.run(result)
+# A failing setUpClass or setUpModule can prevent every test from starting.
+if result.errors and result.testsRun != len(ids):
+    reject(output, 'Test fixture failed before all tests could run.')
 loaded = {os.path.realpath(m.__file__) for m in list(sys.modules.values())
           if getattr(m, '__file__', None)}
 if (os.path.realpath(source) not in loaded or os.path.realpath(test) not in loaded
