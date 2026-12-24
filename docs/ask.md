@@ -85,3 +85,9 @@ Both read and find return a page with at most eight matching lines. A find call 
 ```
 
 The host returns `matches`, `total_lines`, `has_more` and `next_start`. The cursor points to the next matching line, or null at the end. Looking ahead for a cursor does not reveal that line's text or make it eligible for citation. The file snapshot stays fixed across pages. Each additional request consumes the same run budget. The model decides whether to request more evidence.
+
+## Require a literal answer
+
+For an exact quote or value, add `--verbatim`. The full answer must occur as a case-sensitive substring in at least one cited excerpt. The CLI checks the raw text before display and emits `"verification":"literal_match"` in JSON on success. If the check fails, usage is still recorded and no answer is printed. This option conflicts with `--propose`.
+
+This is a literal check only. A substring can match part of a longer number or an unrelated field. It cannot verify a claim such as which entry is the last one. Use the evaluation harness or a task-specific check for that.

@@ -724,3 +724,33 @@ fn first_search_retains_its_literal_when_the_page_is_ambiguous() {
             .contains(r#""next_start":9"#)
     );
 }
+
+#[test]
+fn verbatim_requires_the_answer_in_the_cited_excerpt() {
+    let read = reply(json!({"action":"read","start":1}));
+    for (text, line, ok) in [
+        ("Apache-2.0", 1, true),
+        ("Apache-2.0", 2, false),
+        ("GPLv3", 2, false),
+        ("apache-2.0", 1, false),
+    ] {
+        let answer = reply(json!({"action":"answer","text":text,"lines":[line]}));
+        let (out, status, _) = simulate(
+            "license = Apache-2.0\ntempfile = 3",
+            vec![read.clone(), answer],
+            &["--verbatim", "--json"],
+        );
+        assert_eq!(out.status.success(), ok);
+        assert_eq!(status.totals.calls, 2);
+        if ok {
+            let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(result["verification"], "literal_match");
+        } else {
+            assert!(out.stdout.is_empty());
+            assert_eq!(status.runs[0].state, "failed");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("absent from the cited excerpts")
+            );
+        }
+    }
+}
