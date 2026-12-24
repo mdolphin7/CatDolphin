@@ -44,9 +44,12 @@ def timed_probe(port, model):
     # A socket timeout alone cannot bound a peer that trickles partial lines.
     command = [sys.executable, '-B', __file__, '--probe-only', '--port', str(port), '--model', model]
     try:
-        return json.loads(subprocess.check_output(command, timeout=45))
+        return json.loads(subprocess.check_output(command, timeout=45, stderr=subprocess.DEVNULL))
     except subprocess.TimeoutExpired:
-        return dict(first_text_ms=None, decode_tokens_s=None, timeout=True)
+        return dict(first_text_ms=None, decode_tokens_s=None, error='timeout')
+    except (subprocess.CalledProcessError, json.JSONDecodeError):
+        # Some servers support the task protocol but cannot stream timings.
+        return dict(first_text_ms=None, decode_tokens_s=None, error='probe_failed')
 
 
 def repair(args, name, expression, examples):

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from compare import probe, repair, summarize, timed_probe
+from compare import main, probe, repair, summarize, timed_probe
 
 
 class Comparison(unittest.TestCase):
@@ -47,8 +47,21 @@ class Comparison(unittest.TestCase):
 
     @patch('compare.subprocess.check_output', side_effect=subprocess.TimeoutExpired('probe', 45))
     def test_probe_has_a_process_deadline(self, output):
-        self.assertTrue(timed_probe(1234, 'fixture')['timeout'])
+        self.assertEqual(timed_probe(1234, 'fixture')['error'], 'timeout')
         self.assertEqual(output.call_args.kwargs['timeout'], 45)
+
+    @patch('sys.argv', ['compare.py', '--port', '1234', '--model', 'fixture'])
+    @patch('builtins.print')
+    @patch('compare.evaluate')
+    @patch('compare.subprocess.check_output', side_effect=subprocess.CalledProcessError(1, 'probe'))
+    def test_probe_failures_preserve_lookup_report(self, output, evaluate, emit):
+        evaluate.return_value = dict(passed=True, seconds=1, exit_code=0, responses=2,
+                                     missing=0, tokens=100, cited=True)
+        main()
+        report = json.loads(emit.call_args.args[0])
+        self.assertEqual(output.call_count, 3)
+        self.assertEqual([p['error'] for p in report['probes']], ['probe_failed'] * 3)
+        self.assertEqual(report['summary']['supported_answers'], 8)
 
     @patch('compare.subprocess.check_output')
     @patch('compare.subprocess.run')
