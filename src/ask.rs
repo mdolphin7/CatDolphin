@@ -279,6 +279,7 @@ impl Ask {
             }
             let action: Action =
                 serde_json::from_str(content).map_err(|_| "invalid model action")?;
+            let is_search = matches!(&action, Action::Find { .. });
             let observation = match action {
                 Action::Find { needle, start } => {
                     if needle.trim().is_empty() || needle.len() > 256 {
@@ -353,7 +354,12 @@ impl Ask {
                 // in the observation prompt and keep subsequent turns for context.
                 messages.clear();
                 messages.push(json!({"role":"system","content":system}));
-            } else {
+                if is_search {
+                    // The question may not contain the exact literal chosen by the model.
+                    messages.push(json!({"role":"user","content":self.question}));
+                }
+            }
+            if step > 1 || is_search {
                 messages.push(json!({"role":"assistant","content":content}));
             }
             let prompt = format!(

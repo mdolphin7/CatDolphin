@@ -696,3 +696,31 @@ fn find_pages_skip_unmatched_lines_without_revealing_the_next_hit() {
     let (out, _, _) = simulate(&text, vec![first, last], &[]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("citation was not observed"));
 }
+
+#[test]
+fn first_search_retains_its_literal_when_the_page_is_ambiguous() {
+    let text = format!("{}alpha\nbeta", "alpha beta\n".repeat(9));
+    let search = json!({"action":"find","needle":"beta"});
+    let (out, _, requests) = simulate(
+        &text,
+        vec![
+            reply(search.clone()),
+            reply(json!({"action":"find","needle":"beta","start":9})),
+            reply(json!({"action":"answer","text":"beta","lines":[11]})),
+        ],
+        &[],
+    );
+    assert!(out.status.success());
+    let messages = &requests[1]["messages"];
+    assert_eq!(messages[2]["role"], "assistant");
+    assert_eq!(
+        serde_json::from_str::<Value>(messages[2]["content"].as_str().unwrap()).unwrap(),
+        search
+    );
+    assert!(
+        messages[3]["content"]
+            .as_str()
+            .unwrap()
+            .contains(r#""next_start":9"#)
+    );
+}
