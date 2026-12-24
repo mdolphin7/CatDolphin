@@ -1,12 +1,12 @@
 //! OpenAI-compatible SSE subset. Only dispatch a tool after stop and [DONE].
-use super::{Completion, Result};
+use super::{Completion, Report, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(Deserialize)]
 struct Frame {
     choices: Vec<Value>,
-    usage: Option<Value>,
+    usage: Option<Report>,
 }
 
 #[derive(Default)]
@@ -15,7 +15,7 @@ pub(super) struct Stream {
     event: String,
     content: String,
     finish: Option<String>,
-    usage: Option<Value>,
+    usage: Option<Report>,
 }
 
 impl Stream {

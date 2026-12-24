@@ -613,7 +613,21 @@ fn invalid_provider_usage_is_visible_but_never_inflates_usage() {
     body["usage"]["prompt_tokens_details"]["cached_tokens"] = json!(99);
     let bad_stream =
         stream_reply(action, "stop").replace("\"prompt_tokens\":9", "\"prompt_tokens\":-1");
-    for (payload, args) in [(body.to_string(), vec![]), (bad_stream, vec!["--stream"])] {
+    let duplicate = |raw: String| {
+        raw.replace(
+            r#""prompt_tokens":"#,
+            r#""prompt_tokens":-1,"prompt_tokens":"#,
+        )
+    };
+    for (payload, args) in [
+        (body.to_string(), vec![]),
+        (bad_stream, vec!["--stream"]),
+        (duplicate(reply(json!({"action":"read","start":1}))), vec![]),
+        (
+            duplicate(stream_reply(json!({"action":"read","start":1}), "stop")),
+            vec!["--stream"],
+        ),
+    ] {
         let (out, status, requests) = simulate("test", vec![payload], &args);
         assert!(!out.status.success());
         assert!(String::from_utf8_lossy(&out.stderr).contains("invalid provider usage"));

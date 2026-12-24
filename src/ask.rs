@@ -301,12 +301,9 @@ impl Ask {
             let Some(response) = response else {
                 return Ok(None);
             };
-            let counts = match response
-                .usage
-                .map(serde_json::from_value::<Counts>)
-                .transpose()
-            {
-                Ok(counts) if !counts.as_ref().is_some_and(Counts::inconsistent) => counts,
+            let counts = match response.usage {
+                None => None,
+                Some(Report::Counts(counts)) if !counts.inconsistent() => Some(counts),
                 _ => {
                     ledger.record_invalid(id, step.to_string(), self.model.clone())?;
                     return Err("invalid provider usage".into());
@@ -440,9 +437,16 @@ struct Completion {
     // Account for reported usage even if a provider returns no usable content.
     #[serde(default)]
     choices: Value,
-    usage: Option<Value>,
+    usage: Option<Report>,
     #[serde(skip)]
     truncated: bool,
+}
+// Decode directly so duplicate counters fail before an object map can overwrite them.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Report {
+    Counts(Counts),
+    Invalid(serde::de::IgnoredAny),
 }
 #[derive(Deserialize)]
 struct Counts {
