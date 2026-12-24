@@ -38,7 +38,30 @@ fn send(fd: impl std::os::fd::AsFd, bytes: Vec<u8>, budget: Duration) -> io::Res
         io::{Errno, write},
     };
     let deadline = Instant::now() + budget;
-    let kind = FileType::from_raw_mode(fstat(&fd)?.st_mode);
+    let original = fstat(&fd)?;
+    let kind = FileType::from_raw_mode(original.st_mode);
+    // Polling a terminal does not guarantee that a whole UTF-8 preview fits.
+    // Use an independent nonblocking handle to the same terminal.
+    let tty = if rustix::termios::isatty(&fd) {
+        use rustix::fs::{Mode, OFlags, open};
+        let path = rustix::termios::ttyname(&fd, Vec::new())?;
+        let file = open(
+            path,
+            OFlags::WRONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )?;
+        let actual = fstat(&file)?;
+        if (original.st_dev, original.st_ino, original.st_rdev)
+            != (actual.st_dev, actual.st_ino, actual.st_rdev)
+        {
+            return Err(io::Error::other("terminal changed"));
+        }
+        Some(file)
+    } else {
+        None
+    };
+    use std::os::fd::AsFd;
+    let fd = tty.as_ref().map_or(fd.as_fd(), AsFd::as_fd);
     let pipe = matches!(kind, FileType::Fifo | FileType::Socket);
     let mut remaining = bytes.as_slice();
     while !remaining.is_empty() {
@@ -62,10 +85,11 @@ fn send(fd: impl std::os::fd::AsFd, bytes: Vec<u8>, budget: Duration) -> io::Res
         } else {
             remaining.len()
         };
-        match write(&fd, &remaining[..n]) {
+        match write(fd, &remaining[..n]) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
             Ok(n) => remaining = &remaining[n..],
-            Err(Errno::AGAIN | Errno::INTR) => continue,
+            Err(Errno::AGAIN) => std::thread::sleep(Duration::from_millis(10)),
+            Err(Errno::INTR) => continue,
             Err(e) => return Err(e.into()),
         }
     }

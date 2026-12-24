@@ -1,0 +1,43 @@
+"""Exercise the real CLI with an undrained Unix terminal and a loopback fixture."""
+from evals.fixture import model_server
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+@unittest.skipUnless(os.name == 'posix' and os.getenv('CATD_REPAIR_BINARY'), 'needs a Unix CLI')
+class TerminalOutput(unittest.TestCase):
+    def test_full_terminal_releases_proposal_lock(self):
+        import fcntl
+        import tty
+        replies = iter([dict(action='read', start=1),
+                        dict(action='replace', start=1, end=1, replacement=['new'], text='edit')])
+
+        with tempfile.TemporaryDirectory() as tmp, model_server(replies) as port:
+            source = Path(tmp) / 'source.txt'
+            source.write_text('海'*4096, encoding='utf8')
+            cli = [os.environ['CATD_REPAIR_BINARY'], '--db', str(Path(tmp)/'db'), '--json']
+            master, slave = os.openpty()
+            try:
+                tty.setraw(slave)
+                os.set_blocking(slave, False)
+                with self.assertRaises(BlockingIOError):
+                    for _ in range(1024):
+                        os.write(slave, b'x'*4096)
+                os.set_blocking(slave, True)
+                result = subprocess.run(cli + ['ask', 'edit', '--propose', '--file', str(source), '--model',
+                                               'fixture', '--port', str(port)],
+                                        stdout=slave, stderr=subprocess.PIPE, timeout=10)
+                self.assertTrue(os.get_blocking(slave))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b'output stalled', result.stderr)
+                with source.open('r+') as handle:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                status = json.loads(subprocess.check_output(cli + ['status'], timeout=5))
+                self.assertEqual(status['runs'][0]['state'], 'failed')
+            finally:
+                os.close(slave)
+                os.close(master)
