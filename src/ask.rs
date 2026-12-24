@@ -24,6 +24,7 @@ Output one tool call as a JSON object. Choose one of these two forms:
 {"action":"find","needle":"literal substring"}"#;
 const ANSWER: &str = r#"Answer the task using the matching file data. Use the actual line number(s) in this JSON format: {"action":"answer","text":"your answer","lines":[1]}"#;
 const PROPOSE: &str = r#"Return a replace action. Use only line numbers from the file data. For a single line use the SAME number for start and end. Replacement must be an array of complete lines, each a string. Include a brief explanation in text."#;
+const EDIT_EXAMPLE: &str = r#"Example: to change x to 8 on line 1, reply {"action":"replace","start":1,"end":1,"replacement":["x = 8"],"text":"Update x"}. Use the actual source and task below."#;
 
 #[derive(Args)]
 pub struct Ask {
@@ -306,15 +307,20 @@ impl Ask {
                 }
             };
             let guide = if self.propose {
-                r#"Example: to change x to 8 on line 1, reply {"action":"replace","start":1,"end":1,"replacement":["x = 8"],"text":"Update x"}. Use the actual source and task below."#
+                EDIT_EXAMPLE
             } else {
                 r#"Example: for 'timeout = 60' on line 3 and a request for the value, output {"action":"answer","text":"60","lines":[3]}."#
             };
             let mut instruction = guide.to_owned();
             if let Some(start) = observation["next_start"].as_u64() {
-                instruction = format!(
+                if self.propose {
+                    instruction.push_str(" Use 1–8 original lines and 1–8 replacement lines. ");
+                } else {
+                    instruction.clear();
+                }
+                instruction.push_str(&format!(
                     r#"This page is incomplete. If the answer depends on later lines, request the next page now: {{"action":"read","start":{start}}}. For search use the same find needle and set start to {start}."#
-                );
+                ));
             } else if source.has_unseen() {
                 instruction.push_str(r#" If necessary, read more with {"action":"read","start":1} or {"action":"find","needle":"text"}."#);
             }

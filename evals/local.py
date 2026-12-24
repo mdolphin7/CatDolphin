@@ -37,6 +37,13 @@ EDITS = [
 ]
 
 
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('duplicate JSON key')
+    return obj
+
+
 def check_edit(source, result, expected, is_json):
     lines = source.splitlines()
     evidence = result.get('evidence', [])
@@ -52,7 +59,7 @@ def check_edit(source, result, expected, is_json):
         return candidate == expected
     try:
         # Compare normalized JSON strings to distinguish booleans from integers.
-        actual = json.dumps(json.loads(candidate), sort_keys=True)
+        actual = json.dumps(json.loads(candidate, object_pairs_hook=unique_object), sort_keys=True)
     except (ValueError, RecursionError):
         return False
     return result.get('verification') == 'json_syntax' and actual == json.dumps(json.loads(expected), sort_keys=True)

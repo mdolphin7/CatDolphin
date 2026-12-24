@@ -754,3 +754,38 @@ fn verbatim_requires_the_answer_in_the_cited_excerpt() {
         }
     }
 }
+
+#[test]
+fn verbatim_rejects_text_beyond_the_returned_excerpt() {
+    let source = format!("{}TAIL", "x".repeat(512));
+    let (out, status, requests) = simulate(
+        &source,
+        vec![
+            reply(json!({"action":"read","start":1})),
+            reply(json!({"action":"answer","text":"TAIL","lines":[1]})),
+        ],
+        &["--verbatim"],
+    );
+    assert!(!requests[1].to_string().contains("TAIL"));
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert_eq!(status.totals.calls, 2);
+    assert_eq!(status.runs[0].state, "failed");
+}
+
+#[test]
+fn paginated_observations_keep_the_edit_contract() {
+    let (out, _, requests) = simulate(
+        &"a\n".repeat(9),
+        vec![
+            reply(json!({"action":"read","start":1})),
+            propose(1, 1, &["b"]),
+        ],
+        &["--propose"],
+    );
+    assert!(out.status.success());
+    let prompt = requests[1]["messages"][1]["content"].as_str().unwrap();
+    assert!(prompt.contains(r#""action":"replace""#));
+    assert!(prompt.contains("1–8 original lines"));
+    assert!(prompt.contains("1–8 replacement lines"));
+}
