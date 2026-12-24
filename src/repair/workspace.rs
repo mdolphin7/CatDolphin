@@ -1,0 +1,431 @@
+use super::{Edit, Repair, Result};
+use serde::Deserialize;
+use std::{
+    fs,
+    io::{Seek, Write},
+    path::Path,
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{io::AsyncReadExt, process::Command};
+
+const LIMIT: usize = 16384;
+pub(super) struct Project<'a> {
+    spec: &'a Repair,
+    pub base: String,
+    pub file: String,
+    pub test: String,
+    pub source: String,
+    pub tests: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Check {
+    #[serde(default)]
+    pub rejected: bool,
+    pub tests: u32,
+    pub failures: u32,
+    #[serde(default)]
+    pub errors: u32,
+    pub passed: bool,
+    pub suite: String,
+    #[serde(default)]
+    pub failure: String,
+}
+
+fn valid_path(name: &str) -> bool {
+    name.len() <= 240
+        && name.ends_with(".py")
+        && name.split('/').all(|s| {
+            !s.is_empty()
+                && !s.starts_with('.')
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        })
+}
+
+async fn capture(cmd: &mut Command, root: &Path, limit: usize) -> Result<String> {
+    cmd.env_clear();
+    if let Some(parent) = root.canonicalize()?.parent() {
+        cmd.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+    let mut child = cmd
+        .current_dir(root)
+        .env("PATH", "/usr/bin:/bin")
+        .env("LC_ALL", "C")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut data = Vec::new();
+    child
+        .stdout
+        .take()
+        .ok_or("no output pipe")?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut data)
+        .await?;
+    if data.len() > limit {
+        return Err("process output too large".into());
+    }
+    if !child.wait().await?.success() {
+        return Err("Git or isolated test runner failed".into());
+    }
+    Ok(String::from_utf8(data)?)
+}
+
+async fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let mut cmd = Command::new("git");
+    cmd.stdin(Stdio::null())
+        .args(["--no-pager", "--literal-pathspecs"])
+        .args(args);
+    capture(&mut cmd, root, LIMIT).await
+}
+
+async fn read_blob(root: &Path, base: &str, path: &str) -> Result<String> {
+    let entry = git(root, &["ls-tree", "--full-tree", "-z", base, "--", path]).await?;
+    let (header, name) = entry.split_once('\t').ok_or("file missing at HEAD")?;
+    if name.strip_suffix('\0') != Some(path) {
+        return Err("expected one exact path".into());
+    }
+    let oid = header
+        .strip_prefix("100644 blob ")
+        .ok_or("expected a non-executable regular file")?;
+    let text = git(root, &["cat-file", "blob", oid]).await?;
+    if text.is_empty()
+        || text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
+        return Err("expected LF text".into());
+    }
+    Ok(text)
+}
+
+impl<'a> Project<'a> {
+    pub async fn load(spec: &'a Repair) -> Result<Self> {
+        if !spec.repo.join(".git").exists() {
+            return Err("--repo must name the root of a trusted Git checkout".into());
+        }
+        let base = git(&spec.repo, &["rev-parse", "--verify", "HEAD^{commit}"])
+            .await?
+            .trim()
+            .to_owned();
+        let (file, test) = match (&spec.file, &spec.test) {
+            (Some(f), Some(t)) => (f.clone(), t.clone()),
+            (None, None) => {
+                let tree = git(
+                    &spec.repo,
+                    &[
+                        "ls-tree",
+                        "-r",
+                        "-z",
+                        "--name-only",
+                        &base,
+                        "--",
+                        "src",
+                        "tests",
+                    ],
+                )
+                .await?;
+                let unique = |dir: &str| -> Result<String> {
+                    let mut paths = tree.split_terminator('\0').filter(|p| {
+                        p.starts_with(dir) && p.ends_with(".py") && !p.ends_with("/__init__.py")
+                    });
+                    match (paths.next(), paths.next()) {
+                        (Some(path), None) => Ok(path.to_owned()),
+                        _ => Err("specify --file and --test for this repository".into()),
+                    }
+                };
+                (unique("src/")?, unique("tests/")?)
+            }
+            _ => return Err("supply both --file and --test".into()),
+        };
+        if !valid_path(&file) || !valid_path(&test) || file.eq_ignore_ascii_case(&test) {
+            return Err("expected two distinct repository-relative Python files".into());
+        }
+        let source = read_blob(&spec.repo, &base, &file).await?;
+        let tests = read_blob(&spec.repo, &base, &test).await?;
+        if !source.ends_with('\n') || source.lines().count() > 300 {
+            return Err("expected up to 300 LF-terminated source lines".into());
+        }
+        Ok(Self {
+            spec,
+            file,
+            test,
+            base,
+            source,
+            tests,
+        })
+    }
+    pub async fn ensure_current(&self) -> Result<()> {
+        if git(&self.spec.repo, &["rev-parse", "--verify", "HEAD^{commit}"])
+            .await?
+            .trim()
+            != self.base
+        {
+            return Err("HEAD changed during repair".into());
+        }
+        Ok(())
+    }
+    pub fn proposal(&self, e: Edit) -> Option<(String, String, usize)> {
+        let mut lines: Vec<_> = self.source.lines().collect();
+        let i = e.line.checked_sub(1)?;
+        let old = *lines.get(i)?;
+        let indent = &old[..old.len() - old.trim_start().len()];
+        let new = format!("{indent}{}", e.replacement.trim_start());
+        // Python also accepts return(x), return-x and a bare return.
+        // The verifier checks the actual AST before importing the candidate.
+        let is_return = |s: &str| {
+            s.trim_start()
+                .strip_prefix("return")
+                .is_some_and(|tail| !tail.starts_with(|c: char| c == '_' || c.is_alphanumeric()))
+        };
+        if !is_return(old)
+            || !is_return(&new)
+            || old == new
+            || new.len() > 512
+            || e.replacement.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let path = &self.file;
+        let start = i.saturating_sub(3);
+        let end = (i + 4).min(lines.len());
+        let n = start + 1;
+        let count = end - start;
+        let mut patch = format!("--- a/{path}\n+++ b/{path}\n@@ -{n},{count} +{n},{count} @@\n");
+        for (j, line) in lines[start..end].iter().enumerate() {
+            if start + j == i {
+                patch.push_str(&format!("-{old}\n+{new}\n"));
+            } else {
+                patch.push_str(&format!(" {line}\n"));
+            }
+        }
+        lines[i] = &new;
+        Some((patch, lines.join("\n") + "\n", e.line))
+    }
+    async fn stage(
+        &self,
+        candidate: Option<(&str, &str, usize)>,
+    ) -> Result<(tempfile::TempDir, usize)> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        for (name, text) in [(&self.file, &self.source), (&self.test, &self.tests)] {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().ok_or("invalid path")?)?;
+            fs::write(path, text)?;
+        }
+        let mut line = 0;
+        if let Some((patch, expected, changed)) = candidate {
+            let diff = root.join(".catd.patch");
+            fs::write(&diff, patch)?;
+            git(&root, &["apply", "--whitespace=nowarn", ".catd.patch"]).await?;
+            fs::remove_file(diff)?;
+            if fs::read_to_string(root.join(&self.file))? != expected
+                || fs::read_to_string(root.join(&self.test))? != self.tests
+            {
+                return Err("patch replay mismatch".into());
+            }
+            line = changed;
+        }
+        Ok((temp, line))
+    }
+    pub async fn verify(&self, candidate: Option<(&str, &str, usize)>) -> Result<Check> {
+        let (temp, line) = self.stage(candidate).await?;
+        let root = temp.path().canonicalize()?;
+        // Send the pinned source over an anonymous file, outside the project.
+        // Both runs consume and close it before importing any project code.
+        let mut original = tempfile::tempfile()?;
+        writeln!(original, "{line}")?;
+        original.write_all(self.source.as_bytes())?;
+        original.rewind()?;
+        let mut cmd = sandbox(&root)?;
+        cmd.stdin(original);
+        cmd.args([
+            "-I",
+            "-B",
+            "-S",
+            "-c",
+            include_str!("verify.py"),
+            &self.file,
+            &self.test,
+        ]);
+        let out = tokio::time::timeout(Duration::from_secs(10), capture(&mut cmd, &root, 4096))
+            .await
+            .map_err(|_| "test timeout")??;
+        let result: Check = serde_json::from_str(&out).map_err(|_| "invalid test receipt")?;
+        if !result.rejected && (result.tests == 0 || result.suite.is_empty()) {
+            return Err("no verified tests".into());
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn sandbox(root: &Path) -> Result<Command> {
+    let framework =
+        Path::new("/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework");
+    let python = framework
+        .join("Versions/Current/Resources/Python.app/Contents/MacOS/Python")
+        .canonicalize()?;
+    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    for (k, p) in [
+        ("PYTHON", python.as_path()),
+        ("FRAMEWORK", framework),
+        ("ROOT", root),
+    ] {
+        cmd.arg("-D")
+            .arg(format!("{k}={}", p.to_str().ok_or("non-UTF8 path")?));
+    }
+    cmd.args(["-p", include_str!("macos.sb")]).arg(python);
+    Ok(cmd)
+}
+#[cfg(target_os = "linux")]
+fn sandbox(root: &Path) -> Result<Command> {
+    if !Path::new("/usr/bin/bwrap").is_file() {
+        return Err("repair requires bubblewrap at /usr/bin/bwrap".into());
+    }
+    let mut cmd = Command::new("/usr/bin/bwrap");
+    cmd.args([
+        "--unshare-all",
+        "--die-with-parent",
+        "--new-session",
+        "--cap-drop",
+        "ALL",
+        "--ro-bind",
+        "/usr",
+        "/usr",
+        "--ro-bind-try",
+        "/lib",
+        "/lib",
+        "--ro-bind-try",
+        "/lib64",
+        "/lib64",
+        "--dev",
+        "/dev",
+        "--ro-bind",
+    ])
+    .arg(root)
+    .args(["/work", "--chdir", "/work", "--", "/usr/bin/python3"]);
+    Ok(cmd)
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn sandbox(_root: &Path) -> Result<Command> {
+    Err("no supported test sandbox on this platform".into())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn replay_only_changes_the_selected_blob_in_a_fresh_directory() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let mut spec = Repair {
+            goal: "fix".into(),
+            repo: root.into(),
+            file: None,
+            test: None,
+            model: "fixture".into(),
+            port: 1.try_into()?,
+            attempts: 2,
+            timeout_secs: 30,
+        };
+        assert!(Project::load(&spec).await.is_err());
+        git(root, &["init", "-q"]).await?;
+        fs::create_dir(root.join("src"))?;
+        fs::create_dir(root.join("tests"))?;
+        let file = "src/example.py";
+        let test = "tests/test_example.py";
+        fs::write(root.join(file), "def inc(x):\n    return x - 1\n")?;
+        fs::write(
+            root.join(test),
+            "import unittest\nfrom example import inc\nclass Case(unittest.TestCase):\n    def test_one(self): self.assertEqual(inc(1),2)\n",
+        )?;
+        let commit = [
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        ];
+        git(root, &["add", "."]).await?;
+        git(root, &commit).await?;
+        fs::write(root.join(file), "uncommitted")?;
+        let project = Project::load(&spec).await?;
+        project.ensure_current().await?;
+        let edit = |line, replacement: &str| {
+            project.proposal(Edit {
+                line,
+                replacement: replacement.into(),
+            })
+        };
+        for (line, value) in [
+            (0, "return x"),
+            (3, "return x"),
+            (1, "return x"),
+            (2, "return x - 1"),
+            (2, "pass"),
+            (2, "return x\npass"),
+        ] {
+            assert!(edit(line, value).is_none());
+        }
+        let (patch, expected, n) = edit(2, "return x + 1").unwrap();
+        for dir in ["baseline.txt", "change.patch"] {
+            let nested = Project {
+                spec: &spec,
+                file: format!("{dir}/app.py"),
+                test: test.into(),
+                base: project.base.clone(),
+                source: project.source.clone(),
+                tests: project.tests.clone(),
+            };
+            let (diff, text, line) = nested
+                .proposal(Edit {
+                    line: 2,
+                    replacement: "return x + 1".into(),
+                })
+                .unwrap();
+            let (copy, _) = nested.stage(Some((&diff, &text, line))).await?;
+            assert_eq!(
+                fs::read_to_string(copy.path().join(&nested.file))?,
+                expected
+            );
+        }
+        let (stage, _) = project.stage(Some((&patch, &expected, n))).await?;
+        assert_eq!(
+            fs::read_to_string(stage.path().join(file))?,
+            "def inc(x):\n    return x + 1\n"
+        );
+        assert_eq!(fs::read_dir(stage.path())?.count(), 2);
+        assert_eq!(fs::read_to_string(root.join(file))?, "uncommitted");
+        assert!(project.stage(Some((&patch, "wrong", n))).await.is_err());
+        assert!(
+            capture(Command::new("git").arg("--version"), root, 2)
+                .await
+                .is_err()
+        );
+        fs::write(root.join("src/other.py"), "pass\n")?;
+        git(root, &["add", "src/other.py"]).await?;
+        git(root, &commit).await?;
+        assert!(project.ensure_current().await.is_err());
+        assert!(Project::load(&spec).await.is_err());
+        spec.test = Some(test.into());
+        for bad in ["../x.py", ".git/x.py", test, "absent.py"] {
+            spec.file = Some(bad.into());
+            assert!(Project::load(&spec).await.is_err());
+        }
+        spec.file = Some(file.into());
+        let project = Project::load(&spec).await?;
+        assert_eq!(project.file, file);
+        Ok(())
+    }
+}

@@ -25,4 +25,4 @@ The SQLite application ID is the four-byte marker CATD. On open, CatDolphin comp
 
 ## Local execution boundaries
 
-The command loop in `src/ask.rs` owns the deadline, output allowance, interruption, action dispatch and ledger updates. The provider in `src/ask/provider.rs` owns loopback HTTP, JSON and SSE, and distinguishes reported, incomplete and invalid usage before the loop accepts a model action. The source module operates only on an in-memory snapshot and tracks which excerpts can be cited or replaced. Neither module can write the source or mark the run successful.
+The ask and repair loops own deadlines, output allowances, interruption and action dispatch. The shared model client in src/model.rs handles loopback HTTP, JSON and SSE and records reported, incomplete or invalid usage before either loop accepts a model action. The source module operates only on an in-memory snapshot and tracks which excerpts can be cited or replaced. Neither module can write the source or mark the run successful.

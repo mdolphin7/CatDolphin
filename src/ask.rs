@@ -1,10 +1,9 @@
 //! Bounded local Q&A. The model sees numbered excerpts and cannot choose paths.
-mod provider;
 mod snapshot;
 mod source;
-use catdolphin::{Ledger, Outcome, Usage};
+use crate::model::Model;
+use catdolphin::{Ledger, Outcome};
 use clap::Args;
-use provider::{Observation, Provider};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use snapshot::Snapshot;
@@ -182,7 +181,7 @@ impl Ask {
         let rt = Builder::new_current_thread().enable_all().build()?;
         let interrupt = tokio::signal::ctrl_c();
         tokio::pin!(interrupt);
-        let provider = Provider::new(self.port)?;
+        let provider = Model::new(self.port)?;
         let mut source = Source::new(data, self.propose);
         let last = source.line_count();
         let initial = if last > 8 {
@@ -216,7 +215,7 @@ impl Ask {
                 tokio::select! {
                     biased;
                     sig = &mut interrupt => sig.map(|_| None).map_err(Into::into),
-                    result = tokio::time::timeout(remaining, provider.complete(&self.model, &messages, cap, self.stream)) => {
+                    result = tokio::time::timeout(remaining, provider.request(&self.model, &messages, cap, self.stream)) => {
                         result.map_err(|_| "time budget exhausted")?.map(Some)
                     }
                 }
@@ -224,43 +223,11 @@ impl Ask {
             let Some(response) = response else {
                 return Ok(None);
             };
-            let spent = match response.observation() {
-                Observation::Reported {
-                    input,
-                    output,
-                    cached,
-                } => {
-                    ledger.record(
-                        id,
-                        Usage {
-                            call_id: step.to_string(),
-                            model: self.model.clone(),
-                            input,
-                            output,
-                            cached,
-                            cost_microusd: None,
-                        },
-                    )?;
-                    output
-                }
-                Observation::Missing { output } => {
-                    if ledger.record_missing(id, step.to_string(), self.model.clone())? {
-                        unreported_calls += 1;
-                    }
-                    output.unwrap_or(cap)
-                }
-                Observation::Invalid => {
-                    ledger.record_invalid(id, step.to_string(), self.model.clone())?;
-                    return Err("invalid provider usage".into());
-                }
-            };
-            budget = budget
-                .checked_sub(spent)
-                .filter(|_| spent <= cap)
-                .ok_or("model exceeded requested output tokens")?;
-            let content = response.content()?;
+            let (content, spent, missing) = response.checked(ledger, id, step, &self.model, cap)?;
+            budget -= spent;
+            unreported_calls += u32::from(missing);
             let action: Action =
-                serde_json::from_str(content).map_err(|_| "invalid model action")?;
+                serde_json::from_str(&content).map_err(|_| "invalid model action")?;
             let is_search = matches!(&action, Action::Find { .. });
             let observation = match action {
                 Action::Find { needle, start } => {

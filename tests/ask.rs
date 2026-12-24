@@ -31,21 +31,11 @@ fn accept(listener: &TcpListener) -> std::net::TcpStream {
     stream
 }
 
-// Each fixture runs a real CLI process against an ephemeral loopback listener.
-fn simulate(file: &str, replies: Vec<String>, args: &[&str]) -> (Output, Status, Vec<Value>) {
-    simulate_change(file, replies, args, None)
-}
-
-fn simulate_change(
-    file: &str,
+fn serve(
     replies: Vec<String>,
-    args: &[&str],
+    path: std::path::PathBuf,
     changed: Option<&'static str>,
-) -> (Output, Status, Vec<Value>) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("note.txt");
-    let db = dir.path().join("ledger");
-    fs::write(dir.path().join("note.txt"), file).unwrap();
+) -> (u16, thread::JoinHandle<Vec<Value>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     listener.set_nonblocking(true).unwrap();
@@ -92,6 +82,25 @@ fn simulate_change(
         }
         requests
     });
+    (port, server)
+}
+
+// Each fixture runs a real CLI process against an ephemeral loopback listener.
+fn simulate(file: &str, replies: Vec<String>, args: &[&str]) -> (Output, Status, Vec<Value>) {
+    simulate_change(file, replies, args, None)
+}
+
+fn simulate_change(
+    file: &str,
+    replies: Vec<String>,
+    args: &[&str],
+    changed: Option<&'static str>,
+) -> (Output, Status, Vec<Value>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.txt");
+    let db = dir.path().join("ledger");
+    fs::write(dir.path().join("note.txt"), file).unwrap();
+    let (port, server) = serve(replies, path, changed);
     let out = Command::new(env!("CARGO_BIN_EXE_catd"))
         .current_dir(dir.path())
         .env("CATD_DB", &db)
@@ -925,4 +934,323 @@ fn long_lines_share_the_page_budget_and_keep_a_cursor() {
         result["source_sha256"],
         format!("{:x}", Sha256::digest(text.as_bytes()))
     );
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[test]
+fn unsupported_repair_starts_no_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger");
+    let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .env("CATD_DB", &db)
+        .args(["repair", "fix", "--model", "fixture"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("requires a macOS or Linux test sandbox")
+    );
+    assert!(Ledger::open(db).unwrap().status().unwrap().runs.is_empty());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn repair_retries_in_the_sandbox_and_leaves_the_checkout_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("app.py");
+    let test = root.join("test_app.py");
+    fs::write(
+        &file,
+        "import os\nentries = len(os.listdir('.'))\ndef inc(x):\n    return(x - 1)\n",
+    )
+    .unwrap();
+    let host = TcpListener::bind("127.0.0.1:0").unwrap();
+    fs::write(
+        &test,
+        r#"import os, sys, unittest, socket
+
+from app import inc
+inc(42)
+class Case(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): inc(43)
+    def test_inc(self): self.assertEqual(inc(2),3)
+    def test_isolation(self):
+        with self.assertRaises(OSError):
+            with open('probe', 'xb'):
+                pass
+        with self.assertRaises(OSError):
+            with socket.create_connection(('127.0.0.1', HOST_PORT), timeout=1):
+                pass
+    def test_baseline_descriptor_is_closed(self):
+        with self.assertRaises(OSError):
+            os.lseek(0, 0, os.SEEK_SET)
+        with self.assertRaises(OSError):
+            os.write(0, b'x')
+    def test_linux_namespaces(self):
+        if sys.platform.startswith('linux'):
+            import resource
+            # Bubblewrap runs init as PID 1 and the verifier as its child.
+            self.assertEqual(os.getppid(), 1)
+            self.assertEqual(os.getcwd(), '/work')
+            self.assertTrue(os.statvfs('.').f_flag & os.ST_RDONLY)
+            self.assertEqual({name for _, name in socket.if_nameindex()}, {'lo'})
+            self.assertEqual(resource.getrlimit(resource.RLIMIT_NPROC), (0, 0))
+            self.assertEqual(resource.getrlimit(resource.RLIMIT_AS), (256 << 20,) * 2)
+    def test_process_limit(self):
+        if sys.platform.startswith('linux'):
+            try:
+                pid = os.fork()
+            except BlockingIOError:
+                return
+            if pid == 0:
+                os._exit(0)
+            os.waitpid(pid, 0)
+            self.fail('unexpected child process')
+"#
+        .replace("HOST_PORT", &host.local_addr().unwrap().port().to_string()),
+    )
+    .unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(root)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+    fs::write(&file, "local edits").unwrap();
+    // Reject paths outside the checkout before any model call.
+    let db = root.join("baseline");
+    let baseline = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .env("CATD_DB", &db)
+        .args([
+            "repair",
+            "fix",
+            "--model",
+            "fixture",
+            "--file",
+            "../app.py",
+            "--test",
+            "test_app.py",
+        ])
+        .output()
+        .unwrap();
+    assert!(!baseline.status.success() && baseline.stdout.is_empty());
+    let status = Ledger::open(db).unwrap().status().unwrap();
+    assert_eq!(status.runs[0].state, "failed");
+    assert_eq!(status.totals.calls, 0);
+    // Local development may lack a sandbox. CI must exercise the real runner.
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        #[cfg(target_os = "macos")]
+        if !std::path::Path::new(
+            "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework",
+        )
+        .exists()
+        {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if !Command::new("/usr/bin/bwrap")
+            .args([
+                "--unshare-all",
+                "--ro-bind",
+                "/usr",
+                "/usr",
+                "--ro-bind-try",
+                "/lib",
+                "/lib",
+                "--ro-bind-try",
+                "/lib64",
+                "/lib64",
+                "--",
+                "/usr/bin/python3",
+                "-V",
+            ])
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+    }
+    interrupt_repair(root);
+    for success in [false, true] {
+        let mut replies = vec![
+            if success {
+                "return 1 / (x - 42)"
+            } else {
+                "return 1 / (x - 43)"
+            },
+            "return x + entries - 2",
+            if success {
+                "return x if x >= 42 else expression"
+            } else {
+                "return abs(x) + 1"
+            },
+        ];
+        if success {
+            replies.push("return(x + 1)");
+        }
+        let count = replies.len();
+        let (port, server) = serve(
+            replies
+                .into_iter()
+                .map(|r| reply(json!({"line":4,"replacement":r})))
+                .collect(),
+            file.clone(),
+            None,
+        );
+        let db = root.join(count.to_string());
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", &db)
+            .args([
+                "--json",
+                "repair",
+                "fix",
+                "--model",
+                "fixture",
+                "--port",
+                &port.to_string(),
+                "--file",
+                "app.py",
+                "--test",
+                "test_app.py",
+                "--attempts",
+                &count.to_string(),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.success(),
+            success,
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let requests = server.join().unwrap();
+        let status = Ledger::open(db).unwrap().status().unwrap();
+        assert_eq!(status.totals.calls, count as u64);
+        assert_eq!(
+            status.runs[0].state,
+            if success { "succeeded" } else { "failed" }
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "local edits");
+        if success {
+            assert!(requests[1].to_string().contains("Test discovery failed"));
+            assert!(requests[2].to_string().contains("2 != 3"));
+            let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(requests[3].to_string().contains("Exception during tests"));
+            assert_eq!(result["attempts"], 4);
+            assert_eq!(result["tests"], 5);
+            assert!(
+                result["patch"]
+                    .as_str()
+                    .unwrap()
+                    .contains("+    return(x + 1)")
+            );
+        } else {
+            assert!(requests[1].to_string().contains("Test fixture failed"));
+            assert!(out.stdout.is_empty());
+        }
+    }
+    // An existing error is not a repairable assertion failure.
+    fs::write(
+        &file,
+        "def inc(x):\n    return x if x >= 42 else missing_name\n",
+    )
+    .unwrap();
+    fs::write(root.join("json.py"), "def inc(x):\n    return x - 1\n").unwrap();
+    git(&["add", "app.py", "json.py"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "broken baseline",
+    ]);
+    for (name, error) in [
+        ("app.py", "baseline tests raised an exception"),
+        ("json.py", "Module name conflicts"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", root.join("errors"))
+            .args([
+                "repair",
+                "fix",
+                "--model",
+                "fixture",
+                "--file",
+                name,
+                "--test",
+                "test_app.py",
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(error));
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn interrupt_repair(root: &std::path::Path) {
+    use std::process::Stdio;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let db = root.join("cancelled");
+    let child = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .env("CATD_DB", &db)
+        .args([
+            "repair",
+            "fix",
+            "--file",
+            "app.py",
+            "--test",
+            "test_app.py",
+            "--model",
+            "fixture",
+            "--port",
+            &listener.local_addr().unwrap().port().to_string(),
+            "--timeout-secs",
+            "10",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _connection = accept(&listener);
+    assert!(
+        Command::new("kill")
+            .arg("-INT")
+            .arg(child.id().to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    let status = Ledger::open(db).unwrap().status().unwrap();
+    assert_eq!(status.active, 0);
+    assert_eq!(status.runs[0].state, "cancelled");
 }

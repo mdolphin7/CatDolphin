@@ -1,6 +1,6 @@
 # Phase 1 · Bounded local agent
 
-The roadmap milestone is a real task under explicit limits with independently verified output. The supported workflow is a question or one edit proposal over a single text snapshot. A trusted local server provides the model. See [the CLI guide](ask.md) for the protocol and [the local evaluations](../evals/README.md) for known failures.
+The roadmap milestone is a real task under explicit limits with independently verified output. The CLI supports questions and edit proposals over a single text snapshot and [verified Python repairs](repair.md) in isolated Git snapshots. A trusted local server provides the model. See [the CLI guide](ask.md) for the protocol and [the local evaluations](../evals/README.md) for known failures.
 
 ## Acceptance exercise
 
@@ -15,7 +15,7 @@ Compare the returned value and cited line against the package license in Cargo.t
 
 On macOS with llama.cpp b13678, seed 42 and temperature 0, Qwen2.5 1.5B Instruct Q4_K_M returned Apache-2.0 and the correct line in two responses. The 0.5B model failed the literal check. Both models produced the expected Rust constant edit in the separate proposal suite. The JSON edit failures and transfer cases are reasons to keep the user in charge of applying edits.
 
-## Failure boundaries
+## Ask failure boundaries
 
 - A stopped, failed or successful run preserves committed observations. A hard kill may leave an active run. After checking the process has exited, close that run manually and start a fresh request. The CLI does not retain private transcripts for automatic resumption.
 - The host rejects unsupported tools, missing evidence, incomplete streams and invalid usage. The model can request a different window within the selected snapshot. It cannot select other files, run a shell, apply edits or publish results.
