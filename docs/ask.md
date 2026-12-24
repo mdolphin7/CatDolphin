@@ -51,3 +51,13 @@ catd ask "Where is the timeout defined?" --file src/ask.rs --model qwen3:8b --st
 Use `--stream` with a server that supports OpenAI chat SSE and `stream_options.include_usage`. CatDolphin parses a single choice at index zero incrementally, accepts LF and CRLF frames, and requires both a stop reason of `stop` and the terminal `[DONE]` event. The CLI prints only the final result after checking citations. It never runs partial actions or prints unverified deltas. The 64 KiB response limit includes event framing. A clean EOF without the terminator fails the run and retains any decoded usage trailer.
 
 `--max-output-tokens` shares an output allowance across all calls. The next request asks for at most 512 tokens or the remaining allowance, whichever is smaller. A missing completion count consumes the full request allowance for budgeting only. If the server reports an overrun, the CLI records reported usage and fails before applying the action. This limit relies on the server honoring the request and excludes input tokens. The default allows 512 tokens per step.
+
+## Propose a small edit
+
+```bash
+catd ask "Suggest a clearer title" --file README.md --model qwen3:8b --propose --json
+```
+
+In this mode the model must read or find the affected lines before proposing a single replacement. The host rejects unseen or truncated lines, unchanged replacements, and a file whose content differs when reread before reporting. Both the original inclusive range and its replacement are limited to 1–8 lines. A replacement line may contain tabs but no other control characters.
+
+The response includes the model's explanation in `text`, the original numbered lines in `evidence` and the proposed lines in `replacement`. The text view is a preview. Use JSON for exact indentation and review against the current file before editing. No edit is applied and no code is executed. A successful proposal establishes that the range matched the snapshot at verification time. It does not test the proposed behavior or prevent later changes.
