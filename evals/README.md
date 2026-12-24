@@ -1,0 +1,27 @@
+# Local model acceptance checks
+
+Use a trusted loopback server serving an instruction model with JSON mode. Run from the repository root with Python 3.9+ after building the CLI. Change the model name, port or path to match your installation. This opt-in suite sends only its synthetic tasks to the configured server. A server may forward them or incur costs, so use an offline model for local results.
+
+```bash
+cargo build --release --locked
+python3 evals/local.py --model qwen-eval --port 18148
+python3 evals/local.py --model qwen-eval --port 18148 --stream
+python3 evals/local.py --model qwen-eval --port 18148 --probes
+```
+
+Each case starts a fresh CLI and ledger. Success requires a successful exit, an exact value after trimming outer whitespace, precisely the expected supporting line and excerpt, and unchanged source bytes. The summary separates answer and citation accuracy. A relevant line alone does not establish that the answer is correct. Response counts come from the ledger and exclude undecoded requests. Timing includes process startup. A nonzero exit flags a failed case or a harness error. Routine CI uses deterministic fixtures without model downloads.
+
+## Initial measurements
+
+Apple M4 Max, llama.cpp b13678, Qwen2.5 Instruct Q4_K_M, temperature 0, seed 42, context 4096, one slot. Each result is a single pass. The five development tasks informed the prompt changes. The three additional probes were run separately. These small sets cannot establish general accuracy.
+
+| Model | Suite | Exact and supported | Correct citations | Median seconds | Decoded responses |
+|---|---|---:|---:|---:|---:|
+| 0.5B | Development | 3/5 | 5/5 | 0.107 | 10 |
+| 0.5B | Development SSE | 3/5 | 5/5 | 0.096 | 10 |
+| 0.5B | Probes | 0/3 | 2/3 | 0.096 | 6 |
+| 1.5B | Development | 4/5 | 5/5 | 0.165 | 10 |
+| 1.5B | Development SSE | 4/5 | 5/5 | 0.174 | 10 |
+| 1.5B | Probes | 0/3 | 3/3 | 0.227 | 6 |
+
+Both models missed the strict format on additional tasks. For example, returning a whole assignment when the task asks for a value fails the exact test. The CLI checks source provenance, while this harness scores a narrow set of factual claims. Neither certifies arbitrary free-form answers.

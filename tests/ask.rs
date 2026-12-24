@@ -649,3 +649,50 @@ fn invalid_provider_usage_is_visible_but_never_inflates_usage() {
         );
     }
 }
+
+#[test]
+fn find_pages_skip_unmatched_lines_without_revealing_the_next_hit() {
+    let text = format!("{}unrelated\nhit final", "hit\n".repeat(8));
+    let first = reply(json!({"action":"find","needle":"hit"}));
+    let last = reply(json!({"action":"answer","text":"final","lines":[10]}));
+    let (out, _, requests) = simulate(
+        &text,
+        vec![
+            first.clone(),
+            reply(json!({"action":"find","needle":"hit","start":10})),
+            last.clone(),
+        ],
+        &["--json"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let page = |i: usize| {
+        let prompt = requests[i]["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap();
+        serde_json::from_str::<Value>(
+            prompt
+                .lines()
+                .next()
+                .unwrap()
+                .strip_prefix("File data: ")
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(page(1)["matches"].as_array().unwrap().len(), 8);
+    assert_eq!(page(1)["next_start"], 10);
+    assert_eq!(page(1)["has_more"], true);
+    assert!(!requests[1].to_string().contains("hit final"));
+    assert_eq!(
+        page(2)["matches"],
+        json!([{"line":10,"excerpt":"hit final"}])
+    );
+    assert_eq!(page(2)["has_more"], false);
+    assert!(page(2)["next_start"].is_null());
+    let (out, _, _) = simulate(&text, vec![first, last], &[]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("citation was not observed"));
+}
