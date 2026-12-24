@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -15,7 +16,7 @@ def probe(port, model):
     """Measure first visible text separately from llama.cpp decoding throughput."""
     request = dict(model=model, stream=True, temperature=0, max_tokens=64,
                    messages=[dict(role='user', content='Write the integers 1 to 100 separated by spaces.')])
-    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=30)
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=45)
     first = rate = None
     try:
         start = time.monotonic()
@@ -25,10 +26,10 @@ def probe(port, model):
             raise RuntimeError(f'probe failed with HTTP {response.status}')
         for _ in range(512):
             line = response.readline(65536)
+            if not line or time.monotonic() - start >= 45:
+                break
             if line.strip() == b'data: [DONE]':
                 return dict(first_text_ms=first, decode_tokens_s=rate)
-            if not line or time.monotonic() - start > 45:
-                break
             if line.startswith(b'data: '):
                 event = json.loads(line[6:])
                 if first is None and any(c.get('delta', {}).get('content') for c in event.get('choices', [])):
@@ -37,6 +38,15 @@ def probe(port, model):
         raise RuntimeError('incomplete streaming probe')
     finally:
         conn.close()
+
+
+def timed_probe(port, model):
+    # A socket timeout alone cannot bound a peer that trickles partial lines.
+    command = [sys.executable, '-B', __file__, '--probe-only', '--port', str(port), '--model', model]
+    try:
+        return json.loads(subprocess.check_output(command, timeout=45))
+    except subprocess.TimeoutExpired:
+        return dict(first_text_ms=None, decode_tokens_s=None, timeout=True)
 
 
 def repair(args, name, expression, examples):
@@ -98,13 +108,17 @@ def main():
     parser.add_argument('--model', required=True)
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--repair', action='store_true', help='Requires catd repair and a supported sandbox')
+    parser.add_argument('--probe-only', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error('expected port 1-65535')
+    if args.probe_only:
+        print(json.dumps(probe(args.port, args.model)))
+        return
     args.stream = False
     if args.repair:
         subprocess.run([args.binary, 'repair', '--help'], check=True, stdout=subprocess.DEVNULL, timeout=10)
-    probes = [probe(args.port, args.model) for _ in range(3)]
+    probes = [timed_probe(args.port, args.model) for _ in range(3)]
     rows = [evaluate(args, case) for case in CASES + PROBES]
     if args.repair:
         rows.extend([repair(args, 'increment', 'x - 1', [(1, 2), (-2, -1), (0, 1)]),

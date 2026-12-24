@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from compare import probe, repair, summarize
+from compare import probe, repair, summarize, timed_probe
 
 
 class Comparison(unittest.TestCase):
@@ -35,12 +35,20 @@ class Comparison(unittest.TestCase):
             b'data: {"choices":[{"delta":{"reasoning_content":"work"}}]}',
             b'data: {"choices":[{"delta":{"content":"1"}}]}',
             b'data: {"timings":{"predicted_per_second":50}}', b'data: [DONE]']
-        with patch('compare.time.monotonic', side_effect=[0, .01, .02, .03, .04, .05]):
+        with patch('compare.time.monotonic', side_effect=[0, .01, .02, .03, .04, .05, .06]):
             self.assertEqual(probe(1234, 'fixture'), dict(first_text_ms=40, decode_tokens_s=50))
         response.readline.side_effect = [b'']
         with self.assertRaises(RuntimeError):
             probe(1234, 'fixture')
         self.assertEqual(connection.return_value.close.call_count, 2)
+        response.readline.side_effect = [b'data: [DONE]']
+        with patch('compare.time.monotonic', side_effect=[0, 46]), self.assertRaises(RuntimeError):
+            probe(1234, 'fixture')
+
+    @patch('compare.subprocess.check_output', side_effect=subprocess.TimeoutExpired('probe', 45))
+    def test_probe_has_a_process_deadline(self, output):
+        self.assertTrue(timed_probe(1234, 'fixture')['timeout'])
+        self.assertEqual(output.call_args.kwargs['timeout'], 45)
 
     @patch('compare.subprocess.check_output')
     @patch('compare.subprocess.run')
