@@ -103,6 +103,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "dirs",
+ "libc",
  "reqwest",
  "rusqlite",
  "same-file",

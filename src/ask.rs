@@ -112,7 +112,7 @@ impl Ask {
         {
             return Err("invalid model name".into());
         }
-        let snapshot = Snapshot::open(&self.file)?;
+        let snapshot = Snapshot::open(&self.file, self.propose)?;
         let id = ledger.start(if self.propose { "propose" } else { "ask" }, None)?;
         let publication = self.solve(ledger, id, &snapshot.data).and_then(|answer| {
             let Some(mut answer) = answer else {
