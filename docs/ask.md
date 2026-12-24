@@ -88,6 +88,6 @@ The host returns `matches`, `total_lines`, `has_more` and `next_start`. The curs
 
 ## Require a literal answer
 
-For an exact quote or value, add `--verbatim`. The full answer must occur as a case-sensitive substring in at least one cited excerpt. The CLI checks the raw text before display and emits `"verification":"literal_match"` in JSON on success. If the check fails, usage is still recorded and no answer is printed. This option conflicts with `--propose`.
+For an exact quote or value, add `--verbatim`. The full answer must occur as a case-sensitive substring in at least one cited excerpt. The CLI checks the raw text before display and emits `"verification":"literal_match"` in JSON on success. Terminal output replaces control characters such as tabs with spaces and flags a sanitized answer. Use the decoded JSON text field for the exact match. If the check fails, usage is still recorded and no answer is printed. This option conflicts with `--propose`.
 
 This is a literal check only. A substring can match part of a longer number or an unrelated field. It cannot verify a claim such as which entry is the last one. Use the evaluation harness or a task-specific check for that.

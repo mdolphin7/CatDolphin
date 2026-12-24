@@ -5,6 +5,7 @@ import statistics
 import subprocess
 import tempfile
 import time
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 # ID, file contents, question, required literal, required supporting line.
@@ -44,6 +45,18 @@ def unique_object(pairs):
     return obj
 
 
+def parse_document(text):
+    # JSON arrays decode as lists. A tuple keeps numbers distinct from booleans.
+    def number(raw):
+        return ('number', Decimal(raw))
+
+    def invalid_constant(_):
+        raise ValueError('non-finite JSON number')
+
+    return json.loads(text, parse_int=number, parse_float=number,
+                      parse_constant=invalid_constant, object_pairs_hook=unique_object)
+
+
 def check_edit(source, result, expected, is_json):
     lines = source.splitlines()
     evidence = result.get('evidence', [])
@@ -58,11 +71,10 @@ def check_edit(source, result, expected, is_json):
     if not is_json:
         return candidate == expected
     try:
-        # Compare normalized JSON strings to distinguish booleans from integers.
-        actual = json.dumps(json.loads(candidate, object_pairs_hook=unique_object), sort_keys=True)
-    except (ValueError, RecursionError):
+        return (result.get('verification') == 'json_syntax'
+                and parse_document(candidate) == parse_document(expected))
+    except (InvalidOperation, ValueError, RecursionError):
         return False
-    return result.get('verification') == 'json_syntax' and actual == json.dumps(json.loads(expected), sort_keys=True)
 
 
 def evaluate(args, case):

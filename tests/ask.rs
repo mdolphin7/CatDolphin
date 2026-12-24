@@ -774,18 +774,41 @@ fn verbatim_rejects_text_beyond_the_returned_excerpt() {
 }
 
 #[test]
-fn paginated_observations_keep_the_edit_contract() {
-    let (out, _, requests) = simulate(
-        &"a\n".repeat(9),
-        vec![
-            reply(json!({"action":"read","start":1})),
-            propose(1, 1, &["b"]),
-        ],
-        &["--propose"],
-    );
-    assert!(out.status.success());
-    let prompt = requests[1]["messages"][1]["content"].as_str().unwrap();
-    assert!(prompt.contains(r#""action":"replace""#));
-    assert!(prompt.contains("1–8 original lines"));
-    assert!(prompt.contains("1–8 replacement lines"));
+fn every_page_keeps_the_edit_contract() {
+    for count in [1, 9] {
+        let (out, _, requests) = simulate(
+            &"a\n".repeat(count),
+            vec![
+                reply(json!({"action":"read","start":1})),
+                propose(1, 1, &["b"]),
+            ],
+            &["--propose"],
+        );
+        assert!(out.status.success());
+        let prompt = requests[1]["messages"][1]["content"].as_str().unwrap();
+        assert!(prompt.contains(r#""action":"replace""#));
+        let system = requests[1]["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains("1–8 original lines"));
+        assert!(system.contains("1–8 replacement lines"));
+        assert!(system.contains("fully observed"));
+    }
+}
+
+#[test]
+fn verbatim_distinguishes_raw_tabs_from_terminal_output() {
+    let source = "a\tb";
+    let replies = vec![
+        reply(json!({"action":"read","start":1})),
+        reply(json!({"action":"answer","text":source,"lines":[1]})),
+    ];
+    let (out, _, _) = simulate(source, replies.clone(), &["--verbatim"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("Display sanitized"));
+    assert!(text.contains("--json"));
+    assert!(text.contains("a b"));
+    assert!(!text.contains(source));
+    let (out, _, _) = simulate(source, replies, &["--json", "--verbatim"]);
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["text"], source);
+    assert_eq!(result["verification"], "literal_match");
 }
