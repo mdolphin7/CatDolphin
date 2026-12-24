@@ -1300,25 +1300,33 @@ fn plain_ask_allows_an_exclusive_open_during_inference() {
 }
 
 #[cfg(unix)]
-#[test]
-fn blocked_output_releases_proposal_lock_and_fails_the_run() {
+fn check_blocked_output(proposal: bool, kill: bool) {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("note.txt");
     let db = dir.path().join("db");
     fs::write(&path, "limit = 40").unwrap();
-    let (reader, writer) = std::io::pipe().unwrap();
-    let mut filler = writer.try_clone().unwrap();
-    let fill = thread::spawn(move || {
-        let block = [0; 4096];
-        for _ in 0..512 {
-            filler.write_all(&block).unwrap();
+    let (mut reader, mut writer) = std::io::pipe().unwrap();
+    let flags = fcntl_getfl(&writer).unwrap();
+    fcntl_setfl(&writer, flags | OFlags::NONBLOCK).unwrap();
+    let mut filled = 0;
+    for size in [4096, 1] {
+        loop {
+            match writer.write(&[0; 4096][..size]) {
+                Ok(n) if n > 0 => filled += n,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                other => panic!("unexpected pipe result {other:?}"),
+            }
         }
-    });
+    }
+    fcntl_setfl(&writer, flags).unwrap();
+    let answer = if proposal {
+        propose(1, 1, &["limit = 42"])
+    } else {
+        reply(json!({"action":"answer","text":"40","lines":[1]}))
+    };
     let (port, server) = serve(
-        vec![
-            reply(json!({"action":"read","start":1})),
-            propose(1, 1, &["limit = 42"]),
-        ],
+        vec![reply(json!({"action":"read","start":1})), answer],
         path.clone(),
         None,
     );
@@ -1334,44 +1342,95 @@ fn blocked_output_releases_proposal_lock_and_fails_the_run() {
             "fixture",
             "--port",
             &port.to_string(),
-            "--propose",
+            if proposal { "--propose" } else { "--verbatim" },
         ])
         .stdout(writer)
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     assert_eq!(server.join().unwrap().len(), 2);
-    // Hold ledger finalization open so a detached writer would have time to
-    // publish stale bytes after the source lock is released.
-    let source = fs::OpenOptions::new().write(true).open(&path).unwrap();
     let start = Instant::now();
-    while source.try_lock().is_ok() {
-        source.unlock().unwrap();
-        assert!(start.elapsed() < Duration::from_secs(5));
+    if kill {
+        // Never take a competing lock during publication. Only open the
+        // source for writing once the CLI is known to have exited.
+        thread::sleep(Duration::from_millis(250));
+        child.kill().unwrap();
+    }
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(8) {
+            child.kill().unwrap();
+            panic!("CLI did not exit");
+        }
         thread::sleep(Duration::from_millis(20));
     }
-    let ledger = rusqlite::Connection::open(&db).unwrap();
-    ledger.execute_batch("BEGIN IMMEDIATE").unwrap();
-    while source.try_lock().is_err() {
-        assert!(start.elapsed() < Duration::from_secs(7));
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert!(child.try_wait().unwrap().is_none());
-    source.set_len(0).unwrap();
-    let drain = thread::spawn(move || {
-        let mut data = Vec::new();
-        let mut reader = reader;
-        reader.read_to_end(&mut data).unwrap();
-        data
-    });
-    fill.join().unwrap();
-    ledger.execute_batch("ROLLBACK").unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("output stalled"));
-    assert_eq!(drain.join().unwrap(), vec![0; 512 * 4096]);
-    assert_eq!(
-        Ledger::open(db).unwrap().status().unwrap().runs[0].state,
-        "failed"
-    );
+    let source = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    source.try_lock().unwrap();
+    source.set_len(0).unwrap();
+    let mut data = Vec::new();
+    reader.read_to_end(&mut data).unwrap();
+    assert_eq!(data.len(), filled);
+    assert!(data.iter().all(|&byte| byte == 0));
+    if !kill {
+        assert!(String::from_utf8_lossy(&output.stderr).contains("output stalled"));
+        assert_eq!(
+            Ledger::open(db).unwrap().status().unwrap().runs[0].state,
+            "failed"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn blocked_proposal_times_out() {
+    check_blocked_output(true, false);
+}
+#[cfg(unix)]
+#[test]
+fn blocked_answer_times_out() {
+    check_blocked_output(false, false);
+}
+#[cfg(unix)]
+#[test]
+fn killed_cli_cannot_leave_a_writer() {
+    check_blocked_output(true, true);
+}
+
+#[test]
+fn multibyte_preview_survives_pipe_boundaries() {
+    let line = "海".repeat(4096);
+    let replies = vec![
+        reply(json!({"action":"read","start":1})),
+        propose(1, 1, &["新行"]),
+    ];
+    let (out, _, _) = simulate(&line, replies.clone(), &["--propose"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8(out.stdout).unwrap().contains(&line));
+    #[cfg(windows)]
+    if let Ok(console) = fs::OpenOptions::new().write(true).open("CONOUT$") {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.txt");
+        fs::write(&path, line).unwrap();
+        let (port, server) = serve(replies, path, None);
+        let status = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(dir.path())
+            .env("CATD_DB", dir.path().join("ledger"))
+            .args([
+                "ask",
+                "change",
+                "--file",
+                "note.txt",
+                "--model",
+                "fixture",
+                "--port",
+                &port.to_string(),
+                "--propose",
+            ])
+            .stdout(console)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
 }

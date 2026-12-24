@@ -82,9 +82,9 @@ impl Snapshot {
         Ok(())
     }
 
-    // Consume the snapshot so dropping the handle releases the lock even on errors.
+    // The caller must retain the returned handle until output is complete.
     // Writers that ignore advisory locks may still race with stdout.
-    pub(super) fn publish(self, path: &Path, emit: impl FnOnce() -> Result<()>) -> Result<()> {
+    pub(super) fn lock_for_publication(self, path: &Path) -> Result<Self> {
         let mut file = self.handle()?;
         file.try_lock_shared()?;
         self.check_version(path)?;
@@ -95,7 +95,7 @@ impl Snapshot {
             return Err("file changed during proposal".into());
         }
         self.check_version(path)?;
-        emit()
+        Ok(self)
     }
 }
 
@@ -113,11 +113,7 @@ mod tests {
         let snapshot = Snapshot::open(&path, true).unwrap();
         fs::rename(&path, dir.path().join("old")).unwrap();
         fs::write(&path, "original").unwrap();
-        assert!(
-            snapshot
-                .publish(&path, || panic!("unexpected output"))
-                .is_err()
-        );
+        assert!(snapshot.lock_for_publication(&path).is_err());
     }
 
     #[test]
@@ -133,11 +129,7 @@ mod tests {
             .unwrap()
             .set_modified(snapshot.before.modified().unwrap())
             .unwrap();
-        assert!(
-            snapshot
-                .publish(&path, || panic!("unexpected output"))
-                .is_err()
-        );
+        assert!(snapshot.lock_for_publication(&path).is_err());
     }
 
     #[test]
@@ -148,11 +140,7 @@ mod tests {
         let snapshot = Snapshot::open(&path, true).unwrap();
         let writer = OpenOptions::new().write(true).open(&path).unwrap();
         writer.try_lock().unwrap();
-        assert!(
-            snapshot
-                .publish(&path, || panic!("unexpected output"))
-                .is_err()
-        );
+        assert!(snapshot.lock_for_publication(&path).is_err());
     }
 
     #[test]
@@ -178,14 +166,13 @@ mod tests {
         let path = tmp.path().join("source");
         std::fs::write(&path, "before").unwrap();
         let probe = Probe(File::options().write(true).open(&path).unwrap());
-        Snapshot::open(&path, true)
+        let guard = Snapshot::open(&path, true)
             .unwrap()
-            .publish(&path, || {
-                (&probe).write_all(b"test")?;
-                (&probe).flush()?;
-                Ok(())
-            })
+            .lock_for_publication(&path)
             .unwrap();
+        (&probe).write_all(b"test").unwrap();
+        (&probe).flush().unwrap();
+        drop(guard);
         probe.0.try_lock().unwrap();
     }
 
@@ -215,9 +202,7 @@ mod tests {
         );
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let failed = snapshot
-                .publish(&path, || panic!("unexpected output"))
-                .is_err();
+            let failed = snapshot.lock_for_publication(&path).is_err();
             tx.send(failed).unwrap();
         });
         let result = rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();

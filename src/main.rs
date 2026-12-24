@@ -199,15 +199,6 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 fn main() -> ExitCode {
-    // Private, single-purpose stdout helper. No model, path or ledger access.
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--emit-preview")) {
-        use std::io::{self, Write};
-        let mut out = io::stdout().lock();
-        return match io::copy(&mut io::stdin().lock(), &mut out).and_then(|_| out.flush()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::FAILURE,
-        };
-    }
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

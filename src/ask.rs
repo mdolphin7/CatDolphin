@@ -100,39 +100,19 @@ struct Answer {
     verification: Option<&'static str>,
 }
 
-// A pipe write can block indefinitely. Only the helper owns the pending write,
-// and the caller keeps the source locked until the helper has been reaped.
-fn publish(bytes: Vec<u8>) -> Result<()> {
-    use std::process::Stdio;
-    use tokio::{io::AsyncWriteExt, process::Command};
-    Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(async {
-            let mut writer = Command::new(std::env::current_exe()?)
-                .arg("--emit-preview")
-                .stdin(Stdio::piped())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .spawn()?;
-            let mut input = writer.stdin.take().ok_or("missing output pipe")?;
-            let send = async {
-                let sent = input.write_all(&bytes).await;
-                drop(input);
-                let status = writer.wait().await?;
-                sent?;
-                Ok::<_, io::Error>(status.success())
-            };
-            match tokio::time::timeout(Duration::from_secs(3), send).await {
-                Ok(Ok(true)) => Ok(()),
-                Ok(Ok(false)) => Err("output failed".into()),
-                Ok(Err(err)) => Err(err.into()),
-                Err(_) => {
-                    writer.kill().await?;
-                    Err("output stalled".into())
-                }
-            }
-        })
+// This is a single-command process. The writer owns the locked snapshot until
+// it flushes or the process exits. It cannot outlive the CLI, even on SIGKILL.
+fn publish(bytes: Vec<u8>, guard: Option<Snapshot>) -> Result<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new().spawn(move || {
+        let mut out = io::stdout().lock();
+        let result = out.write_all(&bytes).and_then(|_| out.flush());
+        drop(guard);
+        let _ = tx.send(result);
+    })?;
+    rx.recv_timeout(Duration::from_secs(3))
+        .map_err(|_| "output stalled")??;
+    Ok(())
 }
 
 impl Ask {
@@ -156,13 +136,12 @@ impl Ask {
                 answer.source_sha256 = Some(snapshot.digest());
             }
             let bytes = self.render(answer, as_json)?;
-            if self.propose {
-                snapshot.publish(&self.file, || publish(bytes))?;
+            let guard = if self.propose {
+                Some(snapshot.lock_for_publication(&self.file)?)
             } else {
-                let mut out = io::stdout().lock();
-                out.write_all(&bytes)?;
-                out.flush()?;
-            }
+                None
+            };
+            publish(bytes, guard)?;
             Ok(Some(()))
         });
         let outcome = match &publication {
