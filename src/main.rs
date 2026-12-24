@@ -216,7 +216,9 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(err) => {
             if !err.use_stderr() {
-                if !ask::help_allowed() || output::publish(err.to_string().into_bytes()).is_err() {
+                if !ask::help_allowed()
+                    || output::publish(err.to_string().into_bytes(), ()).is_err()
+                {
                     return ExitCode::FAILURE;
                 }
             } else if ask::diagnostics_allowed(None) || known_non_ask() {

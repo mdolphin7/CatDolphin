@@ -136,7 +136,7 @@ pub(super) fn check_path(path: &Path) -> Result<()> {
 
 pub(super) fn check_ledger(path: &Path, db: &Path) -> Result<()> {
     let source = identity::path(path)?;
-    // SQLite may also write or remove sidecars next to the resolved database.
+    // SQLite can place sidecars beside either the supplied name or its target.
     let resolved = match db.canonicalize() {
         Ok(path) => path,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => match db.symlink_metadata() {
@@ -146,11 +146,19 @@ pub(super) fn check_ledger(path: &Path, db: &Path) -> Result<()> {
         },
         Err(err) => return Err(err.into()),
     };
+    check_database_files(&source, db)?;
+    if resolved != db {
+        check_database_files(&source, &resolved)?;
+    }
+    Ok(())
+}
+
+fn check_database_files(source: &identity::Id, db: &Path) -> Result<()> {
     for suffix in ["", "-journal", "-wal", "-shm"] {
-        let mut candidate = resolved.as_os_str().to_owned();
+        let mut candidate = db.as_os_str().to_owned();
         candidate.push(suffix);
         match identity::path(Path::new(&candidate)) {
-            Ok(target) if identity::same(&source, &target) => {
+            Ok(target) if identity::same(source, &target) => {
                 return Err("ledger aliases the source file".into());
             }
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),

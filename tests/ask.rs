@@ -1634,3 +1634,41 @@ fn help_cannot_append_to_an_ask_source() {
     assert!(out.status.success());
     assert!(fs::read_to_string(help).unwrap().contains("--file"));
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn ledger_symlink_checks_sidecars_at_both_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let db = root.join("actual");
+    let link = root.join("ledger");
+    fs::write(&db, b"").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&db, &link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&db, &link).unwrap();
+    let source = root.join("input");
+    fs::write(&source, b"original").unwrap();
+    for name in [
+        "ledger-journal",
+        "actual-journal",
+        "ledger-wal",
+        "actual-shm",
+    ] {
+        let alias = root.join(name);
+        fs::hard_link(&source, &alias).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", &link)
+            .args([
+                "ask", "read", "--file", "input", "--model", "fixture", "--port", "1",
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("ledger aliases"));
+        assert_eq!(fs::read(&source).unwrap(), b"original");
+        assert_eq!(fs::metadata(&db).unwrap().len(), 0);
+        fs::remove_file(alias).unwrap();
+    }
+}

@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub fn publish(bytes: Vec<u8>) -> io::Result<()> {
+pub fn publish(bytes: Vec<u8>, guard: impl Send + 'static) -> io::Result<()> {
     let budget = Duration::from_secs(3);
     #[cfg(windows)]
     {
@@ -12,10 +12,10 @@ pub fn publish(bytes: Vec<u8>) -> io::Result<()> {
         if !io::stdout().is_terminal() {
             // Avoid a buffered flush on process exit after cancelling a pipe write.
             let handle = io::stdout().as_handle().try_clone_to_owned()?;
-            return send(std::fs::File::from(handle), bytes, budget);
+            return send(std::fs::File::from(handle), bytes, budget, guard);
         }
     }
-    send(io::stdout(), bytes, budget)
+    send(io::stdout(), bytes, budget, guard)
 }
 
 pub fn warn(message: String) {
@@ -23,6 +23,7 @@ pub fn warn(message: String) {
         io::stderr(),
         message.into_bytes(),
         Duration::from_millis(250),
+        (),
     );
 }
 
@@ -35,6 +36,7 @@ fn send(
     fd: impl std::os::fd::AsFd + Send + 'static,
     bytes: Vec<u8>,
     budget: Duration,
+    guard: impl Send + 'static,
 ) -> io::Result<()> {
     use rustix::io::{Errno, write};
     use std::{os::unix::thread::JoinHandleExt, thread};
@@ -70,7 +72,7 @@ fn send(
     struct Restore(libc::sigaction);
     impl Drop for Restore {
         fn drop(&mut self) {
-            // SAFETY: this is the disposition captured above, restored after join.
+            // SAFETY: this is the disposition captured above, restored after the last interrupt.
             unsafe {
                 libc::sigaction(SIGNAL, &self.0, std::ptr::null_mut());
             }
@@ -79,6 +81,7 @@ fn send(
     let _restore = Restore(previous);
     let deadline = Instant::now() + budget;
     let worker = thread::Builder::new().spawn(move || {
+        let _guard = guard;
         // SAFETY: the signal mask is private to this short-lived writer thread.
         let error = unsafe {
             let mut set = std::mem::zeroed();
@@ -105,7 +108,7 @@ fn send(
         Ok(())
     })?;
     finish(worker, deadline, |worker| {
-        // SAFETY: the joinable thread handle remains owned until join below.
+        // SAFETY: the joinable thread handle remains owned during this call.
         unsafe {
             libc::pthread_kill(worker.as_pthread_t(), SIGNAL);
         }
@@ -117,11 +120,13 @@ fn send(
     mut out: impl io::Write + Send + 'static,
     bytes: Vec<u8>,
     budget: Duration,
+    guard: impl Send + 'static,
 ) -> io::Result<()> {
     use std::{os::windows::io::AsRawHandle, thread};
     use windows_sys::Win32::System::IO::CancelSynchronousIo;
     let deadline = Instant::now() + budget;
     let worker = thread::Builder::new().spawn(move || {
+        let _guard = guard;
         let mut remaining = bytes.as_slice();
         while !remaining.is_empty() {
             if Instant::now() >= deadline {
@@ -143,15 +148,20 @@ fn send(
     })
 }
 
-// Cancellation can race with syscall entry. Keep interrupting until the
-// writer returns, then join it before the caller releases the source lock.
+// Retry cancellation briefly in case it raced with syscall entry. If the OS
+// ignores it, the single-command CLI must still finalize the ledger and exit.
+// The writer owns the guard until it returns or the process terminates.
 fn finish(
     worker: std::thread::JoinHandle<io::Result<()>>,
     deadline: Instant,
     interrupt: impl Fn(&std::thread::JoinHandle<io::Result<()>>),
 ) -> io::Result<()> {
+    let stop = deadline + Duration::from_millis(100);
     let mut expired = false;
     while !worker.is_finished() {
+        if Instant::now() >= stop {
+            return Err(stalled());
+        }
         if Instant::now() >= deadline {
             expired = true;
             interrupt(&worker);
@@ -169,7 +179,12 @@ fn finish(
 fn timeout_stops_publication_before_the_caller_resumes() {
     use std::io::Read;
     let (mut reader, writer) = io::pipe().unwrap();
-    let result = send(writer, vec![1; 2 * 1024 * 1024], Duration::from_millis(100));
+    let result = send(
+        writer,
+        vec![1; 2 * 1024 * 1024],
+        Duration::from_millis(100),
+        (),
+    );
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
     // The consumer resumes while this process is still alive. Only bytes
     // already in the pipe at the deadline may arrive.
@@ -177,4 +192,30 @@ fn timeout_stops_publication_before_the_caller_resumes() {
     let mut data = Vec::new();
     reader.read_to_end(&mut data).unwrap();
     assert_eq!(data.len() as u64, buffered);
+}
+
+#[test]
+fn ignored_cancellation_does_not_block_cleanup_or_release_the_writer_lock() {
+    use std::{fs::File, sync::mpsc, thread};
+    let source = tempfile::NamedTempFile::new().unwrap();
+    let guard = File::open(source.path()).unwrap();
+    guard.try_lock_shared().unwrap();
+    let (release, blocked) = mpsc::channel();
+    let (finished, done) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+        guard.unlock().unwrap();
+        drop(guard);
+        finished.send(()).unwrap();
+        Ok(())
+    });
+    let error = finish(worker, Instant::now(), |_| {}).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert!(matches!(
+        source.as_file().try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    release.send(()).unwrap();
+    done.recv_timeout(Duration::from_secs(2)).unwrap();
+    source.as_file().try_lock().unwrap();
 }

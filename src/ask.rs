@@ -134,13 +134,13 @@ impl Ask {
                 answer.source_sha256 = Some(snapshot.digest());
             }
             let bytes = self.render(answer, as_json)?;
-            let _guard = if self.propose {
+            let guard = if self.propose {
                 Some(snapshot.lock_for_publication(&self.file)?)
             } else {
                 None
             };
             self.check_outputs()?;
-            crate::output::publish(bytes)?;
+            crate::output::publish(bytes, guard)?;
             Ok(Some(()))
         });
         let outcome = match &publication {
