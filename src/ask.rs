@@ -1,4 +1,5 @@
 //! Bounded local Q&A. The model sees numbered excerpts and cannot choose paths.
+mod stream;
 use catdolphin::{Ledger, Outcome, Usage};
 use clap::Args;
 use reqwest::{Client, redirect::Policy};
@@ -39,6 +40,12 @@ pub struct Ask {
     /// Maximum model calls including the final answer (1–12).
     #[arg(long, default_value_t = 6, value_parser = clap::value_parser!(u32).range(1..=12))]
     max_steps: u32,
+    /// Request server-sent events from the local model.
+    #[arg(long)]
+    stream: bool,
+    /// Shared completion-token allowance. Missing counts consume the request cap.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    max_output_tokens: Option<u32>,
     /// Shared time budget for requests, in seconds (1–600).
     #[arg(long, default_value_t = 90, value_parser = clap::value_parser!(u64).range(1..=600))]
     timeout_secs: u64,
@@ -182,12 +189,17 @@ impl Ask {
         ];
         let deadline = Instant::now() + Duration::from_secs(self.timeout_secs);
         let mut unreported_calls = 0;
+        let mut budget = self.max_output_tokens.unwrap_or(512 * self.max_steps);
         for step in 1..=self.max_steps {
+            if budget == 0 {
+                return Err("output token budget exhausted".into());
+            }
             let body = Request {
                 model: &self.model,
                 messages: &messages,
-                max_tokens: 512,
-                stream: false,
+                max_tokens: budget.min(512),
+                stream: self.stream,
+                stream_options: self.stream.then(|| json!({"include_usage":true})),
                 response_format: json!({"type":"json_object"}),
             };
             let remaining = deadline
@@ -205,6 +217,11 @@ impl Ask {
             let Some(response) = response else {
                 return Ok(None);
             };
+            let spent = response
+                .usage
+                .as_ref()
+                .and_then(|u| u.completion_tokens)
+                .unwrap_or(body.max_tokens);
             if let Some(Counts {
                 prompt_tokens: Some(input),
                 completion_tokens: Some(output),
@@ -226,6 +243,14 @@ impl Ask {
                 )?;
             } else if ledger.record_missing(id, step.to_string(), self.model.clone())? {
                 unreported_calls += 1;
+            }
+            // Preserve reported usage even when a provider exceeds the requested cap.
+            if spent > body.max_tokens {
+                return Err("model exceeded requested output tokens".into());
+            }
+            budget -= spent;
+            if response.truncated {
+                return Err("stream ended before [DONE]".into());
             }
             let choice = response.choices.get(0).ok_or("missing model choice")?;
             // Some local servers omit this field. An explicit non-stop result
@@ -284,6 +309,8 @@ struct Request<'a> {
     messages: &'a [Value],
     max_tokens: u32,
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<Value>,
     response_format: Value,
 }
 #[derive(Deserialize)]
@@ -292,6 +319,8 @@ struct Completion {
     #[serde(default)]
     choices: Value,
     usage: Option<Counts>,
+    #[serde(skip)]
+    truncated: bool,
 }
 #[derive(Deserialize)]
 struct Counts {
@@ -308,12 +337,24 @@ async fn complete(client: &Client, url: &str, body: &Request<'_>) -> Result<Comp
     if !r.status().is_success() {
         return Err(format!("model returned HTTP {}", r.status().as_u16()).into());
     }
-    let mut data = vec![];
+    let mut remaining = RESPONSE_LIMIT;
+    let mut data = Vec::new();
+    let mut stream = stream::Stream::default();
     while let Some(chunk) = r.chunk().await? {
-        if chunk.len() > RESPONSE_LIMIT - data.len() {
-            return Err("response too large".into());
+        remaining = remaining
+            .checked_sub(chunk.len())
+            .ok_or("response too large")?;
+        if body.stream {
+            if stream.push(&chunk)? {
+                return Ok(stream.finish(true));
+            }
+        } else {
+            data.extend_from_slice(&chunk);
         }
-        data.extend_from_slice(&chunk);
+    }
+    if body.stream {
+        // Keep a decoded usage trailer on clean EOF, but never run a partial action.
+        return Ok(stream.finish(false));
     }
     Ok(serde_json::from_slice(&data).map_err(|_| "invalid completion")?)
 }

@@ -41,3 +41,13 @@ Use `--json` for the run ID, step count, number of responses without complete us
 Each decoded response without complete usage produces a `usage_missing` event before the next model request. Committed events survive even if the process exits before the run is closed. Inspect the per-run and aggregate `unreported_calls` in `catd status --json`. This count is separate from reported calls with unknown prices. An optional summary on a finish event is a total. The ledger takes the larger of the summary and observed gap count to avoid double counting. Close older clients before upgrading. After the first missing usage event or positive gap summary, older clients will refuse to reopen this ledger. Requests interrupted before a response is decoded are outside both counts.
 
 The CLI records the label `ask` and model usage without saving questions, file paths, answers or excerpts in the ledger.
+
+## Streaming and output budgets
+
+```bash
+catd ask "Where is the timeout defined?" --file src/ask.rs --model qwen3:8b --stream --max-output-tokens 768
+```
+
+Use `--stream` with a server that supports OpenAI chat SSE and `stream_options.include_usage`. CatDolphin parses a single choice at index zero incrementally, accepts LF and CRLF frames, and requires both a stop reason of `stop` and the terminal `[DONE]` event. The CLI prints only the final result after checking citations. It never runs partial actions or prints unverified deltas. The 64 KiB response limit includes event framing. A clean EOF without the terminator fails the run and retains any decoded usage trailer.
+
+`--max-output-tokens` shares an output allowance across all calls. The next request asks for at most 512 tokens or the remaining allowance, whichever is smaller. A missing completion count consumes the full request allowance for budgeting only. If the server reports an overrun, the CLI records reported usage and fails before applying the action. This limit relies on the server honoring the request and excludes input tokens. The default allows 512 tokens per step.
