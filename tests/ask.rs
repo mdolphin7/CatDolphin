@@ -362,3 +362,101 @@ fn partial_usage_does_not_discard_a_valid_answer_or_invent_zero_counts() {
         assert_eq!((status.totals.input, status.totals.output), (0, 0));
     }
 }
+
+fn stream_reply(action: Value, reason: &str) -> String {
+    let mut body = String::new();
+    let text = action.to_string();
+    for piece in [&text[..1], &text[1..]] {
+        let frame = json!({"choices":[{"index":0,"delta":{"content":piece},"finish_reason":null}]});
+        body.push_str(&format!("data: {frame}\n\n"));
+    }
+    let stop = json!({"choices":[{"index":0,"delta":{},"finish_reason":reason}]});
+    let usage = json!({"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":4}});
+    format!("{body}data: {stop}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
+}
+
+#[test]
+fn streaming_tools_use_one_budget_across_turns() {
+    let replies = vec![
+        stream_reply(json!({"action":"read","start":1}), "stop"),
+        stream_reply(json!({"action":"answer","text":"猫","lines":[1]}), "stop"),
+    ];
+    let (out, s, requests) = simulate(
+        "猫",
+        replies,
+        &["--json", "--stream", "--max-output-tokens", "8"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["text"], "猫");
+    assert_eq!(requests[0]["stream_options"]["include_usage"], true);
+    assert_eq!(requests[0]["stream"], true);
+    assert_eq!(requests[0]["max_tokens"], 8);
+    assert_eq!(requests[1]["max_tokens"], 4);
+    assert_eq!(
+        (s.totals.calls, s.totals.input, s.totals.output),
+        (2, 18, 8)
+    );
+}
+
+#[test]
+fn streaming_rejects_truncation_and_ambiguous_frames() {
+    let action = json!({"action":"read","start":1});
+    let stream = stream_reply(action.clone(), "stop");
+    for (body, err) in [
+        (stream.replace("data: [DONE]\n\n", ""), "stream ended"),
+        (stream_reply(action, "length"), "incomplete model choice"),
+        (
+            stream.replace("\"index\":0", "\"index\":1"),
+            "unexpected stream choice",
+        ),
+        (
+            stream.replace(
+                "data: [DONE]",
+                "data: {\"choices\":[],\"usage\":{}}\n\ndata: [DONE]",
+            ),
+            "duplicate stream usage",
+        ),
+        (
+            "data: private-error\n\n".to_string(),
+            "invalid stream event",
+        ),
+    ] {
+        let (out, s, _) = simulate("sample", vec![body], &["--stream", "--max-steps", "1"]);
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(err),
+            "{:?}",
+            out.stderr
+        );
+        assert_eq!(s.runs[0].state, "failed");
+        if err == "incomplete model choice" || err == "stream ended" {
+            assert_eq!(s.totals.output, 4);
+        }
+    }
+}
+
+#[test]
+fn budget_exhaustion_never_dispatches_another_call() {
+    let read = reply(json!({"action":"read","start":1}));
+    let mut missing: Value = serde_json::from_str(&read).unwrap();
+    missing["usage"] = Value::Null;
+    for (body, cap, err, used) in [
+        (read.clone(), "4", "budget exhausted", 4),
+        (read, "3", "exceeded requested", 4),
+        (missing.to_string(), "200", "budget exhausted", 0),
+    ] {
+        let (out, s, requests) = simulate("file", vec![body], &["--max-output-tokens", cap]);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(err));
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["stream"], false);
+        assert!(requests[0].get("stream_options").is_none());
+        assert_eq!(s.totals.output, used);
+        assert_eq!(s.runs[0].state, "failed");
+    }
+}
