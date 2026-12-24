@@ -20,3 +20,5 @@ New ledgers start at SQLite user version 1. The first missing usage event or pos
 | 5 | Remote workers | Independently verified results, stale replies rejected |
 | 6 | Control center | Live run tree, usage, approvals and replay |
 | 7 | Personal delegation | User-defined limits and auditable outcomes across workflows |
+
+The SQLite application ID is the four-byte marker CATD. On open, CatDolphin compares the stored tables and indexes with the bundled schema, allowing CRLF or LF. Unmarked v1 and v2 ledgers with the original definitions receive the marker transactionally. A foreign ID, unexpected database object or incompatible definition stops the open. Back up customized databases before upgrading. This check guards against accidentally choosing the wrong file, not malicious owners.

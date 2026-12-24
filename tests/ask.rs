@@ -605,3 +605,33 @@ fn invalid_json_never_escapes_as_a_successful_proposal() {
         assert_eq!(requests.len(), expected);
     }
 }
+
+#[test]
+fn invalid_provider_usage_is_visible_but_never_inflates_usage() {
+    let action = json!({"action":"read","start":1});
+    let mut body: Value = serde_json::from_str(&reply(action.clone())).unwrap();
+    body["usage"]["prompt_tokens_details"]["cached_tokens"] = json!(99);
+    let bad_stream =
+        stream_reply(action, "stop").replace("\"prompt_tokens\":9", "\"prompt_tokens\":-1");
+    for (payload, args) in [(body.to_string(), vec![]), (bad_stream, vec!["--stream"])] {
+        let (out, status, requests) = simulate("test", vec![payload], &args);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("invalid provider usage"));
+        assert_eq!(requests.len(), 1);
+        assert_eq!(status.runs[0].state, "failed");
+        let totals = status.totals;
+        assert_eq!(
+            (totals.calls, totals.unreported_calls, totals.invalid_calls),
+            (0, 1, 1)
+        );
+        assert_eq!(
+            (
+                totals.input,
+                totals.cached,
+                totals.output,
+                totals.unpriced_calls
+            ),
+            (0, 0, 0, 0)
+        );
+    }
+}

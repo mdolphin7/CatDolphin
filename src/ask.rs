@@ -301,8 +301,18 @@ impl Ask {
             let Some(response) = response else {
                 return Ok(None);
             };
-            let spent = response
+            let counts = match response
                 .usage
+                .map(serde_json::from_value::<Counts>)
+                .transpose()
+            {
+                Ok(counts) if !counts.as_ref().is_some_and(Counts::inconsistent) => counts,
+                _ => {
+                    ledger.record_invalid(id, step.to_string(), self.model.clone())?;
+                    return Err("invalid provider usage".into());
+                }
+            };
+            let spent = counts
                 .as_ref()
                 .and_then(|u| u.completion_tokens)
                 .unwrap_or(body.max_tokens);
@@ -310,7 +320,7 @@ impl Ask {
                 prompt_tokens: Some(input),
                 completion_tokens: Some(output),
                 prompt_tokens_details,
-            }) = response.usage
+            }) = counts
             {
                 ledger.record(
                     id,
@@ -430,7 +440,7 @@ struct Completion {
     // Account for reported usage even if a provider returns no usable content.
     #[serde(default)]
     choices: Value,
-    usage: Option<Counts>,
+    usage: Option<Value>,
     #[serde(skip)]
     truncated: bool,
 }
@@ -439,6 +449,15 @@ struct Counts {
     prompt_tokens: Option<u32>,
     completion_tokens: Option<u32>,
     prompt_tokens_details: Option<Details>,
+}
+impl Counts {
+    fn inconsistent(&self) -> bool {
+        let cached = self
+            .prompt_tokens_details
+            .as_ref()
+            .and_then(|d| d.cached_tokens);
+        matches!((cached,self.prompt_tokens), (Some(c),Some(i)) if c>i)
+    }
 }
 #[derive(Deserialize)]
 struct Details {

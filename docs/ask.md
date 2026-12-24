@@ -71,3 +71,7 @@ catd ask "Fix the trailing comma" --file config.json --model qwen3:8b --propose 
 With `--check-json`, CatDolphin assembles the entire proposed document in memory and parses it with serde_json. An invalid proposal can trigger one correction within the existing time, call and output budgets. Only a generic error and its line and column are added to the conversation. The next proposal still targets the original file. A second validation failure ends the run without printing the invalid proposal.
 
 Success includes `"verification":"json_syntax"`. This verifies parseability under serde_json's numeric and nesting limits. It does not check schema, duplicate keys or intended behavior. The source file remains unchanged.
+
+## Inconsistent provider counters
+
+Malformed counters or a cached count above the input count fail the run before a tool executes. A decoded invalid report is journaled as `usage_missing` with `invalid: true`. In status, `invalid_calls` is a subset of `unreported_calls`. These observations contribute no tokens or prices. Missing fields alone still allow an answer. An undecodable response envelope cannot be counted this way.
