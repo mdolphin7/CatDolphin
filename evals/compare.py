@@ -64,10 +64,14 @@ def repair(args, name, expression, examples):
         elapsed = time.monotonic() - start
         totals = json.loads(subprocess.check_output(cli + ['status'], timeout=10))['totals']
         result = json.loads(run.stdout) if run.returncode == 0 else {}
-        passed = (result.get('tests') == 1 and result.get('baseline_failures') == 1
-                  and bool(result.get('patch')) and original == (src.read_bytes(), test.read_bytes()))
+        responses = totals['calls'] + totals['unreported_calls']
+        passed = (result.get('file') == src.name and result.get('test') == test.name
+                  and result.get('attempts') == responses and 1 <= responses <= 2
+                  and result.get('tests') == 1 and result.get('baseline_failures') == 1
+                  and isinstance(result.get('patch'), str) and bool(result['patch'].strip())
+                  and original == (src.read_bytes(), test.read_bytes()))
         return dict(case=name, passed=passed, seconds=round(elapsed, 3), exit_code=run.returncode,
-                    responses=totals['calls'] + totals['unreported_calls'], missing=totals['unreported_calls'],
+                    responses=responses, missing=totals['unreported_calls'],
                     tokens=totals['input'] + totals['output'])
 
 
