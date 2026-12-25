@@ -6,18 +6,23 @@ Use the Rust CLI to [ask a local model about one file](docs/ask.md) and inspect 
 
 [Setting skills](docs/phase-3.md) learn numeric lookups from three approved inputs and can run offline. [Project memory](docs/phase-2.md) stores explicitly selected notes across restarts. [Local model evaluations](evals/README.md) cover exact answers and source citations separately.
 
-To try the offline workflows, [schedule a synthetic task](docs/phase-4.md), [verify a local worker result](docs/phase-5.md), or [watch the terminal dashboard](docs/phase-6.md). The [delegation demo](docs/phase-7.md) uses explicit project limits to draft progress reports and replies from synthetic percentages. It never sends them.
+[Set up the CLI](#set-up-the-cli) before trying the offline workflows. You can [schedule a synthetic task](docs/phase-4.md), [verify a local worker result](docs/phase-5.md), or [watch the terminal dashboard](docs/phase-6.md). The [delegation demo](docs/phase-7.md) uses explicit project limits to draft progress reports and replies from synthetic percentages. It never sends them.
 
-## Try the ledger without a model
+## Set up the CLI
 
-The commands below record caller-supplied observations and need no API key.
-
-Install stable Rust and a C compiler for bundled SQLite. From the repository root, run the following commands in a POSIX shell. A fresh temporary database makes the example IDs reproducible.
+Install stable Rust and a C compiler for bundled SQLite. Run these commands from the repository root in a POSIX shell. Keep that shell open for the examples.
 
 ```bash
 cargo build --locked
-export CATD_DB="$(mktemp -d)/demo.sqlite3"
 export PATH="$PWD/target/debug:$PATH"
+```
+
+## Try the ledger without a model
+
+The commands below record caller-supplied observations and need no API key. A fresh temporary database makes the example IDs reproducible.
+
+```bash
+export CATD_DB="$(mktemp -d)/demo.sqlite3"
 catd start "Weekly report"
 catd start "Check source notes" --parent 1
 catd record 2 --call-id example-1 --model demo --input 1200 --cached 400 --output 80 --cost-microusd 2400

@@ -8,6 +8,8 @@
 
 ## Try policy storage
 
+[Set up the CLI](../README.md#set-up-the-cli) first so the shell can find `catd`. Run both examples in that same shell.
+
 The policy command stores limits only. Use a fresh ledger and an existing project directory.
 
 ~~~bash
