@@ -118,7 +118,10 @@ async fn transfer(child: &mut Child, data: &[u8]) -> Result<Reply> {
         .take(4097)
         .read_to_end(&mut bytes)
         .await?;
-    if bytes.len() > 4096 || !child.wait().await?.success() {
+    if bytes.len() > 4096 {
+        return Err("local worker reply too large".into());
+    }
+    if !child.wait().await?.success() {
         return Err("local worker failed".into());
     }
     serde_json::from_slice(&bytes).map_err(|_| "invalid local reply".into())
@@ -129,14 +132,37 @@ mod tests {
     use super::*;
     use catdolphin::Ledger;
 
+    const FIXTURE: &str = "CATD_TEST_WORKER_MODE";
+
     #[tokio::test]
-    async fn timeout_reaps_worker_and_preserves_assignment_for_retry() -> Result<()> {
-        // Reinvoke this test binary as a bounded, deliberately silent fixture.
-        const FIXTURE: &str = "CATD_TEST_SILENT_WORKER";
-        if std::env::var_os(FIXTURE).is_some() {
+    async fn failed_exchange_reaps_worker_and_preserves_assignment_for_retry() -> Result<()> {
+        // Reinvoke the test binary only. Both fixtures keep the output pipe open
+        // so an oversized reply must be rejected without waiting for EOF.
+        if let Ok(mode) = std::env::var(FIXTURE) {
+            if mode == "oversized" {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                out.write_all(&[b'x'; 4097])?;
+                out.flush()?;
+            }
             tokio::time::sleep(Duration::from_secs(10)).await;
             return Ok(());
         }
+        check_recovery(
+            "silent",
+            Duration::from_millis(150),
+            "local worker timed out",
+        )
+        .await?;
+        check_recovery(
+            "oversized",
+            Duration::from_secs(5),
+            "local worker reply too large",
+        )
+        .await
+    }
+
+    async fn check_recovery(mode: &str, budget: Duration, expected: &str) -> Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path();
         let db = path.join("ledger");
@@ -148,22 +174,22 @@ mod tests {
         let mut child = Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
-                "dispatch::tests::timeout_reaps_worker_and_preserves_assignment_for_retry",
+                "dispatch::tests::failed_exchange_reaps_worker_and_preserves_assignment_for_retry",
             ])
             .env_clear()
-            .env(FIXTURE, "1")
+            .env(FIXTURE, mode)
             .current_dir(path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()?;
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+        let deadline = tokio::time::Instant::now() + budget;
         let err = exchange(&mut child, b"{}", deadline)
             .await
             .err()
-            .expect("timeout");
-        assert_eq!(err.to_string(), "local worker timed out");
+            .expect("worker must fail");
+        assert_eq!(err.to_string(), expected);
         assert!(child.id().is_none());
         assert!(!child.try_wait()?.unwrap().success());
         drop(ledger);
