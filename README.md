@@ -6,6 +6,8 @@ Use the Rust CLI to [ask a local model about one file](docs/ask.md) and inspect 
 
 [Setting skills](docs/phase-3.md) learn numeric lookups from three approved inputs and can run offline. [Project memory](docs/phase-2.md) stores explicitly selected notes across restarts. [Local model evaluations](evals/README.md) cover exact answers and source citations separately.
 
+To try the offline workflows, [schedule a synthetic task](docs/phase-4.md), [verify a local worker result](docs/phase-5.md), or [watch the terminal dashboard](docs/phase-6.md). The [delegation demo](docs/phase-7.md) uses explicit project limits to draft progress reports and replies from synthetic percentages. It never sends them.
+
 ## Try the ledger without a model
 
 The commands below record caller-supplied observations and need no API key.
