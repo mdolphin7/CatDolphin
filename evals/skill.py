@@ -24,7 +24,9 @@ def compare(binary, model, port):
                                   capture_output=True, timeout=60)
             elapsed = time.monotonic() - start
             if proc.returncode:
-                if allow_miss and proc.stderr.strip() in (
+                # Only known model-quality rejections count as corrections.
+                if allow_miss and proc.returncode == 1 and proc.stderr.strip() in (
+                        b'catd: empty answer', b'catd: expected 1 to 8 citations',
                         b'catd: step budget exhausted', b'catd: citation was not observed',
                         b'catd: answer is absent from the cited excerpts'):
                     return {}, elapsed
