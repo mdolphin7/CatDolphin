@@ -1,4 +1,5 @@
 //! Synthetic event intake. Labels are inert and never executed.
+use crate::worker::{self, Reply};
 use crate::{
     Error, Immediate, Ledger, OptionalExtension, Result, check_text, memory::project_path, params,
     version,
@@ -46,6 +47,14 @@ fn lookup(db: &rusqlite::Connection, project: &str, event: &str) -> Result<Optio
 }
 
 impl Job {
+    fn active(&self, attempt: i64, now: i64) -> bool {
+        self.state == "running"
+            && self.attempt == attempt
+            && self
+                .lease_until
+                .is_some_and(|end| (end.saturating_sub(LEASE_SECONDS)..end).contains(&now))
+    }
+
     fn transition(
         mut self,
         tx: rusqlite::Transaction<'_>,
@@ -175,12 +184,101 @@ impl Ledger {
         let Some(job) = lookup(&tx, &project, event)? else {
             return Ok(false);
         };
-        if job.state != "running"
-            || job.attempt != attempt
-            || !job
-                .lease_until
-                .is_some_and(|end| (end.saturating_sub(LEASE_SECONDS)..end).contains(&now))
+        if !job.active(attempt, now) {
+            return Ok(false);
+        }
+        // Once delegated, even a retry needs a verified worker reply.
+        if version(&tx)? >= 5
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM assignments WHERE job_id=?)",
+                [job.id],
+                |r| r.get::<_, bool>(0),
+            )?
         {
+            return Ok(false);
+        }
+        job.transition(tx, "done", None)?;
+        Ok(true)
+    }
+    /// Bind the current lease to a synthetic worker and immutable task input.
+    pub fn assign_job(
+        &mut self,
+        project: &Path,
+        event: &str,
+        attempt: i64,
+        now: i64,
+        worker: &str,
+        source: &str,
+    ) -> Result<Job> {
+        check_text(event)?;
+        check_text(worker)?;
+        worker::expected(source)?;
+        let digest = worker::digest(source);
+        let project = project_path(project)?;
+        let tx = self.0.transaction_with_behavior(Immediate)?;
+        let inactive = Error::Invalid("no matching active lease");
+        if version(&tx)? < 4 {
+            return Err(inactive);
+        }
+        let Some(job) = lookup(&tx, &project, event)? else {
+            return Err(inactive);
+        };
+        if !job.active(attempt, now) {
+            return Err(inactive);
+        }
+        if version(&tx)? == 4 {
+            tx.execute_batch(worker::SCHEMA)?;
+        }
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM assignments WHERE job_id=? AND
+            (source_digest<>? OR (attempt=? AND worker<>?)))",
+            params![job.id, digest, attempt, worker],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(Error::Invalid("conflicting assignment"));
+        }
+        tx.execute(
+            "INSERT INTO assignments(job_id,attempt,worker,source_digest) VALUES(?,?,?,?)
+            ON CONFLICT(job_id,attempt) DO NOTHING",
+            params![job.id, attempt, worker, digest],
+        )?;
+        tx.commit()?;
+        Ok(job)
+    }
+
+    /// Check controller-supplied source and worker evidence before completing a lease.
+    pub fn verify_job(
+        &mut self,
+        project: &Path,
+        event: &str,
+        now: i64,
+        source: &str,
+        reply: &Reply,
+    ) -> Result<bool> {
+        check_text(event)?;
+        check_text(&reply.worker)?;
+        let expected = worker::expected(source)?;
+        if expected != (reply.line, reply.excerpt.as_str(), reply.answer.as_str()) {
+            return Ok(false);
+        }
+        let project = project_path(project)?;
+        let tx = self.0.transaction_with_behavior(Immediate)?;
+        if version(&tx)? < 5 {
+            return Ok(false);
+        }
+        let Some(job) = lookup(&tx, &project, event)? else {
+            return Ok(false);
+        };
+        if job.id != reply.job_id || !job.active(reply.attempt, now) {
+            return Ok(false);
+        }
+        let assigned = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM assignments
+             WHERE job_id=? AND attempt=? AND worker=? AND source_digest=?)",
+            params![job.id, reply.attempt, reply.worker, worker::digest(source)],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if !assigned {
             return Ok(false);
         }
         job.transition(tx, "done", None)?;
@@ -207,4 +305,34 @@ fn journal_failure_rolls_back_queue_transitions() {
     assert_eq!(ledger.job(root, "a").unwrap(), Some(pending));
     ledger.0.execute_batch("DROP TRIGGER reject_entry").unwrap();
     assert!(ledger.enqueue(root, "b", "second", 1).is_ok());
+}
+
+#[test]
+fn verification_cannot_commit_without_a_completion_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut ledger = Ledger::open(":memory:").unwrap();
+    let id = ledger.enqueue(root, "test", "demo", 0).unwrap().id;
+    let leased = ledger.tick(root, 0).unwrap().unwrap();
+    let source = "workers = 2";
+    ledger.assign_job(root, "test", 1, 0, "A", source).unwrap();
+    ledger
+        .0
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_done BEFORE INSERT ON job_events
+            BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )
+        .unwrap();
+    let reply = Reply {
+        job_id: id,
+        attempt: 1,
+        worker: "A".into(),
+        line: 1,
+        excerpt: source.into(),
+        answer: "2".into(),
+    };
+    assert!(ledger.verify_job(root, "test", 1, source, &reply).is_err());
+    assert_eq!(ledger.job(root, "test").unwrap(), Some(leased));
+    ledger.0.execute_batch("DROP TRIGGER fail_done").unwrap();
+    assert!(ledger.verify_job(root, "test", 1, source, &reply).unwrap());
 }
