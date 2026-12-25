@@ -38,6 +38,8 @@ enum SkillAction {
 enum Command {
     /// Ask a loopback model about a single file with checked source citations.
     Ask(ask::Ask),
+    /// Learn a setting from three explicit JSON source strings using a loopback model.
+    Teach(ask::Teach),
     /// Reproduce a failing Python test at HEAD and emit a verified patch.
     Repair(repair::Repair),
     /// Put a note from stdin, get its value or forget it in one project.
@@ -160,6 +162,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut ledger = Ledger::open(path)?;
     let result = match cli.command {
+        Command::Teach(teach) => {
+            let receipt = teach.execute(&mut ledger)?;
+            output::publish(format!("{receipt}\n").into_bytes(), ())?;
+            return Ok(());
+        }
         Command::Repair(repair) => return repair.execute(&mut ledger, cli.json),
         Command::Ask(ask) => return ask.execute(&mut ledger, cli.json),
         Command::Memory {

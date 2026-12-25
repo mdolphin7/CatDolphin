@@ -272,6 +272,17 @@ fn read_does_not_disclose_a_ninth_line() {
 #[cfg(unix)]
 #[test]
 fn interrupt_in_flight_marks_the_run_cancelled() {
+    interrupt_lookup(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupt_teaching_cancels_both_runs() {
+    interrupt_lookup(true);
+}
+
+#[cfg(unix)]
+fn interrupt_lookup(teach: bool) {
     use std::process::Stdio;
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("ledger");
@@ -279,25 +290,36 @@ fn interrupt_in_flight_marks_the_run_cancelled() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port().to_string();
-    let child = Command::new(env!("CARGO_BIN_EXE_catd"))
-        .current_dir(dir.path())
-        .env("CATD_DB", &db)
-        .args([
+    let mut command = Command::new(env!("CARGO_BIN_EXE_catd"));
+    if teach {
+        command
+            .args(["teach", "limit", "--project", "."])
+            .stdin(Stdio::piped());
+    } else {
+        command.args([
             "ask",
             "question",
             "--file",
             "note.txt",
-            "--model",
-            "fixture",
-            "--port",
-            &port,
             "--timeout-secs",
             "5",
-        ])
+        ]);
+    }
+    let mut child = command
+        .current_dir(dir.path())
+        .env("CATD_DB", &db)
+        .args(["--model", "fixture", "--port", &port])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    if teach {
+        serde_json::to_writer(
+            child.stdin.take().unwrap(),
+            &["limit = 1", "limit = 2", "limit = 3"],
+        )
+        .unwrap();
+    }
     // Keep the connection open and interrupt only after the model request starts.
     let mut stream = accept(&listener);
     stream
@@ -320,7 +342,8 @@ fn interrupt_in_flight_marks_the_run_cancelled() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("interrupted"));
     let status = Ledger::open(db).unwrap().status().unwrap();
     assert_eq!(status.active, 0);
-    assert_eq!(status.runs[0].state, "cancelled");
+    assert_eq!(status.runs.len(), if teach { 2 } else { 1 });
+    assert!(status.runs.iter().all(|r| r.state == "cancelled"));
     assert_eq!(status.totals.calls, 0);
 }
 
@@ -1778,4 +1801,83 @@ fn only_explicit_in_scope_memory_reaches_the_model_and_cannot_supply_evidence() 
         );
     }
     assert_eq!(ledger.status().unwrap().runs.len(), 3);
+}
+
+#[test]
+fn teach_verifies_completed_lookups_before_replacing_a_skill() {
+    use catdolphin::skill::SettingSkill;
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let db = root.join("ledger");
+    let skill = SettingSkill::new(root, "limit").unwrap();
+    for (index, (sep, values)) in [
+        (" = ", vec!["3", "11", "24"]),
+        (": ", vec!["3", "11", "2"]),
+        ("=", vec!["9"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let replies = values
+            .iter()
+            .flat_map(|v| {
+                [
+                    reply(json!({"action":"read","start":1})),
+                    reply(json!({"action":"answer","text":v,"lines":[1]})),
+                ]
+            })
+            .collect();
+        let (port, server) = serve(replies, root.join("unused"), None);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", &db)
+            .args([
+                "teach",
+                "limit",
+                "--project",
+                ".",
+                "--model",
+                "fixture",
+                "--port",
+                &port.to_string(),
+                "--json",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let sources = [3, 11, 24].map(|n| format!("limit{sep}{n}"));
+        serde_json::to_writer(child.stdin.take().unwrap(), &sources).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(
+            out.status.success(),
+            index == 0,
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2 * values.len());
+        let ledger = Ledger::open(&db).unwrap();
+        let status = ledger.status().unwrap();
+        assert_eq!(status.active, 0);
+        assert_eq!(status.totals.calls, [6, 12, 14][index]);
+        assert_eq!(
+            status
+                .runs
+                .iter()
+                .filter(|r| r.parent.is_none() && r.state == "succeeded")
+                .count(),
+            1
+        );
+        assert_eq!(
+            skill.apply(&ledger, "limit = 100").unwrap().unwrap().answer,
+            "100"
+        );
+        let events = serde_json::to_string(&ledger.events(0, 100).unwrap()).unwrap();
+        for source in sources {
+            assert!(!events.contains(&source));
+        }
+    }
 }

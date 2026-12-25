@@ -82,6 +82,16 @@ impl SettingSkill {
     }
 
     pub fn learn(&self, ledger: &mut Ledger, examples: &[Example; 3]) -> Result<()> {
+        self.learn_for(ledger, examples, None)
+    }
+
+    /// Commit a validated rule and its optional training run outcome atomically.
+    pub fn learn_for(
+        &self,
+        ledger: &mut Ledger,
+        examples: &[Example; 3],
+        run: Option<i64>,
+    ) -> Result<()> {
         let [first, second, held_out] = examples;
         if examples.iter().any(|e| e.source.len() > 65536)
             || first.answer == second.answer
@@ -105,7 +115,7 @@ impl SettingSkill {
         if !verified(separator, held_out) {
             return Err(Error::Invalid("held-out example failed"));
         }
-        ledger.update_rule(&self.key, |current| {
+        ledger.update_rule(&self.key, run, |current| {
             let Some(rule) = current else {
                 return Ok(separator.to_owned());
             };
@@ -128,7 +138,7 @@ impl SettingSkill {
     }
 
     pub fn rollback(&self, ledger: &mut Ledger) -> Result<()> {
-        ledger.update_rule(&self.key, |current| {
+        ledger.update_rule(&self.key, None, |current| {
             let rule = current.ok_or(Error::Invalid("skill not found"))?;
             let previous = formats(rule)?
                 .1
