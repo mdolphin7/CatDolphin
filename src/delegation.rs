@@ -79,3 +79,144 @@ impl Ledger {
         Ok(Policy { revision, limit })
     }
 }
+
+pub(crate) const DECISIONS: &str = "CREATE TABLE draft_decisions (
+    project TEXT NOT NULL,
+    request TEXT NOT NULL,
+    workflow TEXT NOT NULL CHECK(workflow IN ('report','reply')),
+    digest BLOB NOT NULL CHECK(length(digest)=32),
+    revision INTEGER NOT NULL,
+    run_id INTEGER NOT NULL UNIQUE REFERENCES runs(id),
+    allowed INTEGER NOT NULL CHECK(allowed IN (0,1)),
+    PRIMARY KEY(project,request)
+) STRICT, WITHOUT ROWID;
+PRAGMA user_version = 7;";
+
+#[derive(Serialize)]
+pub struct Decision {
+    pub workflow: String,
+    pub revision: i64,
+    pub run_id: i64,
+    pub allowed: bool,
+    #[serde(skip)]
+    digest: Vec<u8>,
+}
+
+#[derive(Serialize)]
+pub struct Draft {
+    pub run_id: i64,
+    pub text: String,
+}
+
+fn lookup(db: &rusqlite::Connection, project: &str, request: &str) -> Result<Option<Decision>> {
+    if version(db)? < 7 {
+        return Ok(None);
+    }
+    let sql = "SELECT workflow, revision, run_id, allowed, digest FROM draft_decisions
+               WHERE project=? AND request=?";
+    Ok(db
+        .query_row(sql, params![project, request], |r| {
+            Ok(Decision {
+                workflow: r.get(0)?,
+                revision: r.get(1)?,
+                run_id: r.get(2)?,
+                allowed: r.get(3)?,
+                digest: r.get(4)?,
+            })
+        })
+        .optional()?)
+}
+
+impl Ledger {
+    pub fn decision(&self, project: &Path, request: &str) -> Result<Option<Decision>> {
+        crate::check_text(request)?;
+        lookup(&self.0, &project_path(project)?, request)
+    }
+
+    /// Render only locally. A policy denial is committed before returning an error.
+    pub fn draft(
+        &mut self,
+        project: &Path,
+        workflow: Workflow,
+        request: &str,
+        values: &[u8],
+    ) -> Result<Draft> {
+        use crate::Outcome;
+        use sha2::{Digest, Sha256};
+        crate::check_text(request)?;
+        if !(1..=100).contains(&values.len()) || values.iter().any(|v| *v > 100) {
+            return Err(Error::Invalid("expected 1–100 percentages in 0–100"));
+        }
+        let project = project_path(project)?;
+        let digest = Sha256::digest(values);
+        let tx = self.0.transaction_with_behavior(crate::Immediate)?;
+        let policy = current(&tx, &project, workflow)?;
+        let allowed = values.len() <= usize::from(policy.limit);
+        let run_id = if let Some(old) = lookup(&tx, &project, request)? {
+            if old.workflow != workflow.name() || old.digest != digest[..] {
+                return Err(Error::Invalid("conflicting draft request"));
+            }
+            if old.revision != policy.revision {
+                return Err(Error::Invalid("draft policy changed, use a new request ID"));
+            }
+            if !old.allowed {
+                return Err(Error::Invalid("draft denied by policy"));
+            }
+            old.run_id
+        } else {
+            crate::migrate_to(&tx, 7)?;
+            let label = format!("Local {} draft", workflow.name());
+            let id = Self::start_in(&tx, &label, None)?;
+            let sql = "INSERT INTO draft_decisions
+                       (project, request, workflow, digest, revision, run_id, allowed)
+                       VALUES(?,?,?,?,?,?,?)";
+            tx.execute(
+                sql,
+                params![
+                    project,
+                    request,
+                    workflow.name(),
+                    &digest[..],
+                    policy.revision,
+                    id,
+                    allowed
+                ],
+            )?;
+            let outcome = if allowed {
+                Outcome::Succeeded
+            } else {
+                Outcome::Failed
+            };
+            Self::finish_in(&tx, id, outcome, None)?;
+            id
+        };
+        let text = allowed.then(|| workflow.render(values));
+        tx.commit()?;
+        Ok(Draft {
+            run_id,
+            text: text.ok_or(Error::Invalid("draft denied by policy"))?,
+        })
+    }
+}
+
+impl Workflow {
+    // Input has already been checked for nonempty, bounded percentages.
+    fn render(self, values: &[u8]) -> String {
+        let last = values.last().unwrap();
+        match self {
+            Workflow::Report => format!(
+                "Draft report. Observations {}. Range {}% to {}%. Latest {last}%.",
+                values.len(),
+                values.iter().min().unwrap(),
+                values.iter().max().unwrap()
+            ),
+            Workflow::Reply => {
+                let mut text = format!("Draft reply. The latest reported progress is {last}%.");
+                if let Some(prior) = values.iter().rev().nth(1) {
+                    text.push_str(&format!(" The previous update was {prior}%."));
+                }
+                text
+            }
+        }
+    }
+}

@@ -19,7 +19,7 @@ struct Request {
 }
 
 pub fn worker() -> Result<()> {
-    let request: Request = serde_json::from_str(&crate::worker_input(512 * 1024)?)
+    let request: Request = serde_json::from_str(&crate::bounded_input(512 * 1024)?)
         .map_err(|_| "invalid local task")?;
     if request.job_id < 1
         || request.attempt < 1
