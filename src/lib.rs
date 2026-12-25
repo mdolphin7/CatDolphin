@@ -108,6 +108,13 @@ pub struct Status {
     pub totals: Totals,
 }
 
+#[derive(Debug, Serialize)]
+pub struct Dashboard {
+    pub ledger: Status,
+    pub project_reviews: Vec<queue::Review>,
+    pub more_reviews: bool,
+}
+
 pub struct Ledger(Connection);
 
 fn check_text(s: &str) -> Result<()> {
@@ -394,6 +401,30 @@ impl Ledger {
         }
         Ok(entries)
     }
+    /// One consistent frame for small ledgers. Review pages use a separate cursor.
+    pub fn dashboard(&self, project: &Path) -> Result<Dashboard> {
+        let tx = self.0.unchecked_transaction()?;
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs LIMIT 1 OFFSET 500)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(Error::Invalid(
+                "dashboard supports up to 500 runs, use status instead",
+            ));
+        }
+        let mut project_reviews = self.reviews(project, 0, 21)?;
+        let more_reviews = project_reviews.len() > 20;
+        project_reviews.truncate(20);
+        let ledger = self.status()?;
+        tx.commit()?;
+        Ok(Dashboard {
+            ledger,
+            project_reviews,
+            more_reviews,
+        })
+    }
+
     pub fn status(&self) -> Result<Status> {
         self.snapshot(None)
     }

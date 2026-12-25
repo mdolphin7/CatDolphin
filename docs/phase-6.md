@@ -38,3 +38,15 @@ Use a fresh demo ledger and an existing project directory. Two expired attempts 
 ~~~
 
 The first page contains event ID example, attempt 2 and queue sequence 4. The second is empty. Resume with the last returned queue sequence for this project and ledger. Other projects can cause gaps. Pages default to 100 entries and accept limits from 1 to 1,000. Review is terminal. Reading this history grants no approval and leaves jobs unchanged. Only the event ID, attempt and sequence are shown. Keep event IDs free of sensitive content.
+
+## Watch a local run tree
+
+Use the same demo ledger in two terminals. In the first, start a short watch after starting the parent and child. In the second, finish the child during the watch. The next snapshot should show one active run and zero active children. Each snapshot reads both sections in one SQLite transaction, released before printing or waiting.
+
+~~~bash
+catd dashboard --project . --frames 10
+~~~
+
+One frame is the default. Request up to 60 frames with a one-second pause between them. Add --json for one JSON object per line. The tree and usage cover the **whole ledger**, including run labels. Only the review list is scoped to the selected project. Keep output private. Runs count as active until finished. Cached tokens are included in input. Unknown usage and unpriced calls remain separate.
+
+This terminal view aggregates history on every refresh. It refuses ledgers above 500 runs and shows the first 20 escalations with a continuation hint. Use status and queue reviews for larger histories. Indentation stops at depth 12 and parent IDs remain visible. No approvals or external actions are available.

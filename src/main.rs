@@ -1,4 +1,5 @@
 mod ask;
+mod dashboard;
 mod dispatch;
 mod model;
 mod output;
@@ -146,6 +147,13 @@ enum Command {
     },
     /// End a run after its children finish.
     Finish { run: i64, outcome: Outcome },
+    /// Show ledger-wide runs and this project's review queue once per second.
+    Dashboard {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=60))]
+        frames: u8,
+    },
     /// List all runs and lifetime usage for this ledger.
     Status {
         /// Include events up to and including this sequence number.
@@ -429,6 +437,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             serde_json::json!({"id":run,"outcome":outcome})
+        }
+        Command::Dashboard { project, frames } => {
+            return dashboard::show(&ledger, &project, frames, cli.json);
         }
         Command::Status { at } => {
             let s = match at {

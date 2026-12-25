@@ -20,6 +20,7 @@ catd start "Weekly report"
 catd start "Check source notes" --parent 1
 catd record 2 --call-id example-1 --model demo --input 1200 --cached 400 --output 80 --cost-microusd 2400
 catd status
+catd dashboard --project .
 catd finish 2 succeeded
 catd finish 1 succeeded
 catd events --after 2 --json
