@@ -25,6 +25,20 @@ pub struct SettingSkill {
     field: String,
 }
 
+// Legacy rules contain only the delimiter. Neither allowed delimiter nor
+// its predecessor can contain the history separator.
+fn formats(rule: &str) -> Result<(&str, Option<&str>)> {
+    let (active, previous) = rule
+        .split_once('|')
+        .map_or((rule, None), |(a, b)| (a, Some(b)));
+    if !SEPARATORS.contains(&active)
+        || previous.is_some_and(|p| p == active || !SEPARATORS.contains(&p))
+    {
+        return Err(Error::Invalid("unknown setting format"));
+    }
+    Ok((active, previous))
+}
+
 impl SettingSkill {
     pub fn new(project: &Path, field: &str) -> Result<Self> {
         if field.is_empty()
@@ -91,7 +105,16 @@ impl SettingSkill {
         if !verified(separator, held_out) {
             return Err(Error::Invalid("held-out example failed"));
         }
-        ledger.remember(&self.key, separator)
+        ledger.update_rule(&self.key, |current| {
+            let Some(rule) = current else {
+                return Ok(separator.to_owned());
+            };
+            let (active, _) = formats(rule)?;
+            if active == separator {
+                return Ok(rule.to_owned());
+            }
+            Ok(format!("{separator}|{active}"))
+        })
     }
 
     pub fn apply<'a>(&self, ledger: &Ledger, source: &'a str) -> Result<Option<Hit<'a>>> {
@@ -101,13 +124,27 @@ impl SettingSkill {
         let rule = ledger
             .recall(&self.key)?
             .ok_or(Error::Invalid("skill not found"))?;
-        if !SEPARATORS.contains(&rule.as_str()) {
-            return Err(Error::Invalid("unknown setting format"));
-        }
-        Ok(self.extract(&rule, source))
+        Ok(self.extract(formats(&rule)?.0, source))
+    }
+
+    pub fn rollback(&self, ledger: &mut Ledger) -> Result<()> {
+        ledger.update_rule(&self.key, |current| {
+            let rule = current.ok_or(Error::Invalid("skill not found"))?;
+            let previous = formats(rule)?
+                .1
+                .ok_or(Error::Invalid("no previous format"))?;
+            Ok(previous.to_owned())
+        })
     }
 
     pub fn forget(&self, ledger: &mut Ledger) -> Result<bool> {
         ledger.forget(&self.key)
+    }
+}
+
+#[test]
+fn malformed_or_repeated_history_is_rejected() {
+    for rule in ["", "unknown", "=|", "=|=", "=|: | = ", "=|invalid"] {
+        assert!(formats(rule).is_err());
     }
 }

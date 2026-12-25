@@ -28,6 +28,8 @@ enum MemoryAction {
 #[derive(Clone, clap::ValueEnum)]
 enum SkillAction {
     Learn,
+    /// Restore the previous distinct format once, without reading stdin.
+    Rollback,
     Run,
     Forget,
 }
@@ -197,7 +199,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             use std::io::Read;
             let skill = catdolphin::skill::SettingSkill::new(&project, &field)?;
             let mut input = String::new();
-            if !matches!(action, SkillAction::Forget) {
+            if matches!(action, SkillAction::Learn | SkillAction::Run) {
                 let limit = if matches!(action, SkillAction::Learn) {
                     256 * 1024
                 } else {
@@ -218,6 +220,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     serde_json::json!({"learned":true})
                 }
                 SkillAction::Run => serde_json::json!({"hit":skill.apply(&ledger,&input)?}),
+                SkillAction::Rollback => {
+                    skill.rollback(&mut ledger)?;
+                    serde_json::json!({"restored":true})
+                }
                 SkillAction::Forget => serde_json::json!({"deleted":skill.forget(&mut ledger)?}),
             }
         }

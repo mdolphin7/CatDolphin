@@ -56,10 +56,18 @@ impl MemoryKey {
 impl Ledger {
     pub fn remember(&mut self, key: &MemoryKey, note: &str) -> Result<()> {
         check_text(note)?;
+        Self::write_note(self.notes_transaction()?, key, note)
+    }
+
+    fn notes_transaction(&mut self) -> Result<rusqlite::Transaction<'_>> {
         let tx = self.0.transaction_with_behavior(Immediate)?;
         if super::version(&tx)? < 3 {
             tx.execute_batch(SCHEMA)?;
         }
+        Ok(tx)
+    }
+
+    fn write_note(tx: rusqlite::Transaction<'_>, key: &MemoryKey, note: &str) -> Result<()> {
         tx.execute(
             "INSERT INTO notes(project,name,note) VALUES(?,?,?)
                     ON CONFLICT(project,name) DO UPDATE SET note=excluded.note",
@@ -69,12 +77,29 @@ impl Ledger {
         Ok(())
     }
 
+    // Read and replace in the same write transaction so two learners cannot
+    // both record a stale predecessor. Failed edits roll back schema setup too.
+    pub(crate) fn update_rule(
+        &mut self,
+        key: &MemoryKey,
+        edit: impl FnOnce(Option<&str>) -> Result<String>,
+    ) -> Result<()> {
+        let tx = self.notes_transaction()?;
+        let current = Self::read_note(&tx, key)?;
+        let updated = edit(current.as_deref())?;
+        check_text(&updated)?;
+        Self::write_note(tx, key, &updated)
+    }
+
     pub fn recall(&self, key: &MemoryKey) -> Result<Option<String>> {
         if super::version(&self.0)? < 3 {
             return Ok(None);
         }
-        let note: Option<String> = self
-            .0
+        Self::read_note(&self.0, key)
+    }
+
+    fn read_note(db: &rusqlite::Connection, key: &MemoryKey) -> Result<Option<String>> {
+        let note: Option<String> = db
             .query_row(
                 "SELECT note FROM notes WHERE project=? AND name=?",
                 params![key.project, key.name],
