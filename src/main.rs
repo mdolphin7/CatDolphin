@@ -1,4 +1,5 @@
 mod ask;
+mod dispatch;
 mod model;
 mod output;
 mod repair;
@@ -67,6 +68,9 @@ enum QueueAction {
         now: i64,
         #[arg(long)]
         worker: String,
+        /// Run and verify one fixed local worker over stdin/stdout.
+        #[arg(long)]
+        local: bool,
     },
     /// Verify a JSON source and worker reply from stdin.
     Verify {
@@ -80,6 +84,8 @@ enum QueueAction {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Read one synthetic numeric lookup from stdin without opening a ledger.
+    Worker,
     /// Ask a loopback model about a single file with checked source citations.
     Ask(ask::Ask),
     /// Learn a setting from three explicit JSON source strings using a loopback model.
@@ -198,6 +204,9 @@ fn worker_input(limit: u64) -> Result<String, Box<dyn std::error::Error>> {
 }
 
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    if matches!(cli.command, Command::Worker) {
+        return dispatch::worker();
+    }
     if let Command::Ask(ask) = &cli.command {
         ask.check_outputs()?;
     }
@@ -223,6 +232,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut ledger = Ledger::open(path)?;
     let result = match cli.command {
+        Command::Worker => unreachable!("worker returns before ledger setup"),
         Command::Teach(teach) => {
             let receipt = teach.execute(&mut ledger)?;
             output::publish(format!("{receipt}\n").into_bytes(), ())?;
@@ -316,11 +326,21 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     attempt,
                     now,
                     worker,
+                    local,
                 } => {
                     let source = worker_input(65536)?;
-                    serde_json::to_value(
-                        ledger.assign_job(&project, &event, attempt, now, &worker, &source)?,
-                    )?
+                    let project = project.canonicalize()?;
+                    let job =
+                        ledger.assign_job(&project, &event, attempt, now, &worker, &source)?;
+                    if local {
+                        let reply = dispatch::lookup(&job, &worker, &source)?;
+                        if !ledger.verify_job(&project, &event, now, &source, &reply)? {
+                            return Err("local reply rejected".into());
+                        }
+                        serde_json::json!({"accepted":true,"reply":reply})
+                    } else {
+                        serde_json::to_value(job)?
+                    }
                 }
                 QueueAction::Verify { event, now } => {
                     #[derive(serde::Deserialize)]

@@ -120,23 +120,9 @@ fn offline_cli_rejects_cancelled_or_malformed_replies() {
     let path = root.join("ledger");
     let mut db = Ledger::open(&path).unwrap();
     let call = |args: &[&str], input: &str| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
-            .current_dir(root)
-            .env("CATD_DB", &path)
-            .args(["queue", "--project", "."])
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
-        child.wait_with_output().unwrap()
+        let mut cmd = vec!["queue", "--project", "."];
+        cmd.extend_from_slice(args);
+        invoke(root, &cmd, input)
     };
     let job = db.enqueue(root, "event", "demo", 1).unwrap();
     db.tick(root, 1).unwrap();
@@ -167,4 +153,93 @@ fn offline_cli_rejects_cancelled_or_malformed_replies() {
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["accepted"],
         false
     );
+}
+
+fn invoke(root: &std::path::Path, args: &[&str], input: &str) -> std::process::Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .env("CATD_DB", root.join("ledger"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn standalone_worker_returns_only_evidence_and_never_opens_a_ledger() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut request = serde_json::json!({"job_id":7,"attempt":2,"worker":"B","source":SOURCE});
+    let call = |msg: &serde_json::Value| invoke(root, &["worker"], &msg.to_string());
+    let out = call(&request);
+    assert!(out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+        serde_json::json!({"job_id":7,"attempt":2,"worker":"B","line":2,"excerpt":"workers = 42","answer":"42"})
+    );
+    for text in [
+        "other = 42",
+        "workers = ",
+        "workers = 1234567",
+        "workers = 42\nworkers = 42",
+        "workers = abc",
+    ] {
+        request["source"] = text.into();
+        let out = call(&request);
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+    request["source"] = SOURCE.into();
+    request["attempt"] = 0.into();
+    assert!(!call(&request).status.success());
+    request["attempt"] = 1.into();
+    request["unexpected"] = true.into();
+    assert!(!call(&request).status.success());
+    assert!(!root.join("ledger").exists());
+}
+
+#[test]
+fn local_handoff_completes_once_and_rejects_delayed_first_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut db = Ledger::open(root.join("ledger")).unwrap();
+    let id = db.enqueue(root, "task", "not executable", 10).unwrap().id;
+    db.tick(root, 10).unwrap();
+    db.assign_job(root, "task", 1, 10, "A", SOURCE).unwrap();
+    db.tick(root, 40).unwrap();
+    let args = [
+        "queue",
+        "--project",
+        ".",
+        "assign",
+        "task",
+        "--attempt",
+        "2",
+        "--now",
+        "40",
+        "--worker",
+        "B",
+        "--local",
+    ];
+    let out = invoke(root, &args, SOURCE);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["accepted"], true);
+    assert_eq!(result["reply"]["answer"], "42");
+    assert_eq!(result["reply"]["worker"], "B");
+    assert!(!db.verify_job(root, "task", 41, SOURCE, &reply(id)).unwrap());
+    assert!(!invoke(root, &args, SOURCE).status.success());
+    assert_eq!(db.job(root, "task").unwrap().unwrap().state, "done");
 }

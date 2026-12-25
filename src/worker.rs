@@ -1,6 +1,6 @@
 //! Local worker simulation. Worker labels are routing metadata, not credentials.
 use crate::{Error, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub(crate) const SCHEMA: &str = "CREATE TABLE assignments (
@@ -12,7 +12,7 @@ pub(crate) const SCHEMA: &str = "CREATE TABLE assignments (
 ) STRICT, WITHOUT ROWID;
 PRAGMA user_version = 5;";
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
     pub job_id: i64,
