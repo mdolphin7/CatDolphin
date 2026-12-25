@@ -1681,3 +1681,101 @@ fn ledger_symlink_checks_sidecars_at_both_names() {
         fs::remove_file(alias).unwrap();
     }
 }
+
+#[test]
+fn only_explicit_in_scope_memory_reaches_the_model_and_cannot_supply_evidence() {
+    use catdolphin::MemoryKey;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("source");
+    let db = root.join("ledger");
+    fs::write(&path, "value = 42").unwrap();
+    fs::create_dir(root.join("other")).unwrap();
+    let mut ledger = Ledger::open(&db).unwrap();
+    for (name, text) in [("style", "chosen-note"), ("secret", "not-selected")] {
+        ledger
+            .remember(&MemoryKey::new(root, name).unwrap(), text)
+            .unwrap();
+    }
+    let run = |port: u16, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", &db)
+            .args([
+                "ask",
+                "value?",
+                "--verbatim",
+                "--file",
+                "source",
+                "--model",
+                "fixture",
+                "--port",
+                &port.to_string(),
+            ])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    for (select, answer) in [(false, "42"), (true, "42"), (true, "chosen-note")] {
+        let (port, server) = serve(
+            vec![
+                reply(json!({"action":"read","start":1})),
+                reply(json!({"action":"answer","text":answer,"lines":[1]})),
+            ],
+            path.clone(),
+            None,
+        );
+        let out = run(
+            port,
+            if select {
+                &["--project", ".", "--memory", "style"]
+            } else {
+                &[]
+            },
+        );
+        assert_eq!(out.status.success(), answer == "42");
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in requests {
+            let text = request.to_string();
+            assert_eq!(text.contains("chosen-note"), select);
+            assert!(!text.contains("not-selected"));
+        }
+    }
+    for (project, key) in [("other", "style"), (".", "missing")] {
+        assert!(
+            !run(1, &["--project", project, "--memory", key])
+                .status
+                .success()
+        );
+    }
+    #[cfg(unix)]
+    {
+        let other = root.join("other");
+        ledger
+            .remember(&MemoryKey::new(&other, "style").unwrap(), "other-note")
+            .unwrap();
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(root.join("outside"), &path).unwrap();
+        fs::write(root.join("outside"), "unrelated").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let out = run(
+            listener.local_addr().unwrap().port(),
+            &[
+                "--project",
+                "other",
+                "--memory",
+                "style",
+                "--timeout-secs",
+                "1",
+            ],
+        );
+        assert!(String::from_utf8_lossy(&out.stderr).contains("source outside memory project"));
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+    assert_eq!(ledger.status().unwrap().runs.len(), 3);
+}
