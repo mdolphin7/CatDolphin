@@ -45,7 +45,20 @@ enum QueueAction {
     },
     /// Inspect the latest state of one event.
     Get { event: String },
-    /// Cancel a pending event. Repeated cancellation has no effect.
+    /// Claim or escalate one due job at the supplied Unix time.
+    Tick {
+        #[arg(long)]
+        now: i64,
+    },
+    /// Acknowledge one unexpired attempt at the supplied Unix time.
+    Complete {
+        event: String,
+        #[arg(long)]
+        attempt: i64,
+        #[arg(long)]
+        now: i64,
+    },
+    /// Cancel a pending or running event. Repeated cancellation has no effect.
     Cancel { event: String },
 }
 
@@ -262,6 +275,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
             QueueAction::Get { event } => {
                 serde_json::to_value(ledger.job(&project, &event)?.ok_or("job not found")?)?
+            }
+            QueueAction::Tick { now } => serde_json::to_value(ledger.tick(&project, now)?)?,
+            QueueAction::Complete {
+                event,
+                attempt,
+                now,
+            } => {
+                serde_json::json!({"completed":ledger.complete_job(&project, &event, attempt, now)?})
             }
             QueueAction::Cancel { event } => {
                 serde_json::json!({"cancelled":ledger.cancel_job(&project,&event)?})

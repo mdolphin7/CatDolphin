@@ -6,6 +6,9 @@ use crate::{
 use serde::Serialize;
 use std::path::Path;
 
+const LEASE_SECONDS: i64 = 30;
+const MAX_ATTEMPTS: i64 = 2;
+
 pub(crate) const SCHEMA: &str = include_str!("queue.sql");
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -16,12 +19,14 @@ pub struct Job {
     pub due: i64,
     pub state: String,
     pub attempt: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease_until: Option<i64>,
 }
 
 fn lookup(db: &rusqlite::Connection, project: &str, event: &str) -> Result<Option<Job>> {
     Ok(db
         .query_row(
-            "SELECT j.id, j.event_id, j.label, j.due, e.state, e.attempt FROM jobs j
+            "SELECT j.id, j.event_id, j.label, j.due, e.state, e.attempt, e.lease_until FROM jobs j
          JOIN job_events e ON e.job_id=j.id WHERE j.project=? AND j.event_id=?
          ORDER BY e.seq DESC LIMIT 1",
             params![project, event],
@@ -33,10 +38,32 @@ fn lookup(db: &rusqlite::Connection, project: &str, event: &str) -> Result<Optio
                     due: r.get(3)?,
                     state: r.get(4)?,
                     attempt: r.get(5)?,
+                    lease_until: r.get(6)?,
                 })
             },
         )
         .optional()?)
+}
+
+impl Job {
+    fn transition(
+        mut self,
+        tx: rusqlite::Transaction<'_>,
+        state: &str,
+        lease: Option<i64>,
+    ) -> Result<Self> {
+        self.state = state.to_owned();
+        self.lease_until = lease;
+        if lease.is_some() {
+            self.attempt += 1;
+        }
+        tx.execute(
+            "INSERT INTO job_events(job_id,state,attempt,lease_until) VALUES(?,?,?,?)",
+            params![self.id, self.state, self.attempt, self.lease_until],
+        )?;
+        tx.commit()?;
+        Ok(self)
+    }
 }
 
 impl Ledger {
@@ -89,20 +116,80 @@ impl Ledger {
         let Some(job) = lookup(&tx, &project, event)? else {
             return Ok(false);
         };
-        if job.state != "pending" {
+        if !matches!(job.state.as_str(), "pending" | "running") {
             return Ok(false);
         }
-        tx.execute(
-            "INSERT INTO job_events(job_id,state,attempt) VALUES(?,'cancelled',?)",
-            params![job.id, job.attempt],
-        )?;
-        tx.commit()?;
+        job.transition(tx, "cancelled", None)?;
+        Ok(true)
+    }
+
+    /// Advance at most one eligible job. The caller supplies trusted Unix seconds.
+    pub fn tick(&mut self, project: &Path, now: i64) -> Result<Option<Job>> {
+        if now < 0 {
+            return Err(Error::Invalid("expected a nonnegative clock"));
+        }
+        let project = project_path(project)?;
+        let tx = self.0.transaction_with_behavior(Immediate)?;
+        if version(&tx)? < 4 {
+            return Ok(None);
+        }
+        let event: Option<String> = tx
+            .query_row(
+                "SELECT j.event_id FROM jobs j JOIN job_events e ON e.seq=(
+                 SELECT max(seq) FROM job_events WHERE job_id=j.id)
+             WHERE j.project=? AND j.due<=? AND (e.state='pending' OR
+                 (e.state='running' AND e.lease_until<=?))
+             ORDER BY j.due,j.id LIMIT 1",
+                params![project, now, now],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(event) = event else { return Ok(None) };
+        let job = lookup(&tx, &project, &event)?.ok_or(Error::Invalid("missing job history"))?;
+        if job.attempt >= MAX_ATTEMPTS {
+            return job.transition(tx, "review", None).map(Some);
+        }
+        let until = now
+            .checked_add(LEASE_SECONDS)
+            .ok_or(Error::Invalid("lease expiry overflow"))?;
+        job.transition(tx, "running", Some(until)).map(Some)
+    }
+
+    /// Acknowledge the current attempt only during its half-open lease interval.
+    pub fn complete_job(
+        &mut self,
+        project: &Path,
+        event: &str,
+        attempt: i64,
+        now: i64,
+    ) -> Result<bool> {
+        check_text(event)?;
+        if now < 0 || attempt < 1 {
+            return Err(Error::Invalid("invalid clock or attempt"));
+        }
+        let project = project_path(project)?;
+        let tx = self.0.transaction_with_behavior(Immediate)?;
+        if version(&tx)? < 4 {
+            return Ok(false);
+        }
+        let Some(job) = lookup(&tx, &project, event)? else {
+            return Ok(false);
+        };
+        if job.state != "running"
+            || job.attempt != attempt
+            || !job
+                .lease_until
+                .is_some_and(|end| (end.saturating_sub(LEASE_SECONDS)..end).contains(&now))
+        {
+            return Ok(false);
+        }
+        job.transition(tx, "done", None)?;
         Ok(true)
     }
 }
 
 #[test]
-fn journal_failure_rolls_back_intake_and_cancellation() {
+fn journal_failure_rolls_back_queue_transitions() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let mut ledger = Ledger::open(":memory:").unwrap();
@@ -116,6 +203,7 @@ fn journal_failure_rolls_back_intake_and_cancellation() {
         .unwrap();
     assert!(ledger.enqueue(root, "b", "second", 1).is_err());
     assert!(ledger.cancel_job(root, "a").is_err());
+    assert!(ledger.tick(root, 0).is_err());
     assert_eq!(ledger.job(root, "a").unwrap(), Some(pending));
     ledger.0.execute_batch("DROP TRIGGER reject_entry").unwrap();
     assert!(ledger.enqueue(root, "b", "second", 1).is_ok());

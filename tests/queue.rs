@@ -90,3 +90,118 @@ fn simultaneous_delivery_preserves_notes_and_accounting() {
         1
     );
 }
+
+#[test]
+fn leases_recover_on_restart_and_reject_stale_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("ledger");
+    let mut db = Ledger::open(&path).unwrap();
+    assert!(db.tick(root, 0).unwrap().is_none());
+    assert!(!db.complete_job(root, "x", 1, 0).unwrap());
+    db.enqueue(root, "x", "test", 10).unwrap();
+    assert!(db.tick(root, 9).unwrap().is_none());
+    let first = db.tick(root, 10).unwrap().unwrap();
+    assert_eq!((first.attempt, first.lease_until), (1, Some(40)));
+    assert_eq!(db.enqueue(root, "x", "test", 10).unwrap(), first);
+    drop(db);
+    let mut db = Ledger::open(&path).unwrap();
+    assert!(db.tick(root, 39).unwrap().is_none());
+    assert!(!db.complete_job(root, "x", 1, 40).unwrap());
+    let retry = db.tick(root, 40).unwrap().unwrap();
+    assert_eq!((retry.attempt, retry.lease_until), (2, Some(70)));
+    assert!(!db.complete_job(root, "x", 1, 41).unwrap());
+    assert!(!db.complete_job(root, "x", 2, 39).unwrap());
+    assert!(db.complete_job(root, "x", 2, 69).unwrap());
+    assert!(!db.complete_job(root, "x", 2, 69).unwrap());
+    assert!(!db.cancel_job(root, "x").unwrap());
+    assert_eq!(db.enqueue(root, "x", "test", 10).unwrap().state, "done");
+    assert!(db.tick(root, 100).unwrap().is_none());
+}
+
+#[test]
+fn one_transition_per_tick_with_stable_order_isolation_and_escalation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let other = root.join("other");
+    fs::create_dir(&other).unwrap();
+    let mut db = Ledger::open(":memory:").unwrap();
+    db.enqueue(&other, "a", "other", 0).unwrap();
+    for (event, due) in [("late", 70), ("a", 10), ("b", 10), ("skip", 1)] {
+        db.enqueue(root, event, "test", due).unwrap();
+    }
+    db.cancel_job(root, "skip").unwrap();
+    assert_eq!(db.tick(root, 10).unwrap().unwrap().event_id, "a");
+    assert_eq!(db.job(root, "b").unwrap().unwrap().state, "pending");
+    assert_eq!(db.tick(root, 10).unwrap().unwrap().event_id, "b");
+    assert!(db.cancel_job(root, "b").unwrap());
+    assert!(!db.complete_job(root, "b", 1, 11).unwrap());
+    assert!(!db.complete_job(&other, "a", 1, 11).unwrap());
+    assert_eq!(db.tick(root, 40).unwrap().unwrap().attempt, 2);
+    let escalated = db.tick(root, 70).unwrap().unwrap();
+    assert_eq!(escalated.state, "review");
+    assert_eq!(escalated.attempt, 2);
+    assert_eq!(escalated.lease_until, None);
+    assert!(!db.complete_job(root, "a", 2, 70).unwrap());
+    assert_eq!(db.tick(root, 70).unwrap().unwrap().event_id, "late");
+    assert!(db.tick(root, 70).unwrap().is_none());
+    assert!(db.tick(root, -1).is_err());
+    assert!(db.tick(&other, i64::MAX).is_err());
+    assert_eq!(db.job(&other, "a").unwrap().unwrap().state, "pending");
+    assert!(!db.complete_job(root, "missing", 1, 5).unwrap());
+    assert!(db.complete_job(root, "a", 0, 0).is_err());
+}
+
+#[test]
+fn simultaneous_ticks_claim_one_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("db");
+    let mut db = Ledger::open(&path).unwrap();
+    db.enqueue(root, "a", "demo", 10).unwrap();
+    let writers = [db, Ledger::open(&path).unwrap()];
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let workers = writers.map(|mut writer| {
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                writer.tick(root, 10).unwrap()
+            })
+        });
+        let claims = workers.map(|worker| worker.join().unwrap());
+        assert_eq!(claims.iter().flatten().count(), 1);
+    });
+    let output = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .env("CATD_DB", &path)
+        .args(["queue", "--project", ".", "tick", "--now", "40"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["attempt"],
+        2
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .env("CATD_DB", &path)
+        .args([
+            "queue",
+            "--project",
+            ".",
+            "complete",
+            "a",
+            "--attempt",
+            "2",
+            "--now",
+            "41",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["completed"],
+        true
+    );
+}
