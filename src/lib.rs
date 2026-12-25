@@ -1,4 +1,5 @@
 //! Durable, single-user accounting for local and delegated agent runs.
+pub mod delegation;
 mod memory;
 pub mod queue;
 pub mod skill;
@@ -174,13 +175,31 @@ fn version(db: &Connection) -> Result<i64> {
     Ok(db.pragma_query_value(None, "user_version", |r| r.get(0))?)
 }
 
+// Called on a private reference database or inside a write transaction.
+fn migrate_to(db: &Connection, target: i64) -> Result<()> {
+    let from = version(db)?;
+    for (v, schema) in [
+        (3, memory::SCHEMA),
+        (4, queue::SCHEMA),
+        (5, worker::SCHEMA),
+        (6, delegation::SCHEMA),
+    ] {
+        if from < v && v <= target {
+            db.execute_batch(schema)?;
+        }
+    }
+    Ok(())
+}
+
 fn validate_schema(db: &Connection, version: i64) -> Result<()> {
     use std::sync::OnceLock;
     static LEGACY: OnceLock<Vec<String>> = OnceLock::new();
     static NOTES: OnceLock<Vec<String>> = OnceLock::new();
     static QUEUE: OnceLock<Vec<String>> = OnceLock::new();
     static WORKERS: OnceLock<Vec<String>> = OnceLock::new();
+    static POLICIES: OnceLock<Vec<String>> = OnceLock::new();
     let expected = match version {
+        6 => &POLICIES,
         5 => &WORKERS,
         4 => &QUEUE,
         3 => &NOTES,
@@ -189,15 +208,7 @@ fn validate_schema(db: &Connection, version: i64) -> Result<()> {
     if expected.get().is_none() {
         let reference = Connection::open_in_memory()?;
         reference.execute_batch(SCHEMA)?;
-        if version >= 3 {
-            reference.execute_batch(memory::SCHEMA)?;
-        }
-        if version >= 4 {
-            reference.execute_batch(queue::SCHEMA)?;
-        }
-        if version == 5 {
-            reference.execute_batch(worker::SCHEMA)?;
-        }
+        migrate_to(&reference, version)?;
         let _ = expected.set(definitions(&reference)?);
     }
     if expected.get() != Some(&definitions(db)?) {
@@ -238,7 +249,7 @@ impl Ledger {
                 ));
             }
             v @ (1 | 2) => validate_schema(&tx, v)?,
-            v @ (3..=5) if app_id == APPLICATION_ID => validate_schema(&tx, v)?,
+            v @ (3..=6) if app_id == APPLICATION_ID => validate_schema(&tx, v)?,
             v => return Err(Error::Version(v)),
         }
         if app_id == 0 {
