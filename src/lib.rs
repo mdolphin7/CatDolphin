@@ -1,4 +1,6 @@
 //! Durable, single-user accounting for local and delegated agent runs.
+mod memory;
+pub use memory::MemoryKey;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, params};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
@@ -133,7 +135,8 @@ fn append(db: &rusqlite::Transaction<'_>, id: i64, event: &Event) -> Result<()> 
                 unreported_calls: Some(1..),
                 ..
             }
-    ) {
+    ) && version(db)? == 1
+    {
         db.pragma_update(None, "user_version", 2)?;
     }
     db.execute(
@@ -157,14 +160,24 @@ fn definitions(db: &Connection) -> Result<Vec<String>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn validate_schema(db: &Connection) -> Result<()> {
-    static EXPECTED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    if EXPECTED.get().is_none() {
+fn version(db: &Connection) -> Result<i64> {
+    Ok(db.pragma_query_value(None, "user_version", |r| r.get(0))?)
+}
+
+fn validate_schema(db: &Connection, notes: bool) -> Result<()> {
+    use std::sync::OnceLock;
+    static LEGACY: OnceLock<Vec<String>> = OnceLock::new();
+    static NOTES: OnceLock<Vec<String>> = OnceLock::new();
+    let expected = if notes { &NOTES } else { &LEGACY };
+    if expected.get().is_none() {
         let reference = Connection::open_in_memory()?;
         reference.execute_batch(SCHEMA)?;
-        let _ = EXPECTED.set(definitions(&reference)?);
+        if notes {
+            reference.execute_batch(memory::SCHEMA)?;
+        }
+        let _ = expected.set(definitions(&reference)?);
     }
-    if EXPECTED.get() != Some(&definitions(db)?) {
+    if expected.get() != Some(&definitions(db)?) {
         return Err(Error::Invalid("unrecognized ledger schema"));
     }
     Ok(())
@@ -194,14 +207,15 @@ impl Ledger {
         if app_id != 0 && app_id != APPLICATION_ID {
             return Err(Error::Invalid("database belongs to another application"));
         }
-        match tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
+        match version(&tx)? {
             0 if app_id == 0 && definitions(&tx)?.is_empty() => tx.execute_batch(SCHEMA)?,
             0 => {
                 return Err(Error::Invalid(
                     "refusing to initialize a nonempty or marked database",
                 ));
             }
-            1 | 2 => validate_schema(&tx)?,
+            1 | 2 => validate_schema(&tx, false)?,
+            3 if app_id == APPLICATION_ID => validate_schema(&tx, true)?,
             v => return Err(Error::Version(v)),
         }
         if app_id == 0 {

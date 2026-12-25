@@ -2,7 +2,7 @@ mod ask;
 mod model;
 mod output;
 mod repair;
-use catdolphin::{Ledger, Outcome, Status, Usage};
+use catdolphin::{Ledger, MemoryKey, Outcome, Status, Usage};
 use clap::{CommandFactory, Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 
@@ -18,12 +18,26 @@ struct Cli {
     #[command(subcommand)]
     command: Command,
 }
+#[derive(Clone, clap::ValueEnum)]
+enum MemoryAction {
+    Put,
+    Get,
+    Forget,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Ask a loopback model about a single file with checked source citations.
     Ask(ask::Ask),
     /// Reproduce a failing Python test at HEAD and emit a verified patch.
     Repair(repair::Repair),
+    /// Put a note from stdin, get its value or forget it in one project.
+    Memory {
+        action: MemoryAction,
+        key: String,
+        #[arg(long)]
+        project: PathBuf,
+    },
     /// Register a run. This does not execute a prompt.
     Start {
         label: String,
@@ -132,6 +146,35 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let result = match cli.command {
         Command::Repair(repair) => return repair.execute(&mut ledger, cli.json),
         Command::Ask(ask) => return ask.execute(&mut ledger, cli.json),
+        Command::Memory {
+            action,
+            key,
+            project,
+        } => {
+            let key = MemoryKey::new(&project, &key)?;
+            match action {
+                MemoryAction::Put => {
+                    use std::io::Read;
+                    let mut input = String::new();
+                    std::io::stdin().take(259).read_to_string(&mut input)?;
+                    let note = input
+                        .strip_suffix("\r\n")
+                        .or_else(|| input.strip_suffix('\n'))
+                        .unwrap_or(&input);
+                    ledger.remember(&key, note)?;
+                    serde_json::json!({"stored":true})
+                }
+                MemoryAction::Get => {
+                    let note = ledger.recall(&key)?.ok_or("memory not found")?;
+                    if !cli.json {
+                        output::publish(format!("{note}\n").into_bytes(), ())?;
+                        return Ok(());
+                    }
+                    serde_json::json!({"note":note})
+                }
+                MemoryAction::Forget => serde_json::json!({"deleted":ledger.forget(&key)?}),
+            }
+        }
         Command::Start { label, parent } => {
             let id = ledger.start(&label, parent)?;
             if !cli.json {
