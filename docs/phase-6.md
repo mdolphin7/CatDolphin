@@ -8,7 +8,7 @@
 
 ## Try run replay
 
-In the [ledger example](../README.md#try-the-ledger-without-a-model), run the following commands before unsetting CATD_DB.
+[Set up the CLI](../README.md#set-up-the-cli) first. In the [ledger example](../README.md#try-the-ledger-without-a-model), run the following commands before unsetting CATD_DB.
 
 ~~~bash
 catd status --at 0

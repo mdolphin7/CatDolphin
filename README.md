@@ -10,16 +10,16 @@ Use the Rust CLI to [ask a local model about one file](docs/ask.md) and inspect 
 
 ## Set up the CLI
 
-Install stable Rust and a C compiler for bundled SQLite. Run these commands from the repository root in a POSIX shell. Keep that shell open for the examples.
+Install stable Rust and a C compiler for bundled SQLite. Run these commands from the repository root in a POSIX shell. The queue and worker demos require the release build. Keep this shell open for the examples.
 
 ```bash
-cargo build --locked
-export PATH="$PWD/target/debug:$PATH"
+cargo build --release --locked
+export PATH="$PWD/target/release:$PATH"
 ```
 
 ## Try the ledger without a model
 
-The commands below record caller-supplied observations and need no API key. A fresh temporary database makes the example IDs reproducible.
+[Set up the CLI](#set-up-the-cli) first. The commands below record caller-supplied observations and need no API key. A fresh temporary database makes the example IDs reproducible.
 
 ```bash
 export CATD_DB="$(mktemp -d)/demo.sqlite3"
@@ -35,7 +35,7 @@ catd status --at 3 --json
 unset CATD_DB
 ```
 
-On Windows, use `target\debug\catd.exe` and set `$env:CATD_DB` to a fresh file. For a persistent installation, use `cargo install --locked --path .`.
+On Windows, use `target\release\catd.exe` and set `$env:CATD_DB` to a fresh file. For a persistent installation, use `cargo install --locked --path .`.
 
 ## Understand the ledger
 

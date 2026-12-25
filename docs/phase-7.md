@@ -10,6 +10,8 @@
 
 [Set up the CLI](../README.md#set-up-the-cli) first so the shell can find `catd`. Run both examples in that same shell.
 
+Before using an existing ledger, close older clients and back up the ledger. The first positive policy limit upgrades earlier schemas to version 6. The first recorded draft decision upgrades any earlier schema to version 7, even when the policy denies the draft. Clients without support for the new version cannot reopen the ledger.
+
 The policy command stores limits only. Use a fresh ledger and an existing project directory.
 
 ~~~bash

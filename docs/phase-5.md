@@ -4,7 +4,7 @@ Simulate two workers locally using an explicit synthetic numeric setting. Pin th
 
 ## First local simulation
 
-Use a fresh ledger and a release build. This example supplies the reply manually, with the ID from the first job in the new ledger. It does not start a worker.
+Run `cargo build --release --locked` from the repository root and use a fresh ledger. This example supplies the reply manually, with the ID from the first job in the new ledger. It does not start a worker.
 
 ```bash
 (
