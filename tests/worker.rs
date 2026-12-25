@@ -33,6 +33,10 @@ fn only_the_bound_source_worker_and_current_lease_can_complete() {
         "workers=42",
         "workers = x",
         "workers = 42\nworkers = 42",
+        "workers = 42\nworkers=43",
+        "workers = 42\n workers = 43",
+        "workers: 43\nworkers = 42",
+        "\tworkers\nworkers = 42",
         &"x".repeat(65537),
     ] {
         assert!(db.assign_job(root, "task", 1, 10, "A", bad).is_err());
@@ -191,12 +195,23 @@ fn standalone_worker_returns_only_evidence_and_never_opens_a_ledger() {
         "workers = ",
         "workers = 1234567",
         "workers = 42\nworkers = 42",
+        "workers = 42\nworkers=43",
+        "workers = 42\n workers = 43",
+        "workers: 43\nworkers = 42",
+        "\tworkers\nworkers = 42",
         "workers = abc",
     ] {
         request["source"] = text.into();
         let out = call(&request);
         assert!(!out.status.success() && out.stdout.is_empty());
     }
+    request["source"] = "workers_old = 7\nworkers = 42\nworkers2 = 11".into();
+    let result = call(&request);
+    assert!(result.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()["line"],
+        2
+    );
     request["source"] = SOURCE.into();
     request["attempt"] = 0.into();
     assert!(!call(&request).status.success());

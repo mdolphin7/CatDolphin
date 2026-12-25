@@ -31,11 +31,17 @@ pub fn worker() -> Result<()> {
         return Err("invalid local task".into());
     }
     // Use a separate parser here. The controller checks every returned field.
-    let mut candidates = request.source.lines().enumerate().filter_map(|(i, line)| {
-        line.strip_prefix("workers = ")
-            .map(|value| (i + 1, line, value))
+    // Count field occurrences before requiring the exact assignment format.
+    let mut candidates = request.source.lines().enumerate().filter(|(_, line)| {
+        line.trim_start()
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .next()
+            == Some("workers")
     });
-    let (line, excerpt, answer) = candidates.next().ok_or("missing setting")?;
+    let (index, excerpt) = candidates.next().ok_or("missing setting")?;
+    let answer = excerpt
+        .strip_prefix("workers = ")
+        .ok_or("invalid setting")?;
     if candidates.next().is_some()
         || !(1..=6).contains(&answer.len())
         || !answer.bytes().all(|b| b.is_ascii_digit())
@@ -46,7 +52,7 @@ pub fn worker() -> Result<()> {
         job_id: request.job_id,
         attempt: request.attempt,
         worker: request.worker,
-        line,
+        line: index + 1,
         excerpt: excerpt.into(),
         answer: answer.into(),
     };
