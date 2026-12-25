@@ -142,7 +142,7 @@ impl Ask {
         let id = ledger.start(if self.query.propose { "propose" } else { "ask" }, None)?;
         let publication = self
             .query
-            .solve(ledger, id, &snapshot.data)
+            .solve(ledger, id, &snapshot.data, 512)
             .and_then(|answer| {
                 let Some(mut answer) = answer else {
                     return Ok(None);
@@ -223,7 +223,13 @@ impl Query {
         Ok(())
     }
 
-    fn solve(&self, ledger: &mut Ledger, id: i64, data: &str) -> Result<Option<Answer>> {
+    fn solve(
+        &self,
+        ledger: &mut Ledger,
+        id: i64,
+        data: &str,
+        request_cap: u32,
+    ) -> Result<Option<Answer>> {
         let rt = Builder::new_current_thread().enable_all().build()?;
         let interrupt = tokio::signal::ctrl_c();
         tokio::pin!(interrupt);
@@ -253,7 +259,7 @@ impl Query {
             if budget == 0 {
                 return Err("output token budget exhausted".into());
             }
-            let cap = budget.min(512);
+            let cap = budget.min(request_cap);
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .ok_or("time budget exhausted")?;
@@ -412,6 +418,7 @@ impl Teach {
         use catdolphin::skill::{Example, SettingSkill};
         use std::io::Read;
         let skill = SettingSkill::new(&self.project, &self.field)?;
+        const BUDGET: u32 = 512;
         let query = Query {
             question: format!(
                 "What is {}? Return only the exact value in text and cite its line.",
@@ -424,10 +431,12 @@ impl Teach {
             check_json: false,
             stream: false,
             max_steps: 3,
-            max_output_tokens: Some(512),
+            max_output_tokens: Some(BUDGET),
             timeout_secs: 15,
         };
         query.validate()?;
+        // Missing usage spends the full request cap. Reserve room for later turns.
+        let request_cap = BUDGET.div_ceil(query.max_steps);
         let mut input = String::new();
         std::io::stdin()
             .take(256 * 1024 + 1)
@@ -449,7 +458,7 @@ impl Teach {
             for source in sources {
                 let id = ledger.start("ask", Some(parent))?;
                 let answer = query
-                    .solve(ledger, id, &source)
+                    .solve(ledger, id, &source, request_cap)
                     .and_then(|result| match result {
                         Some(answer) if answer.evidence.len() != 1 => {
                             Err("expected one supporting line".into())

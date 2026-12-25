@@ -162,7 +162,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut ledger = Ledger::open(path)?;
     let result = match cli.command {
-        Command::Teach(teach) => teach.execute(&mut ledger)?,
+        Command::Teach(teach) => {
+            let receipt = teach.execute(&mut ledger)?;
+            output::publish(format!("{receipt}\n").into_bytes(), ())?;
+            return Ok(());
+        }
         Command::Repair(repair) => return repair.execute(&mut ledger, cli.json),
         Command::Ask(ask) => return ask.execute(&mut ledger, cli.json),
         Command::Memory {
