@@ -55,6 +55,7 @@ fn cli_round_trip_across_processes() {
     ok(&["finish", "2", "succeeded"]);
     ok(&["finish", "1", "succeeded"]);
     assert_eq!(read(&["status", "--json"])["active"], 0);
+    assert_eq!(read(&["status", "--at", "3", "--json"]), s);
     assert_eq!(
         read(&["--db", "another.sqlite3", "--json", "status"])["runs"],
         json!([])
