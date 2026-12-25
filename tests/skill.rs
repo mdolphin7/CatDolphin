@@ -139,3 +139,19 @@ fn concurrent_updates_keep_the_other_writers_rule_as_predecessor() {
     assert_eq!(colon, matches(&db, "limit = 5"));
     assert!(skill.rollback(&mut db).is_err());
 }
+
+#[test]
+fn unfinished_children_prevent_skill_promotion() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::open(":memory:").unwrap();
+    let skill = SettingSkill::new(dir.path(), "limit").unwrap();
+    skill.learn(&mut ledger, &examples("=")).unwrap();
+    let parent = ledger.start("teach", None).unwrap();
+    ledger.start("ask", Some(parent)).unwrap();
+    assert!(matches!(
+        skill.learn_for(&mut ledger, &examples(": "), Some(parent)),
+        Err(catdolphin::Error::ActiveChildren(_))
+    ));
+    assert!(skill.apply(&ledger, "limit=4").unwrap().is_some());
+    assert_eq!(ledger.status().unwrap().active, 2);
+}

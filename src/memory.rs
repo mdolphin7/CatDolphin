@@ -82,12 +82,16 @@ impl Ledger {
     pub(crate) fn update_rule(
         &mut self,
         key: &MemoryKey,
+        completed_run: Option<i64>,
         edit: impl FnOnce(Option<&str>) -> Result<String>,
     ) -> Result<()> {
         let tx = self.notes_transaction()?;
         let current = Self::read_note(&tx, key)?;
         let updated = edit(current.as_deref())?;
         check_text(&updated)?;
+        if let Some(id) = completed_run {
+            Self::finish_in(&tx, id, super::Outcome::Succeeded, None)?;
+        }
         Self::write_note(tx, key, &updated)
     }
 

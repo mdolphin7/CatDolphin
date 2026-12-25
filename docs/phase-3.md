@@ -19,7 +19,7 @@ unset CATD_DB
 
 Learn reads a JSON array of three user-approved examples, up to 256 KiB in total. Two examples determine the format and the third checks it. Each source and each run input is limited to 64 KiB. Use an explicit field of 1–32 lowercase ASCII letters or underscores. Supported forms are x = 1, x=1 and x: 1, with one to six ASCII digits. Lines are numbered from one. Values are compared as text. This is a flat text convention, without sections, nesting or comment semantics.
 
-Run returns a JSON hit with the original line, excerpt and answer, or a null hit requiring a different approach. Missing skills fail. Input comes from stdin. The project selects a namespace for the rule and cannot establish which project supplied the input. Only the current delimiter and at most one prior delimiter are stored under the project and field in a versioned namespace distinct from user notes. Failed validation preserves the previous rule. Successful relearning replaces it. Learning directly from completed agent tasks remains future work.
+Run returns a JSON hit with the original line, excerpt and answer, or a null hit requiring a different approach. Missing skills fail. Input comes from stdin. The project selects a namespace for the rule and cannot establish which project supplied the input. Only the current delimiter and at most one prior delimiter are stored under the project and field in a versioned namespace distinct from user notes. Failed validation preserves the previous rule. Successful relearning replaces it. The teach command below can supply examples from fresh lookups.
 
 ## Local measurement
 
@@ -32,3 +32,22 @@ On the same 12 positive inputs, catd ask --verbatim with local Qwen3-4B-Instruct
 A successful change of delimiter retains exactly one prior format for that project and field. Relearning the active format or rejecting bad examples must preserve that history. Rollback restores the previous format once, across restarts. Forget removes both formats. Concurrent learners must serialize their updates. No examples, answers or provider messages enter the stored rule.
 
 After learning a different format, run `catd skill rollback limit --project .` to restore the previous one. A missing predecessor returns an error without changing the skill. Existing single-format records work unchanged. Versions before rollback support cannot run a rule with history and can overwrite it when relearning. Use the updated CLI for all writers.
+
+## Learning from completed lookups
+
+The next acceptance gate is one explicit training command with three synthetic input texts and no supplied answers. Run three bounded lookup tasks against the selected loopback model. Require one exact citation per result and independent verification of all three source, line and answer combinations before replacing any rule. Invalid evidence, failed calls and cancellation must leave the prior skill usable. Preserve usage and final states without journaling input, answers or examples. Verify reuse after restart without a running model.
+
+Use an offline model served by a trusted loopback endpoint. The three source strings are explicitly supplied on stdin and their excerpts may reach that server. The project selects where the resulting skill is stored. Use synthetic data and avoid secrets.
+
+```bash
+export CATD_DB="$(mktemp -d)/demo.sqlite3"
+export PATH="$PWD/target/release:$PATH"
+printf '%s\n' '["limit = 3","limit = 11","limit = 24"]' | catd teach limit --project . --model local --port 18158
+printf 'old_limit = 1\nlimit = 125\n' | catd skill run limit --project .
+catd status
+unset CATD_DB
+```
+
+Use the alias configured on your server. Teach accepts a JSON array of three nonblank strings up to 64 KiB each, 256 KiB in total. Each lookup has at most three requests, 512 requested output tokens across those requests and 15 seconds of model time. The parent succeeds in the same transaction as rule promotion. Child success means the answer was literally cited. The parent independently checks the setting and can reject the batch even when all three child runs succeeded. No past journal entries are mined. This is opt-in learning for numeric settings only.
+
+The macOS release build used the same local model and 12 synthetic cases above. Three new lookup tasks took 1.654 seconds and six model calls (815 input and 74 output tokens). Across separate CLI processes the learned rule scored 12/12 with exact evidence, abstained on all four controls and required no additional model tokens. Median lookup time was 6.1 ms. The direct model baseline scored 5/12 with 27,260 tokens and a 2.848 second median. This measures a narrow repeated task with a known field name. No human intervention times were measured.

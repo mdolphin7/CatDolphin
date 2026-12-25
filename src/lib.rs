@@ -323,7 +323,18 @@ impl Ledger {
         unreported_calls: Option<u32>,
     ) -> Result<()> {
         let tx = self.0.transaction_with_behavior(Immediate)?;
-        running(&tx, id)?;
+        Self::finish_in(&tx, id, outcome, unreported_calls)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn finish_in(
+        tx: &rusqlite::Transaction<'_>,
+        id: i64,
+        outcome: Outcome,
+        unreported_calls: Option<u32>,
+    ) -> Result<()> {
+        running(tx, id)?;
         if tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM runs WHERE parent=? AND state='running')",
             [id],
@@ -338,14 +349,13 @@ impl Ledger {
         };
         tx.execute("UPDATE runs SET state=? WHERE id=?", params![name, id])?;
         append(
-            &tx,
+            tx,
             id,
             &Event::Finished {
                 outcome,
                 unreported_calls,
             },
         )?;
-        tx.commit()?;
         Ok(())
     }
     pub fn events(&self, after: i64, limit: u32) -> Result<Vec<Entry>> {
