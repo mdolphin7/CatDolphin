@@ -87,3 +87,43 @@ fn policy_upgrade_preserves_prior_versions_and_rejects_schema_drift() {
         assert!(Ledger::open(&path).is_err());
     }
 }
+
+#[test]
+fn simultaneous_grants_and_revocations_each_append_one_revision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let path = root.join("ledger");
+    let mut db = Ledger::open(&path).unwrap();
+    let run = db.start("demo", None).unwrap();
+    db.record_missing(run, "a".into(), "mock".into()).unwrap();
+    let snapshot =
+        |db: &Ledger| serde_json::json!([db.status().unwrap(), db.events(0, 10).unwrap()]);
+    let before = snapshot(&db);
+    drop(db);
+
+    for (revision, limit) in [(1, 5), (2, 0)] {
+        let expected = Policy { revision, limit };
+        let connections = [Ledger::open(&path).unwrap(), Ledger::open(&path).unwrap()];
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let writers = connections.map(|mut writer| {
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    writer.set_policy(root, Report, limit).unwrap()
+                })
+            });
+            for writer in writers {
+                assert_eq!(writer.join().unwrap(), expected);
+            }
+        });
+        let reopened = Ledger::open(&path).unwrap();
+        assert_eq!(reopened.policy(root, Report).unwrap(), expected);
+        assert_eq!(snapshot(&reopened), before);
+        let sql = rusqlite::Connection::open(&path).unwrap();
+        let count: i64 = sql
+            .query_row("SELECT COUNT(*) FROM draft_policies", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, revision);
+    }
+}
