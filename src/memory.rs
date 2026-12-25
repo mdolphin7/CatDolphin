@@ -33,6 +33,14 @@ impl MemoryKey {
         })
     }
 
+    // Canonical project paths are absolute. This versioned namespace cannot
+    // collide with an ordinary user note, even when the names are identical.
+    pub(crate) fn setting(project: &Path, name: &str) -> Result<Self> {
+        let mut key = Self::new(project, name)?;
+        key.project.insert_str(0, "setting-v1:");
+        Ok(key)
+    }
+
     /// Return the approved target so callers need not reopen the original symlink.
     pub fn resolve_source(&self, file: &Path) -> Result<PathBuf> {
         let target = file

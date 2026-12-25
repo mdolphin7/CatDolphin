@@ -31,3 +31,5 @@ The first put upgrades the ledger to schema 3. Back up the ledger and close olde
 ## Offline checks
 
 The CLI tests use synthetic projects and fresh SQLite files. They cover cross-process recall, scoped replacement, deletion, input limits, both legacy versions, concurrent handles and rejection of changed schemas. A loopback fixture inspects both model requests and verifies selection and citation behavior.
+
+The merged release build at 31c355d passed 71 Rust tests and 13 Python checks on macOS with 96.37% Rust line coverage. The two-project demo recalled separate values for the same key, then confirmed that deleting one left the other available.
