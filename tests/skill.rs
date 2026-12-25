@@ -90,6 +90,52 @@ fn cli_reloads_the_format_without_reusing_answers() {
         serde_json::json!({"line":11,"excerpt":"limit = 300","answer":"300"})
     );
     assert!(invoke("run", ".", "limit: 4").unwrap()["hit"].is_null());
+    assert!(invoke("rollback", ".", "").is_none());
+    let changed = training.replace(" = ", ": ");
+    for _ in 0..2 {
+        invoke("learn", ".", &changed).unwrap();
+    }
+    assert!(invoke("rollback", "other", "").is_none());
+    assert_eq!(
+        invoke("run", ".", "limit: 4").unwrap()["hit"]["answer"],
+        "4"
+    );
+    assert!(invoke("learn", ".", &training.replace("limit = 24", "limit = 99")).is_none());
+    assert_eq!(invoke("rollback", ".", "").unwrap()["restored"], true);
+    assert_eq!(
+        invoke("run", ".", "limit = 4").unwrap()["hit"]["answer"],
+        "4"
+    );
+    assert!(invoke("rollback", ".", "").is_none());
+    invoke("learn", ".", &changed).unwrap();
     assert_eq!(invoke("forget", ".", "").unwrap()["deleted"], true);
+    assert!(invoke("rollback", ".", "").is_none());
     assert!(invoke("run", ".", "limit = 30").is_none());
+}
+
+#[test]
+fn concurrent_updates_keep_the_other_writers_rule_as_predecessor() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("ledger");
+    let skill = SettingSkill::new(dir.path(), "limit").unwrap();
+    let mut db = Ledger::open(&db_path).unwrap();
+    skill.learn(&mut db, &examples("=")).unwrap();
+    let writers = [" = ", ": "].map(|sep| (Ledger::open(&db_path).unwrap(), sep));
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for (mut writer, sep) in writers {
+            let (barrier, skill) = (&barrier, &skill);
+            scope.spawn(move || {
+                barrier.wait();
+                skill.learn(&mut writer, &examples(sep)).unwrap();
+            });
+        }
+    });
+    let matches = |db: &Ledger, input: &str| skill.apply(db, input).unwrap().is_some();
+    let colon = matches(&db, "limit: 5");
+    assert_ne!(colon, matches(&db, "limit = 5"));
+    skill.rollback(&mut db).unwrap();
+    assert_ne!(colon, matches(&db, "limit: 5"));
+    assert_eq!(colon, matches(&db, "limit = 5"));
+    assert!(skill.rollback(&mut db).is_err());
 }
