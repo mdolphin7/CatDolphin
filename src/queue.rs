@@ -1,0 +1,122 @@
+//! Synthetic event intake. Labels are inert and never executed.
+use crate::{
+    Error, Immediate, Ledger, OptionalExtension, Result, check_text, memory::project_path, params,
+    version,
+};
+use serde::Serialize;
+use std::path::Path;
+
+pub(crate) const SCHEMA: &str = include_str!("queue.sql");
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Job {
+    pub id: i64,
+    pub event_id: String,
+    pub label: String,
+    pub due: i64,
+    pub state: String,
+    pub attempt: i64,
+}
+
+fn lookup(db: &rusqlite::Connection, project: &str, event: &str) -> Result<Option<Job>> {
+    Ok(db
+        .query_row(
+            "SELECT j.id, j.event_id, j.label, j.due, e.state, e.attempt FROM jobs j
+         JOIN job_events e ON e.job_id=j.id WHERE j.project=? AND j.event_id=?
+         ORDER BY e.seq DESC LIMIT 1",
+            params![project, event],
+            |r| {
+                Ok(Job {
+                    id: r.get(0)?,
+                    event_id: r.get(1)?,
+                    label: r.get(2)?,
+                    due: r.get(3)?,
+                    state: r.get(4)?,
+                    attempt: r.get(5)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+impl Ledger {
+    pub fn enqueue(&mut self, project: &Path, event: &str, label: &str, due: i64) -> Result<Job> {
+        check_text(event)?;
+        check_text(label)?;
+        if due < 0 {
+            return Err(Error::Invalid("expected a nonnegative due time"));
+        }
+        let project = project_path(project)?;
+        let tx = self.notes_transaction()?;
+        if version(&tx)? == 3 {
+            tx.execute_batch(SCHEMA)?;
+        }
+        if tx.execute(
+            "INSERT INTO jobs(project,event_id,label,due) VALUES(?,?,?,?)
+                       ON CONFLICT(project,event_id) DO NOTHING",
+            params![project, event, label, due],
+        )? == 1
+        {
+            tx.execute(
+                "INSERT INTO job_events(job_id,state) VALUES(?,'pending')",
+                [tx.last_insert_rowid()],
+            )?;
+        }
+        let job = lookup(&tx, &project, event)?.ok_or(Error::Invalid("missing job history"))?;
+        if job.label != label || job.due != due {
+            return Err(Error::Invalid("conflicting event replay"));
+        }
+        tx.commit()?;
+        Ok(job)
+    }
+
+    pub fn job(&self, project: &Path, event: &str) -> Result<Option<Job>> {
+        check_text(event)?;
+        let project = project_path(project)?;
+        if version(&self.0)? < 4 {
+            return Ok(None);
+        }
+        lookup(&self.0, &project, event)
+    }
+
+    pub fn cancel_job(&mut self, project: &Path, event: &str) -> Result<bool> {
+        check_text(event)?;
+        let project = project_path(project)?;
+        let tx = self.0.transaction_with_behavior(Immediate)?;
+        if version(&tx)? < 4 {
+            return Ok(false);
+        }
+        let Some(job) = lookup(&tx, &project, event)? else {
+            return Ok(false);
+        };
+        if job.state != "pending" {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO job_events(job_id,state,attempt) VALUES(?,'cancelled',?)",
+            params![job.id, job.attempt],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+}
+
+#[test]
+fn journal_failure_rolls_back_intake_and_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut ledger = Ledger::open(":memory:").unwrap();
+    let pending = ledger.enqueue(root, "a", "first", 0).unwrap();
+    ledger
+        .0
+        .execute_batch(
+            "CREATE TEMP TRIGGER reject_entry BEFORE INSERT ON job_events
+        BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )
+        .unwrap();
+    assert!(ledger.enqueue(root, "b", "second", 1).is_err());
+    assert!(ledger.cancel_job(root, "a").is_err());
+    assert_eq!(ledger.job(root, "a").unwrap(), Some(pending));
+    ledger.0.execute_batch("DROP TRIGGER reject_entry").unwrap();
+    assert!(ledger.enqueue(root, "b", "second", 1).is_ok());
+}

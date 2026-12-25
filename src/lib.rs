@@ -1,5 +1,6 @@
 //! Durable, single-user accounting for local and delegated agent runs.
 mod memory;
+pub mod queue;
 pub mod skill;
 pub use memory::MemoryKey;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, params};
@@ -165,16 +166,24 @@ fn version(db: &Connection) -> Result<i64> {
     Ok(db.pragma_query_value(None, "user_version", |r| r.get(0))?)
 }
 
-fn validate_schema(db: &Connection, notes: bool) -> Result<()> {
+fn validate_schema(db: &Connection, version: i64) -> Result<()> {
     use std::sync::OnceLock;
     static LEGACY: OnceLock<Vec<String>> = OnceLock::new();
     static NOTES: OnceLock<Vec<String>> = OnceLock::new();
-    let expected = if notes { &NOTES } else { &LEGACY };
+    static QUEUE: OnceLock<Vec<String>> = OnceLock::new();
+    let expected = match version {
+        4 => &QUEUE,
+        3 => &NOTES,
+        _ => &LEGACY,
+    };
     if expected.get().is_none() {
         let reference = Connection::open_in_memory()?;
         reference.execute_batch(SCHEMA)?;
-        if notes {
+        if version >= 3 {
             reference.execute_batch(memory::SCHEMA)?;
+        }
+        if version == 4 {
+            reference.execute_batch(queue::SCHEMA)?;
         }
         let _ = expected.set(definitions(&reference)?);
     }
@@ -215,8 +224,8 @@ impl Ledger {
                     "refusing to initialize a nonempty or marked database",
                 ));
             }
-            1 | 2 => validate_schema(&tx, false)?,
-            3 if app_id == APPLICATION_ID => validate_schema(&tx, true)?,
+            v @ (1 | 2) => validate_schema(&tx, v)?,
+            v @ (3 | 4) if app_id == APPLICATION_ID => validate_schema(&tx, v)?,
             v => return Err(Error::Version(v)),
         }
         if app_id == 0 {
