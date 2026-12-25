@@ -30,7 +30,7 @@ On Windows, use `target\debug\catd.exe` and set `$env:CATD_DB` to a fresh file. 
 
 ## Understand the ledger
 
-- **Location**. The global `--db` flag overrides `CATD_DB`. The default is `catdolphin/ledger.sqlite3` under the user's local application data directory. Use a private directory. Labels, model names and call IDs are stored in plain text. Keep secrets out of them.
+- **Location**. The global `--db` flag overrides `CATD_DB`. Both accept filesystem paths. SQLite URI filenames starting with `file:` are rejected before setup. The default is `catdolphin/ledger.sqlite3` under the user's local application data directory. Use a private directory. Labels, model names and call IDs are stored in plain text. Keep secrets out of them.
 - **Runs**. IDs are local to the database. Start children only under running parents. Finish children first. A run ends as `succeeded`, `failed` or `cancelled`. A child failure leaves the parent's outcome up to the caller. Active means registered and unfinished. The ledger does not probe operating system processes.
 - **Usage**. Pass a stable call ID within each run. An exact retry is a no-op, including after closure. A conflicting retry fails. Cached input is part of input. Cost is an optional integer in millionths of a US dollar, capped at one million USD per observation. Omitting cost marks a call unpriced. Explicit zero means free. Totals include each reported call once across the full ledger. A run without reports has unknown usage.
 - **Integration**. Add `--json` to any command for structured success output. Errors go to stderr with a nonzero exit code. Poll `events --after N --limit 100` using the last received sequence number. Pages contain at most 1,000 events. UTC timestamps are for display, sequence numbers define order.
@@ -43,7 +43,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-[Phase 0 acceptance criteria](docs/phase-0.md) · [Design and roadmap](docs/architecture.md) · [Apache 2.0](LICENSE)
+[Phase 0 acceptance criteria](docs/phase-0.md) · [Phase 1 acceptance exercise](docs/phase-1.md) · [Design and roadmap](docs/architecture.md) · [Apache 2.0](LICENSE)
 
 ### Coverage and review
 

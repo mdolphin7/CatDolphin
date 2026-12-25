@@ -1,6 +1,6 @@
 # From observations to autonomy
 
-One local controller owns the record of delegated work. The public Rust interface is `Ledger`. A future Tokio executor can open a run, record each billable call once and end the run after its children settle. Keep SQLite work off asynchronous I/O threads. A future TypeScript dashboard can read status snapshots and follow the event cursor.
+One local controller owns the record of delegated work. The public Rust interface is `Ledger`. The CLI drives the local model through Tokio and records each decoded response on the synchronous side of the loop. A future TypeScript dashboard can read status snapshots and follow the event cursor.
 
 ## Operational contract
 
@@ -22,3 +22,7 @@ New ledgers start at SQLite user version 1. The first missing usage event or pos
 | 7 | Personal delegation | User-defined limits and auditable outcomes across workflows |
 
 The SQLite application ID is the four-byte marker CATD. On open, CatDolphin compares the stored tables and indexes with the bundled schema, allowing CRLF or LF. Unmarked v1 and v2 ledgers with the original definitions receive the marker transactionally. A foreign ID, unexpected database object or incompatible definition stops the open. Back up customized databases before upgrading. This check guards against accidentally choosing the wrong file, not malicious owners.
+
+## Local execution boundaries
+
+The ask and repair loops own deadlines, output allowances, interruption and action dispatch. The shared model client in src/model.rs handles loopback HTTP, JSON and SSE and records reported, incomplete or invalid usage before either loop accepts a model action. The source module operates only on an in-memory snapshot and tracks which excerpts can be cited or replaced. Neither module can write the source or mark the run successful.

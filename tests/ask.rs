@@ -443,7 +443,14 @@ fn streaming_rejects_truncation_and_ambiguous_frames() {
                 "data: [DONE]",
                 "data: {\"choices\":[],\"usage\":{}}\n\ndata: [DONE]",
             ),
-            "duplicate stream usage",
+            "invalid provider usage",
+        ),
+        (
+            stream.replace(
+                "data: [DONE]",
+                "data: {\"choices\":[],\"usage\":{}}\n\ndata: broken",
+            ),
+            "invalid provider usage",
         ),
         (
             "data: private-error\n\n".to_string(),
@@ -458,6 +465,11 @@ fn streaming_rejects_truncation_and_ambiguous_frames() {
             out.stderr
         );
         assert_eq!(s.runs[0].state, "failed");
+        if err == "invalid provider usage" {
+            assert_eq!(s.totals.invalid_calls, 1);
+            assert_eq!(s.totals.unreported_calls, 1);
+            assert_eq!((s.totals.calls, s.totals.input, s.totals.output), (0, 0, 0));
+        }
         if err == "incomplete model choice" || err == "stream ended" {
             assert_eq!(s.totals.output, 4);
         }
@@ -527,7 +539,7 @@ fn proposals_use_exact_original_lines_and_never_write() {
 #[test]
 fn proposals_reject_partial_or_unseen_source_and_invalid_replacements() {
     let find = reply(json!({"action":"find","needle":"limit"}));
-    let file = format!("limit\nhidden\nlimit{}", "🐬".repeat(600));
+    let file = format!("limit\nhidden\nlimit{}", "🐬".repeat(4096));
     for invalid in [
         propose(0, 1, &["x"]),
         propose(2, 1, &["x"]),
@@ -731,6 +743,203 @@ fn first_search_retains_its_literal_when_the_page_is_ambiguous() {
             .as_str()
             .unwrap()
             .contains(r#""next_start":9"#)
+    );
+}
+
+#[test]
+fn verbatim_requires_the_answer_in_the_cited_excerpt() {
+    let read = reply(json!({"action":"read","start":1}));
+    for (text, line, ok) in [
+        ("Apache-2.0", 1, true),
+        ("Apache-2.0", 2, false),
+        ("GPLv3", 2, false),
+        ("apache-2.0", 1, false),
+    ] {
+        let answer = reply(json!({"action":"answer","text":text,"lines":[line]}));
+        let (out, status, _) = simulate(
+            "license = Apache-2.0\ntempfile = 3",
+            vec![read.clone(), answer],
+            &["--verbatim", "--json"],
+        );
+        assert_eq!(out.status.success(), ok);
+        assert_eq!(status.totals.calls, 2);
+        if ok {
+            let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(result["verification"], "literal_match");
+        } else {
+            assert!(out.stdout.is_empty());
+            assert_eq!(status.runs[0].state, "failed");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("absent from the cited excerpts")
+            );
+        }
+    }
+}
+
+#[test]
+fn verbatim_rejects_text_beyond_the_returned_excerpt() {
+    let source = format!("{}TAIL", "x".repeat(512));
+    let (out, status, requests) = simulate(
+        &source,
+        vec![
+            reply(json!({"action":"read","start":1})),
+            reply(json!({"action":"answer","text":"TAIL","lines":[1]})),
+        ],
+        &["--verbatim"],
+    );
+    assert!(!requests[1].to_string().contains("TAIL"));
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert_eq!(status.totals.calls, 2);
+    assert_eq!(status.runs[0].state, "failed");
+}
+
+#[test]
+fn every_page_keeps_the_edit_contract() {
+    for count in [1, 9] {
+        let (out, _, requests) = simulate(
+            &"a\n".repeat(count),
+            vec![
+                reply(json!({"action":"read","start":1})),
+                propose(1, 1, &["b"]),
+            ],
+            &["--propose"],
+        );
+        assert!(out.status.success());
+        let prompt = requests[1]["messages"][1]["content"].as_str().unwrap();
+        assert!(prompt.contains(r#""action":"replace""#));
+        let system = requests[1]["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains("1–8 original lines"));
+        assert!(system.contains("1–8 replacement lines"));
+        assert!(system.contains("fully observed"));
+    }
+}
+
+#[test]
+fn verbatim_distinguishes_raw_tabs_from_terminal_output() {
+    let source = "a\tb";
+    let replies = vec![
+        reply(json!({"action":"read","start":1})),
+        reply(json!({"action":"answer","text":source,"lines":[1]})),
+    ];
+    let (out, _, _) = simulate(source, replies.clone(), &["--verbatim"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("Display sanitized"));
+    assert!(text.contains("--json"));
+    assert!(text.contains("a b"));
+    assert!(!text.contains(source));
+    let (out, _, _) = simulate(source, replies, &["--json", "--verbatim"]);
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["text"], source);
+    assert_eq!(result["verification"], "literal_match");
+}
+
+#[test]
+fn verbatim_preserves_significant_spaces_and_rejects_blank_answers() {
+    for (text, accepted) in [("  value ", true), ("  value  ", false), ("  ", false)] {
+        let (out, _, _) = simulate(
+            "  value ",
+            vec![
+                reply(json!({"action":"read","start":1})),
+                reply(json!({"action":"answer","text":text,"lines":[1]})),
+            ],
+            &["--json", "--verbatim"],
+        );
+        assert_eq!(out.status.success(), accepted);
+        if accepted {
+            let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(result["text"], text);
+        } else {
+            assert!(out.stdout.is_empty());
+        }
+    }
+}
+
+#[test]
+fn streamed_edit_validation_spends_only_the_original_allowance() {
+    let edit = |line: &str| {
+        stream_reply(
+            json!({"action":"replace","start":1,"end":1,"replacement":[line],"text":"fix"}),
+            "stop",
+        )
+    };
+    for cap in [8, 12] {
+        let mut replies = vec![
+            stream_reply(json!({"action":"read","start":1}), "stop"),
+            edit("["),
+        ];
+        if cap == 12 {
+            replies.push(edit("42"));
+        }
+        let (out, status, requests) = simulate(
+            "0",
+            replies,
+            &[
+                "--stream",
+                "--propose",
+                "--check-json",
+                "--json",
+                "--max-output-tokens",
+                &cap.to_string(),
+            ],
+        );
+        assert_eq!(status.totals.output, cap);
+        assert_eq!(requests.last().unwrap()["max_tokens"], 4);
+        if cap == 8 {
+            assert!(!out.status.success());
+            assert!(out.stdout.is_empty());
+            assert_eq!(status.runs[0].state, "failed");
+        } else {
+            assert!(out.status.success());
+            let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(answer["verification"], "json_syntax");
+            assert_eq!(answer["replacement"], json!(["42"]));
+        }
+    }
+}
+
+#[test]
+fn late_find_allows_a_checked_whole_line_edit_only_after_showing_the_whole_line() {
+    for length in [300, 900, 4090] {
+        let line = format!("{}needle", "猫".repeat(length));
+        let (out, _, requests) = simulate(
+            &line,
+            vec![
+                reply(json!({"action":"find","needle":"needle"})),
+                propose(1, 1, &["updated"]),
+            ],
+            &["--propose", "--json"],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(answer["evidence"][0]["excerpt"], line);
+        assert!(requests[1].to_string().contains(&line));
+    }
+}
+
+#[test]
+fn long_lines_share_the_page_budget_and_keep_a_cursor() {
+    let text = format!("{}\n{}", "a".repeat(3000), "b".repeat(2000));
+    let read = |start| reply(json!({"action":"read","start":start}));
+    let (out, _, requests) = simulate(
+        &text,
+        vec![read(1), read(2), propose(1, 2, &["smaller"])],
+        &["--propose", "--json"],
+    );
+    assert!(out.status.success());
+    let first = requests[1]["messages"][1]["content"].as_str().unwrap();
+    assert!(first.contains(r#""next_start":2"#));
+    assert!(!first.contains(&"b".repeat(2000)));
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["evidence"][1]["excerpt"], "b".repeat(2000));
+    use sha2::{Digest, Sha256};
+    assert_eq!(
+        result["source_sha256"],
+        format!("{:x}", Sha256::digest(text.as_bytes()))
     );
 }
 
@@ -1051,4 +1260,424 @@ fn interrupt_repair(root: &std::path::Path) {
     let status = Ledger::open(db).unwrap().status().unwrap();
     assert_eq!(status.active, 0);
     assert_eq!(status.runs[0].state, "cancelled");
+}
+
+#[cfg(windows)]
+#[test]
+fn plain_ask_allows_an_exclusive_open_during_inference() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.txt");
+    fs::write(&path, "sample").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(dir.path())
+        .env("CATD_DB", dir.path().join("db"))
+        .args([
+            "ask",
+            "read",
+            "--file",
+            "note.txt",
+            "--model",
+            "fixture",
+            "--port",
+            &listener.local_addr().unwrap().port().to_string(),
+            "--timeout-secs",
+            "5",
+        ])
+        .spawn()
+        .unwrap();
+    let connection = accept(&listener);
+    let exclusive = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&path);
+    drop(connection);
+    child.wait().unwrap();
+    exclusive.unwrap();
+}
+
+#[cfg(unix)]
+fn check_blocked_output(proposal: bool, kill: bool) {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.txt");
+    let db = dir.path().join("db");
+    fs::write(&path, "limit = 40").unwrap();
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    // Readiness is only a snapshot. Exhaust capacity through a different
+    // writer before the CLI gets to write, preserving the original flags.
+    let mut ready = [PollFd::new(&writer, PollFlags::OUT)];
+    assert_eq!(poll(&mut ready, Some(&Timespec::default())).unwrap(), 1);
+    let mut competing = writer.try_clone().unwrap();
+    let flags = fcntl_getfl(&writer).unwrap();
+    fcntl_setfl(&writer, flags | OFlags::NONBLOCK).unwrap();
+    let mut filled = 0;
+    for size in [4096, 1] {
+        loop {
+            match competing.write(&[0; 4096][..size]) {
+                Ok(n) if n > 0 => filled += n,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                other => panic!("unexpected pipe result {other:?}"),
+            }
+        }
+    }
+    fcntl_setfl(&writer, flags).unwrap();
+    let retained = competing;
+    let flags = fcntl_getfl(&retained).unwrap();
+    assert!(!flags.contains(OFlags::NONBLOCK));
+    let answer = if proposal {
+        propose(1, 1, &["limit = 42"])
+    } else {
+        reply(json!({"action":"answer","text":"40","lines":[1]}))
+    };
+    let mut read: Value = serde_json::from_str(&reply(json!({"action":"read","start":1}))).unwrap();
+    if !proposal {
+        read["usage"] = Value::Null;
+    }
+    let (port, server) = serve(vec![read.to_string(), answer], path.clone(), None);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(dir.path())
+        .env("CATD_DB", &db)
+        .args([
+            "ask",
+            "edit",
+            "--file",
+            "note.txt",
+            "--model",
+            "fixture",
+            "--port",
+            &port.to_string(),
+            if proposal { "--propose" } else { "--verbatim" },
+        ])
+        .stderr(if proposal {
+            std::process::Stdio::piped()
+        } else {
+            writer.try_clone().unwrap().into()
+        })
+        .stdout(writer)
+        .spawn()
+        .unwrap();
+    assert_eq!(server.join().unwrap().len(), 2);
+    let start = Instant::now();
+    if kill {
+        // Never take a competing lock during publication. Only open the
+        // source for writing once the CLI is known to have exited.
+        thread::sleep(Duration::from_millis(250));
+        child.kill().unwrap();
+    }
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(8) {
+            child.kill().unwrap();
+            panic!("CLI did not exit");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    let source = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    source.try_lock().unwrap();
+    source.set_len(0).unwrap();
+    assert_eq!(fcntl_getfl(&retained).unwrap(), flags);
+    drop(retained);
+    let mut data = Vec::new();
+    reader.read_to_end(&mut data).unwrap();
+    assert_eq!(data.len(), filled);
+    assert!(data.iter().all(|&byte| byte == 0));
+    if !kill {
+        if proposal {
+            assert!(String::from_utf8_lossy(&output.stderr).contains("output stalled"));
+        }
+        assert_eq!(
+            Ledger::open(db).unwrap().status().unwrap().runs[0].state,
+            "failed"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn blocked_proposal_times_out() {
+    check_blocked_output(true, false);
+}
+#[cfg(unix)]
+#[test]
+fn blocked_answer_times_out() {
+    check_blocked_output(false, false);
+}
+#[cfg(unix)]
+#[test]
+fn killed_cli_cannot_leave_a_writer() {
+    check_blocked_output(true, true);
+}
+
+#[test]
+fn multibyte_preview_survives_pipe_boundaries() {
+    let line = "海".repeat(4096);
+    let replies = vec![
+        reply(json!({"action":"read","start":1})),
+        propose(1, 1, &["新行"]),
+    ];
+    let (out, _, _) = simulate(&line, replies.clone(), &["--propose"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8(out.stdout).unwrap().contains(&line));
+    #[cfg(windows)]
+    if let Ok(console) = fs::OpenOptions::new().write(true).open("CONOUT$") {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.txt");
+        fs::write(&path, line).unwrap();
+        let (port, server) = serve(replies, path, None);
+        let status = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(dir.path())
+            .env("CATD_DB", dir.path().join("ledger"))
+            .args([
+                "ask",
+                "change",
+                "--file",
+                "note.txt",
+                "--model",
+                "fixture",
+                "--port",
+                &port.to_string(),
+                "--propose",
+            ])
+            .stdout(console)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn append_redirection_cannot_modify_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("input");
+    let alias = dir.path().join("alias");
+    let db = dir.path().join("ledger");
+    fs::write(&file, "original\n").unwrap();
+    fs::hard_link(&file, &alias).unwrap();
+    for target in [&file, &alias] {
+        for (question, propose, diagnostic, bad_db) in [
+            ("read", false, false, false),
+            ("edit", true, false, false),
+            ("edit", true, true, false),
+            (" ", false, true, false),
+            ("edit", true, true, true),
+        ] {
+            let append = fs::OpenOptions::new().append(true).open(target).unwrap();
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_catd"));
+            cmd.env("CATD_DB", if bad_db { dir.path() } else { &db })
+                .current_dir(dir.path())
+                .args([
+                    "ask", question, "--file", "input", "--model", "fixture", "--port", "1",
+                ]);
+            if propose {
+                cmd.arg("--propose");
+            }
+            if diagnostic {
+                cmd.stderr(append);
+            } else {
+                cmd.stdout(append);
+            }
+            let out = cmd.output().unwrap();
+            assert!(!out.status.success());
+            if !diagnostic {
+                assert!(String::from_utf8_lossy(&out.stderr).contains("stdout aliases"));
+            }
+            assert_eq!(fs::read_to_string(&file).unwrap(), "original\n");
+            assert!(!db.exists());
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn exclusive_stderr_cannot_append_a_lookup_error_to_the_source() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("input");
+    let alias = dir.path().join("alias");
+    let db = dir.path().join("ledger");
+    fs::write(&file, "original\n").unwrap();
+    fs::hard_link(&file, &alias).unwrap();
+    for target in [&file, &alias] {
+        let stderr = fs::OpenOptions::new()
+            .append(true)
+            .share_mode(0)
+            .open(target)
+            .unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .env("CATD_DB", &db)
+            .current_dir(dir.path())
+            .args([
+                "ask", "read", "--file", "input", "--model", "fixture", "--port", "1",
+            ])
+            .stderr(stderr)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "original\n");
+        assert!(!db.exists());
+    }
+}
+
+#[test]
+fn hard_linked_ledger_cannot_initialize_an_empty_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    fs::write(&source, b"").unwrap();
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let alias = dir.path().join(format!("ledger{suffix}"));
+        fs::hard_link(&source, &alias).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(dir.path())
+            .env("CATD_DB", "ledger")
+            .args(["ask", "read", "--file", "source", "--model", "fixture"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("ledger aliases"));
+        assert_eq!(fs::metadata(&source).unwrap().len(), 0);
+        fs::remove_file(alias).unwrap();
+    }
+}
+
+#[test]
+fn parse_errors_do_not_append_to_input_but_missing_sources_are_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    fs::write(&source, "original").unwrap();
+    for name in ["source", "missing"] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_catd"));
+        cmd.current_dir(dir.path())
+            .env("CATD_DB", "ledger")
+            .stderr(fs::OpenOptions::new().append(true).open(&source).unwrap())
+            .args(["ask", "read", "--file", name, "--model", "fixture"]);
+        if name == "source" {
+            cmd.args(["--propose", "--verbatim"]);
+        }
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success());
+        let contents = fs::read_to_string(&source).unwrap();
+        if name == "source" {
+            assert_eq!(contents, "original");
+        } else {
+            assert!(contents.starts_with("originalcatd: "));
+        }
+        assert!(!dir.path().join("ledger").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_ledger_symlink_cannot_touch_target_sidecars() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = root.join("input");
+    fs::write(&source, "original").unwrap();
+    fs::create_dir(root.join("nested")).unwrap();
+    std::os::unix::fs::symlink("nested/db", root.join("ledger")).unwrap();
+    fs::hard_link(&source, root.join("nested/db-journal")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .env("CATD_DB", "ledger")
+        .args([
+            "ask", "read", "--file", "input", "--model", "fixture", "--port", "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(fs::read(&source).unwrap(), b"original");
+    assert!(!root.join("nested/db").exists());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unresolved ledger"));
+}
+
+#[test]
+fn help_cannot_append_to_an_ask_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("input");
+    fs::write(&source, "original").unwrap();
+    fs::hard_link(&source, dir.path().join("alias")).unwrap();
+    for args in [
+        vec!["--file", "input", "--help"],
+        vec!["-h", "--file=alias"],
+        vec!["--file", "--help"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(dir.path())
+            .arg("ask")
+            .args(args)
+            .stdout(fs::OpenOptions::new().append(true).open(&source).unwrap())
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert_eq!(fs::read(&source).unwrap(), b"original");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .args(["ask", "--help"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("--file"));
+    let help = dir.path().join("help.txt");
+    let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(dir.path())
+        .args(["ask", "--help", "--file=input"])
+        .stdout(fs::File::create(&help).unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(fs::read_to_string(help).unwrap().contains("--file"));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn ledger_symlink_checks_sidecars_at_both_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let db = root.join("actual");
+    let link = root.join("ledger");
+    fs::write(&db, b"").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&db, &link).unwrap();
+    #[cfg(windows)]
+    if let Err(error) = std::os::windows::fs::symlink_file(&db, &link) {
+        use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
+        if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD as i32)
+            && std::env::var_os("GITHUB_ACTIONS").is_none()
+        {
+            eprintln!("Skipping ledger symlink test because Windows denied symlink creation");
+            return;
+        }
+        panic!("could not create ledger symlink: {error}");
+    }
+    let source = root.join("input");
+    fs::write(&source, b"original").unwrap();
+    for name in [
+        "ledger-journal",
+        "actual-journal",
+        "ledger-wal",
+        "actual-shm",
+    ] {
+        let alias = root.join(name);
+        fs::hard_link(&source, &alias).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", &link)
+            .args([
+                "ask", "read", "--file", "input", "--model", "fixture", "--port", "1",
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("ledger aliases"));
+        assert_eq!(fs::read(&source).unwrap(), b"original");
+        assert_eq!(fs::metadata(&db).unwrap().len(), 0);
+        fs::remove_file(alias).unwrap();
+    }
 }

@@ -39,6 +39,11 @@ impl Stream {
                 let frame: Frame =
                     serde_json::from_str(&self.event).map_err(|_| "invalid stream event")?;
                 self.event.clear();
+                if frame.usage.is_some() && self.usage.is_some() {
+                    // Stop at the duplicate. Later errors must not erase the observation.
+                    self.usage = Some(Report::Invalid(serde::de::IgnoredAny));
+                    return Ok(true);
+                }
                 self.apply(frame)?;
             } else if let Some(data) = self.line.strip_prefix(b"data:") {
                 self.event
@@ -51,10 +56,8 @@ impl Stream {
     }
 
     fn apply(&mut self, frame: Frame) -> Result<()> {
-        if let Some(usage) = frame.usage
-            && self.usage.replace(usage).is_some()
-        {
-            return Err("duplicate stream usage".into());
+        if frame.usage.is_some() {
+            self.usage = frame.usage;
         }
         let choice = match frame.choices.as_slice() {
             [] => return Ok(()),

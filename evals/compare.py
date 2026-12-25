@@ -118,7 +118,7 @@ def main():
     if args.probe_only:
         print(json.dumps(probe(args.port, args.model)))
         return
-    args.stream = False
+    args.stream = args.edits = False
     if args.repair:
         subprocess.run([args.binary, 'repair', '--help'], check=True, stdout=subprocess.DEVNULL, timeout=10)
     probes = [timed_probe(args.port, args.model) for _ in range(3)]

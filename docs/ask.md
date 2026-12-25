@@ -29,7 +29,7 @@ For a matching line 12, the host returns a numbered excerpt to the model. The mo
 ```
 
 - Only the caller chooses a path. The controller takes one snapshot of a regular UTF-8 file up to 256 KiB. The model can inspect any part of it, but cannot request a different file, write files, or run commands.
-- Each observation includes up to eight lines and at most 512 Unicode characters per line. Search is literal and case-sensitive. On long lines the excerpt can start at the match. Citations refer to the most recently returned excerpt for a line.
+- Ordinary questions show up to eight lines per page and at most 512 Unicode characters per line. Search is literal and case-sensitive. On long lines the excerpt can start at the match. Citations refer to the most recently returned excerpt for a line.
 - The host rejects missing, blank and unobserved citations. A valid citation proves that a line was shown. Check whether the quoted evidence supports the claim.
 - Defaults are six calls and 90 seconds for the loop. Use `--max-steps` (1–12) and `--timeout-secs` (1–600). The timeout bounds model requests across the loop. File loading, SQLite lock waits and cleanup can take additional time. The client requests 512 output tokens per call and rejects response bodies over 64 KiB. These limits do not enforce a provider billing cap.
 - Ctrl+C during a request cancels the local run. A disconnected server may keep generating. A killed process can leave an unfinished run. After confirming it stopped, close it using `catd finish ID cancelled`.
@@ -58,9 +58,15 @@ Use `--stream` with a server that supports OpenAI chat SSE and `stream_options.i
 catd ask "Suggest a clearer title" --file README.md --model qwen3:8b --propose --json
 ```
 
-In this mode the model must read or find the affected lines before proposing a single replacement. The host rejects unseen or truncated lines, unchanged replacements, and a file whose content differs when reread before reporting. Both the original inclusive range and its replacement are limited to 1–8 lines. A replacement line may contain tabs but no other control characters.
+In this mode the model must read or find the affected lines before proposing a single replacement. Both tools share a budget of 4,096 source characters per page. A long line that fits on a fresh page is shown in full, with later hits deferred to the next page as needed. Lines over 4,096 characters are excerpted and cannot be replaced. The host rejects unseen or truncated lines, unchanged replacements, and a file whose content differs when reread before reporting. Both the original inclusive range and its replacement are limited to 1–8 lines. A replacement line may contain tabs but no other control characters.
 
 The response includes the model's explanation in `text`, the original numbered lines in `evidence` and the proposed lines in `replacement`. The text view is a preview. Use JSON for exact indentation and review against the current file before editing. No edit is applied and no code is executed. A successful proposal establishes that the range matched the snapshot at verification time. It does not test the proposed behavior or prevent later changes.
+
+Use separate files for input, the ledger and redirected output. Before opening SQLite the CLI checks whether the source identifies the ledger or one of its journal, WAL or shared-memory files, including hard links. Both the supplied ledger name and its resolved target are checked. Unresolved ledger symlinks are rejected. Help redirected to a file is withheld if a supplied `--file` path cannot be identified or points to the destination. It checks stdout and stderr against the source before setup, on the open snapshot and before publishing. On a parse error, diagnostics go to a redirected file only when the CLI identifies a command other than ask. Diagnostics are also withheld if the source might refer to that file. An absent source can still be reported to a separate log. These checks do not prevent the shell from truncating a file before startup or concurrent filesystem changes after a check.
+
+Each proposal includes a `source_sha256` digest of the exact source bytes, including line endings. The CLI prepares the output in memory, takes a nonblocking shared lock on the original file, checks its identity, size, modification time and bytes, then holds the lock through the output flush. A changed source or lock failure prevents publication. The CLI targets three seconds for stdout and 250 ms for diagnostics. After a deadline the CLI retries cancellation for up to 100 ms. If the OS ignores cancellation, the caller proceeds to ledger cleanup and exits. A pending write can still complete during cleanup, with the source lock held. The Unix CLI temporarily reserves SIGURG during output to interrupt stalled writes without changing shared descriptor flags. Linux and macOS reject PTY master output to avoid sending input to a paired terminal. The lock stays held until writing stops. Discard partial output on failure. Ordinary questions release the file handle before inference. The ledger records the outcome after output, so always check the exit status as well as stdout.
+
+The lock coordinates cooperating writers only. A path can still be renamed, and a process ignoring advisory locks can still write. The filesystem, stdout and SQLite cannot commit atomically together. Before applying a proposal, recheck the source digest under your own write coordination and discard stale results.
 
 ### Verify JSON syntax before returning a proposal
 
@@ -74,7 +80,7 @@ Success includes `"verification":"json_syntax"`. This verifies parseability unde
 
 ## Inconsistent provider counters
 
-Malformed counters or a cached count above the input count fail the run before a tool executes. A decoded invalid report is journaled as `usage_missing` with `invalid: true`. In status, `invalid_calls` is a subset of `unreported_calls`. These observations contribute no tokens or prices. Missing fields alone still allow an answer. An undecodable response envelope cannot be counted this way.
+Malformed counters, multiple non-null usage reports in a single completed stream, or a cached count above the input count fail the run before a tool executes. A decoded invalid report is journaled as `usage_missing` with `invalid: true`. In status, `invalid_calls` is a subset of `unreported_calls`. These observations contribute no tokens or prices. Missing fields alone still allow an answer. An undecodable response envelope cannot be counted this way.
 
 ## Search pages
 
@@ -85,3 +91,9 @@ Both read and find return a page with at most eight matching lines. A find call 
 ```
 
 The host returns `matches`, `total_lines`, `has_more` and `next_start`. The cursor points to the next matching line, or null at the end. Looking ahead for a cursor does not reveal that line's text or make it eligible for citation. The file snapshot stays fixed across pages. Each additional request consumes the same run budget. The model decides whether to request more evidence.
+
+## Require a literal answer
+
+For an exact quote or value, add `--verbatim`. The full nonblank answer, including any leading and trailing spaces, must occur as a case-sensitive substring in at least one cited excerpt. The CLI checks the raw text before display and emits `"verification":"literal_match"` in JSON on success. Terminal output replaces control characters such as tabs with spaces and flags a sanitized answer. Use the decoded JSON text field for the exact match. If the check fails, usage is still recorded and no answer is printed. This option conflicts with `--propose`.
+
+This is a literal check only. A substring can match part of a longer number or an unrelated field. It cannot verify a claim such as which entry is the last one. Use the evaluation harness or a task-specific check for that.

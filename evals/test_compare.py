@@ -1,7 +1,6 @@
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from evals.fixture import model_server
 import json
 import os
-import threading
 import subprocess
 from types import SimpleNamespace
 import unittest
@@ -84,29 +83,10 @@ class Comparison(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv('CATD_REPAIR_BINARY'), 'requires a repair-capable CLI and sandbox')
     def test_real_repair_cli_reconciles_two_attempts_with_the_ledger(self):
-        edits = iter(['return x + 2', 'return x + 1'])
-
-        class Model(BaseHTTPRequestHandler):
-            def do_POST(self):
-                self.connection.settimeout(5)
-                self.rfile.read(int(self.headers['Content-Length']))
-                edit = json.dumps(dict(line=2, replacement=next(edits)))
-                reply = json.dumps(dict(choices=[dict(message=dict(content=edit))],
-                                        usage=dict(prompt_tokens=7, completion_tokens=3))).encode()
-                self.send_response(200)
-                self.send_header('Content-Length', str(len(reply)))
-                self.end_headers()
-                self.wfile.write(reply)
-
-        with HTTPServer(('127.0.0.1', 0), Model) as server:
-            args = SimpleNamespace(binary=os.environ['CATD_REPAIR_BINARY'], port=server.server_port, model='fixture')
-            worker = threading.Thread(target=server.serve_forever, daemon=True)
-            worker.start()
-            try:
-                row = repair(args, 'increment', 'x - 1', [(1, 2), (-2, -1), (0, 1)])
-            finally:
-                server.shutdown()
-                worker.join()
+        edits = [dict(line=2, replacement=value) for value in ('return x + 2', 'return x + 1')]
+        with model_server(edits) as port:
+            args = SimpleNamespace(binary=os.environ['CATD_REPAIR_BINARY'], port=port, model='fixture')
+            row = repair(args, 'increment', 'x - 1', [(1, 2), (-2, -1), (0, 1)])
         self.assertTrue(row['passed'])
         self.assertEqual(row['tokens'], 20)
         self.assertEqual(summarize([row])['recovered_repairs'], 1)

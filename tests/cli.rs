@@ -130,3 +130,74 @@ fn known_usage_gaps_are_counted_once_per_run() {
     assert_eq!(events[5]["unreported_calls"], 0);
     assert!(events[7].get("unreported_calls").is_none());
 }
+
+#[test]
+fn rejected_sqlite_uris_leave_sources_and_directories_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("input");
+    std::fs::write(&source, b"").unwrap();
+    for (uri, from_env) in [
+        ("file:input", false),
+        ("file:%69nput?mode=rwc", true),
+        ("file:sub/db", false),
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_catd"));
+        cmd.current_dir(dir.path());
+        if from_env {
+            cmd.env("CATD_DB", uri);
+        } else {
+            cmd.args(["--db", uri]);
+        }
+        let out = cmd
+            .args(["ask", "read", "--file", "input", "--model", "fixture"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("SQLite URI"));
+        assert_eq!(std::fs::metadata(&source).unwrap().len(), 0);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    assert!(catdolphin::Ledger::open(format!("file:{}", source.display())).is_err());
+    assert_eq!(std::fs::metadata(source).unwrap().len(), 0);
+}
+
+#[test]
+fn parse_diagnostics_distinguish_subcommands_from_option_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("errors.log");
+    for (args, expect_error) in [
+        (vec!["events", "--limit"], true),
+        (
+            vec!["--db", "ask", "--json", "events", "--limit", "bad"],
+            true,
+        ),
+        (
+            vec![
+                "--db",
+                "events",
+                "ask",
+                "read",
+                "--file",
+                "errors.log",
+                "--propose",
+                "--verbatim",
+            ],
+            false,
+        ),
+        (vec!["--unknown", "ask"], false),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(dir.path())
+            .args(args)
+            .stderr(std::fs::File::create(&log).unwrap())
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let text = std::fs::read_to_string(&log).unwrap();
+        if expect_error {
+            assert!(text.contains("--limit"), "{text}");
+        } else {
+            assert!(text.is_empty(), "{text}");
+        }
+    }
+}

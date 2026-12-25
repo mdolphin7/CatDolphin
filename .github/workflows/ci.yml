@@ -21,6 +21,9 @@ jobs:
       - run: cargo +stable fmt --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked
+      - name: Test the offline evaluation scorer
+        if: runner.os != 'Windows'
+        run: CATD_REPAIR_BINARY="$PWD/target/debug/catd" python3 -B -m unittest discover -s evals
       - run: cargo +stable build --release --locked
       # Test the merge above. Coverage must refer to the exact commit GitHub annotates.
       - name: Check out the PR head for coverage

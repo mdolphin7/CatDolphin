@@ -21,3 +21,14 @@ thiserror = "2"
 reqwest = { version = "0.12.28", default-features = false, features = ["json"] }
 tokio = { version = "1", features = ["rt", "time", "signal", "macros", "process", "io-util"] }
 tempfile = "3"
+sha2 = "0.10.9"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+rustix = { version = "1", features = ["fs", "event", "pty"] }
+
+[target.'cfg(not(unix))'.dependencies]
+same-file = "1.0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_IO", "Win32_Storage_FileSystem"] }

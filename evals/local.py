@@ -5,6 +5,7 @@ import statistics
 import subprocess
 import tempfile
 import time
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 # ID, file contents, question, required literal, required supporting line.
@@ -25,15 +26,82 @@ PROBES = [
 ]
 
 
+# Exact replacement goals. The answer is checked independently in memory.
+EDITS = [
+    ('number', '37', 'Change the JSON number to 42.', '42', 1),
+    ('bool', 'true', 'Set the boolean to false.', 'false', 1),
+    ('object', '{"debug":true}', 'Set debug to false. Keep the object.', '{"debug":false}', 1),
+    ('comma', '{\n  "limit": 37,\n}', 'Remove the trailing comma. Keep the key and value.',
+     '{"limit":37}', 2),
+    ('rust', 'const TIMEOUT: u32 = 30;', 'Change the timeout to 60 seconds, retaining Rust syntax.',
+     'const TIMEOUT: u32 = 60;', 1),
+]
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('duplicate JSON key')
+    return obj
+
+
+def parse_document(text):
+    # JSON arrays decode as lists. A tuple keeps numbers distinct from booleans.
+    def number(raw):
+        return ('number', Decimal(raw))
+
+    def invalid_constant(_):
+        raise ValueError('non-finite JSON number')
+
+    return json.loads(text, parse_int=number, parse_float=number,
+                      parse_constant=invalid_constant, object_pairs_hook=unique_object)
+
+
+def source_lines(source):
+    """Match Rust str::lines, including CRLF and a final unterminated CR."""
+    lines = source.replace('\r\n', '\n').split('\n')
+    if lines[-1] == '':
+        lines.pop()
+    return lines
+
+
+def check_edit(source, result, expected, is_json):
+    lines = source_lines(source)
+    evidence = result.get('evidence', [])
+    replacement = result.get('replacement')
+    if (not evidence or not isinstance(replacement, list) or not 1 <= len(replacement) <= 8
+            or any(not isinstance(line, str) or '\n' in line or '\r' in line for line in replacement)):
+        return False
+    start = evidence[0]['line'] - 1
+    for i, item in enumerate(evidence, start):
+        if not 0 <= i < len(lines) or item != {'line': i + 1, 'excerpt': lines[i]}:
+            return False
+    lines[start:start + len(evidence)] = replacement
+    candidate = chr(10).join(lines)
+    if not is_json:
+        return candidate == expected
+    try:
+        return (result.get('verification') == 'json_syntax'
+                and parse_document(candidate) == parse_document(expected))
+    except (InvalidOperation, ValueError, RecursionError):
+        return False
+
+
 def evaluate(args, case):
     name, source, question, expected, line = case
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'sample.txt'
         path.write_bytes(source.encode())
         cli = [args.binary, '--db', str(Path(tmp) / 'run.db'), '--json']
-        command = cli + ['ask', question + ' Return only the exact value in text and cite its line.',
+        if not args.edits:
+            question += ' Return only the exact value in text and cite its line.'
+        command = cli + ['ask', question,
                          '--file', str(path), '--model', args.model, '--port', str(args.port),
                          '--timeout-secs', '45', '--max-steps', '6', '--max-output-tokens', '1024']
+        if args.edits:
+            command.append('--propose')
+            if name != 'rust':
+                command.append('--check-json')
         if args.stream:
             command.append('--stream')
         start = time.monotonic()
@@ -46,8 +114,12 @@ def evaluate(args, case):
         result = json.loads(run.stdout) if run.returncode == 0 else {}
         correct = result.get('text', '').strip() == expected
         supported = result.get('evidence') == [
-            {'line': line, 'excerpt': source.splitlines()[line - 1]}
+            {'line': line, 'excerpt': source_lines(source)[line - 1]}
         ]
+        if args.edits:
+            correct = check_edit(source, result, expected, name != 'rust')
+            supported = any(item['line'] == line and item['excerpt'] == source_lines(source)[line - 1]
+                            for item in result.get('evidence', []))
         passed = correct and supported and source.encode() == path.read_bytes()
         return dict(case=name, passed=passed, exact=correct, cited=supported,
                     seconds=round(elapsed, 3), responses=totals['calls'] + totals['unreported_calls'],
@@ -61,10 +133,13 @@ def main():
     parser.add_argument('--model', required=True)
     parser.add_argument('--port', type=int, default=11434)
     parser.add_argument('--stream', action='store_true')
-    parser.add_argument('--probes', action='store_true', help='Run the separate transfer set')
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument('--edits', action='store_true', help='Check in-memory edit proposals')
+    suite.add_argument('--probes', action='store_true', help='Run the separate transfer set')
     args = parser.parse_args()
     rows = []
-    for case in (PROBES if args.probes else CASES):
+    cases = EDITS if args.edits else PROBES if args.probes else CASES
+    for case in cases:
         row = evaluate(args, case)
         rows.append(row)
         print(json.dumps(row), flush=True)

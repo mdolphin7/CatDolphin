@@ -1,8 +1,9 @@
 mod ask;
 mod model;
+mod output;
 mod repair;
 use catdolphin::{Ledger, Outcome, Status, Usage};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
@@ -104,15 +105,16 @@ fn display(s: &Status) {
     }
 }
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    if let Command::Ask(ask) = &cli.command {
+        ask.check_outputs()?;
+    }
     let path = match cli.db {
         Some(path) => path,
         None => dirs::data_local_dir()
             .ok_or("no data directory, use --db")?
             .join("catdolphin/ledger.sqlite3"),
     };
-    if path.as_os_str().is_empty() {
-        return Err("empty database path".into());
-    }
+    Ledger::validate_path(&path)?;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
@@ -122,6 +124,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             builder.mode(0o700);
         }
         builder.create(dir)?;
+    }
+    if let Command::Ask(ask) = &cli.command {
+        ask.check_ledger(&path)?;
     }
     let mut ledger = Ledger::open(path)?;
     let result = match cli.command {
@@ -198,11 +203,44 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     println!("{result}");
     Ok(())
 }
+// Only recover the subcommand for diagnostics. Never execute a partial parse.
+fn known_non_ask() -> bool {
+    Cli::command()
+        .ignore_errors(true)
+        .try_get_matches()
+        .is_ok_and(|matches| matches.subcommand_name().is_some_and(|name| name != "ask"))
+}
+
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
         Err(err) => {
-            eprintln!("catd: {err}");
+            if !err.use_stderr() {
+                if !ask::help_allowed()
+                    || output::publish(err.to_string().into_bytes(), ()).is_err()
+                {
+                    return ExitCode::FAILURE;
+                }
+            } else if ask::diagnostics_allowed(None) || known_non_ask() {
+                output::warn(err.to_string());
+            }
+            return ExitCode::from(err.exit_code() as u8);
+        }
+    };
+    let source = match &cli.command {
+        Command::Ask(ask) => Some(ask.source().to_owned()),
+        _ => None,
+    };
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) if err.is::<ask::SourceOnStderr>() => ExitCode::FAILURE,
+        Err(err) => {
+            if source
+                .as_deref()
+                .is_none_or(|path| ask::diagnostics_allowed(Some(path)))
+            {
+                output::warn(format!("catd: {err}\n"));
+            }
             ExitCode::FAILURE
         }
     }
