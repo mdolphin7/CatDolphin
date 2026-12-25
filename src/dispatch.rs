@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    process::Command,
+    process::{Child, Command},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -76,25 +76,37 @@ pub fn lookup(job: &Job, worker: &str, source: &str) -> Result<Reply> {
         .enable_all()
         .build()?
         .block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), exchange(&data, dir.path())).await
-        })
-        .map_err(|_| "local worker timed out")??;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let mut child = Command::new(std::env::current_exe()?)
+                .arg("worker")
+                .env_clear()
+                .current_dir(dir.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()?;
+            exchange(&mut child, &data, deadline).await
+        })?;
     if reply.job_id != job.id || reply.attempt != job.attempt || reply.worker != worker {
         return Err("unexpected local reply".into());
     }
     Ok(reply)
 }
 
-async fn exchange(data: &[u8], dir: &std::path::Path) -> Result<Reply> {
-    let mut child = Command::new(std::env::current_exe()?)
-        .arg("worker")
-        .env_clear()
-        .current_dir(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
+async fn exchange(child: &mut Child, data: &[u8], deadline: tokio::time::Instant) -> Result<Reply> {
+    let result = tokio::time::timeout_at(deadline, transfer(child, data)).await;
+    // A dropped future does not reap a child. Finish cleanup before the runtime
+    // and its temporary directory go away, including on early pipe errors.
+    if child.id().is_some() {
+        tokio::time::timeout(Duration::from_secs(2), child.kill())
+            .await
+            .map_err(|_| "local worker cleanup timed out")??;
+    }
+    result.map_err(|_| "local worker timed out")?
+}
+
+async fn transfer(child: &mut Child, data: &[u8]) -> Result<Reply> {
     let mut input = child.stdin.take().ok_or("missing input pipe")?;
     input.write_all(data).await?;
     drop(input);
@@ -110,4 +122,70 @@ async fn exchange(data: &[u8], dir: &std::path::Path) -> Result<Reply> {
         return Err("local worker failed".into());
     }
     serde_json::from_slice(&bytes).map_err(|_| "invalid local reply".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catdolphin::Ledger;
+
+    #[tokio::test]
+    async fn timeout_reaps_worker_and_preserves_assignment_for_retry() -> Result<()> {
+        // Reinvoke this test binary as a bounded, deliberately silent fixture.
+        const FIXTURE: &str = "CATD_TEST_SILENT_WORKER";
+        if std::env::var_os(FIXTURE).is_some() {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            return Ok(());
+        }
+        let root = tempfile::tempdir()?;
+        let path = root.path();
+        let db = path.join("ledger");
+        let mut ledger = Ledger::open(&db)?;
+        let source = "workers = 42";
+        let id = ledger.enqueue(path, "test", "demo", 10)?.id;
+        ledger.tick(path, 10)?;
+        let first = ledger.assign_job(path, "test", 1, 10, "A", source)?;
+        let mut child = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "dispatch::tests::timeout_reaps_worker_and_preserves_assignment_for_retry",
+            ])
+            .env_clear()
+            .env(FIXTURE, "1")
+            .current_dir(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+        let err = exchange(&mut child, b"{}", deadline)
+            .await
+            .err()
+            .expect("timeout");
+        assert_eq!(err.to_string(), "local worker timed out");
+        assert!(child.id().is_none());
+        assert!(!child.try_wait()?.unwrap().success());
+        drop(ledger);
+        let mut ledger = Ledger::open(&db)?;
+        assert_eq!(ledger.job(path, "test")?, Some(first));
+        assert!(!ledger.complete_job(path, "test", 1, 11)?);
+        assert!(ledger.tick(path, 39)?.is_none());
+        assert_eq!(ledger.tick(path, 40)?.unwrap().attempt, 2);
+        ledger.assign_job(path, "test", 2, 40, "B", source)?;
+        let mut reply = Reply {
+            job_id: id,
+            worker: "A".into(),
+            attempt: 1,
+            line: 1,
+            excerpt: source.into(),
+            answer: "42".into(),
+        };
+        assert!(!ledger.verify_job(path, "test", 41, source, &reply)?);
+        reply.worker = "B".into();
+        reply.attempt = 2;
+        assert!(ledger.verify_job(path, "test", 41, source, &reply)?);
+        assert_eq!(ledger.job(path, "test")?.unwrap().state, "done");
+        Ok(())
+    }
 }
