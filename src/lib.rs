@@ -2,6 +2,7 @@
 mod memory;
 pub mod queue;
 pub mod skill;
+pub mod worker;
 pub use memory::MemoryKey;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, params};
 use serde::{Deserialize, Serialize};
@@ -171,7 +172,9 @@ fn validate_schema(db: &Connection, version: i64) -> Result<()> {
     static LEGACY: OnceLock<Vec<String>> = OnceLock::new();
     static NOTES: OnceLock<Vec<String>> = OnceLock::new();
     static QUEUE: OnceLock<Vec<String>> = OnceLock::new();
+    static WORKERS: OnceLock<Vec<String>> = OnceLock::new();
     let expected = match version {
+        5 => &WORKERS,
         4 => &QUEUE,
         3 => &NOTES,
         _ => &LEGACY,
@@ -182,8 +185,11 @@ fn validate_schema(db: &Connection, version: i64) -> Result<()> {
         if version >= 3 {
             reference.execute_batch(memory::SCHEMA)?;
         }
-        if version == 4 {
+        if version >= 4 {
             reference.execute_batch(queue::SCHEMA)?;
+        }
+        if version == 5 {
+            reference.execute_batch(worker::SCHEMA)?;
         }
         let _ = expected.set(definitions(&reference)?);
     }
@@ -225,7 +231,7 @@ impl Ledger {
                 ));
             }
             v @ (1 | 2) => validate_schema(&tx, v)?,
-            v @ (3 | 4) if app_id == APPLICATION_ID => validate_schema(&tx, v)?,
+            v @ (3..=5) if app_id == APPLICATION_ID => validate_schema(&tx, v)?,
             v => return Err(Error::Version(v)),
         }
         if app_id == 0 {

@@ -45,3 +45,7 @@ Run this block independently from the repository root. The trusted local caller 
 ```
 
 The early tick returns null. Each later tick advances at most one pending or expired job in this project, ordered by original due time and insertion ID. Only a running result grants a 30-second lease. At expiry the first attempt loses permission to complete and the next tick can grant a second attempt. The two completion calls above return false then true. Repeated acknowledgements and acknowledgements after cancellation return false. Expiry of the second attempt moves the job to review when selected again. No retries happen without a tick. Review records the need for manual attention locally and sends no message. Cancel invalidates a running lease without signalling any process. No task payload is executed.
+
+## Offline acceptance result
+
+At ab29d97, the macOS build passed 84 Rust tests and 19 Python checks with 96.77% Rust line coverage. Replaying both examples in either order and the lease example alone left a pre-existing synthetic default ledger byte-identical. Timed-out attempts were rejected, the current attempt completed once and a separate task reached review after two expiries. This covers the simulated queue milestone only. No daemon or worker executes labels.

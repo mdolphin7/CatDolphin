@@ -58,6 +58,22 @@ enum QueueAction {
         #[arg(long)]
         now: i64,
     },
+    /// Bind an active lease to a simulated worker. Read synthetic text from stdin.
+    Assign {
+        event: String,
+        #[arg(long)]
+        attempt: i64,
+        #[arg(long)]
+        now: i64,
+        #[arg(long)]
+        worker: String,
+    },
+    /// Verify a JSON source and worker reply from stdin.
+    Verify {
+        event: String,
+        #[arg(long)]
+        now: i64,
+    },
     /// Cancel a pending or running event. Repeated cancellation has no effect.
     Cancel { event: String },
 }
@@ -171,6 +187,16 @@ fn display(s: &Status) {
         );
     }
 }
+fn worker_input(limit: u64) -> Result<String, Box<dyn std::error::Error>> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::io::stdin().take(limit + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > limit {
+        return Err("worker input too large".into());
+    }
+    Ok(text)
+}
+
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     if let Command::Ask(ask) = &cli.command {
         ask.check_outputs()?;
@@ -269,25 +295,58 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 SkillAction::Forget => serde_json::json!({"deleted":skill.forget(&mut ledger)?}),
             }
         }
-        Command::Queue { project, action } => match action {
-            QueueAction::Add { event, label, due } => {
-                serde_json::to_value(ledger.enqueue(&project, &event, &label, due)?)?
-            }
-            QueueAction::Get { event } => {
-                serde_json::to_value(ledger.job(&project, &event)?.ok_or("job not found")?)?
-            }
-            QueueAction::Tick { now } => serde_json::to_value(ledger.tick(&project, now)?)?,
-            QueueAction::Complete {
-                event,
-                attempt,
-                now,
-            } => {
-                serde_json::json!({"completed":ledger.complete_job(&project, &event, attempt, now)?})
-            }
-            QueueAction::Cancel { event } => {
-                serde_json::json!({"cancelled":ledger.cancel_job(&project,&event)?})
-            }
-        },
+        Command::Queue { project, action } => {
+            let receipt = match action {
+                QueueAction::Add { event, label, due } => {
+                    serde_json::to_value(ledger.enqueue(&project, &event, &label, due)?)?
+                }
+                QueueAction::Get { event } => {
+                    serde_json::to_value(ledger.job(&project, &event)?.ok_or("job not found")?)?
+                }
+                QueueAction::Tick { now } => serde_json::to_value(ledger.tick(&project, now)?)?,
+                QueueAction::Complete {
+                    event,
+                    attempt,
+                    now,
+                } => {
+                    serde_json::json!({"completed":ledger.complete_job(&project, &event, attempt, now)?})
+                }
+                QueueAction::Assign {
+                    event,
+                    attempt,
+                    now,
+                    worker,
+                } => {
+                    let source = worker_input(65536)?;
+                    serde_json::to_value(
+                        ledger.assign_job(&project, &event, attempt, now, &worker, &source)?,
+                    )?
+                }
+                QueueAction::Verify { event, now } => {
+                    #[derive(serde::Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Envelope {
+                        source: String,
+                        reply: catdolphin::worker::Reply,
+                    }
+                    let envelope: Envelope = serde_json::from_str(&worker_input(512 * 1024)?)
+                        .map_err(|_| "invalid worker envelope")?;
+                    let accepted = ledger.verify_job(
+                        &project,
+                        &event,
+                        now,
+                        &envelope.source,
+                        &envelope.reply,
+                    )?;
+                    serde_json::json!({"accepted":accepted})
+                }
+                QueueAction::Cancel { event } => {
+                    serde_json::json!({"cancelled":ledger.cancel_job(&project,&event)?})
+                }
+            };
+            output::publish(format!("{receipt}\n").into_bytes(), ())?;
+            return Ok(());
+        }
         Command::Start { label, parent } => {
             let id = ledger.start(&label, parent)?;
             if !cli.json {

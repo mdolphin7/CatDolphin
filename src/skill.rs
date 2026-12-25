@@ -55,17 +55,17 @@ impl SettingSkill {
         })
     }
 
-    fn extract<'a>(&self, sep: &str, source: &'a str) -> Option<Hit<'a>> {
+    pub(crate) fn extract<'a>(field: &str, sep: &str, source: &'a str) -> Option<Hit<'a>> {
         let mut hit = None;
         for (i, excerpt) in source.lines().enumerate() {
-            let Some(rest) = excerpt.trim_start().strip_prefix(&self.field) else {
+            let Some(rest) = excerpt.trim_start().strip_prefix(field) else {
                 continue;
             };
             if rest.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
                 continue;
             }
             // A second occurrence in another format is still ambiguous.
-            let answer = excerpt.strip_prefix(&self.field)?.strip_prefix(sep)?;
+            let answer = excerpt.strip_prefix(field)?.strip_prefix(sep)?;
             if hit.is_some()
                 || !(1..=6).contains(&answer.len())
                 || !answer.bytes().all(|b| b.is_ascii_digit())
@@ -103,7 +103,7 @@ impl SettingSkill {
             ));
         }
         let verified = |sep: &str, e: &Example| {
-            self.extract(sep, &e.source)
+            Self::extract(&self.field, sep, &e.source)
                 .is_some_and(|h| h.line == e.line && h.answer == e.answer)
         };
         let separator = SEPARATORS
@@ -134,7 +134,7 @@ impl SettingSkill {
         let rule = ledger
             .recall(&self.key)?
             .ok_or(Error::Invalid("skill not found"))?;
-        Ok(self.extract(formats(&rule)?.0, source))
+        Ok(Self::extract(&self.field, formats(&rule)?.0, source))
     }
 
     pub fn rollback(&self, ledger: &mut Ledger) -> Result<()> {
