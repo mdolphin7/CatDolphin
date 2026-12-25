@@ -46,6 +46,13 @@ enum QueueAction {
     },
     /// Inspect the latest state of one event.
     Get { event: String },
+    /// List terminal escalations after a queue sequence, without acting on them.
+    Reviews {
+        #[arg(long, default_value_t = 0)]
+        after: i64,
+        #[arg(long, default_value_t = 100)]
+        limit: u32,
+    },
     /// Claim or escalate one due job at the supplied Unix time.
     Tick {
         #[arg(long)]
@@ -316,6 +323,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 QueueAction::Get { event } => {
                     serde_json::to_value(ledger.job(&project, &event)?.ok_or("job not found")?)?
+                }
+                QueueAction::Reviews { after, limit } => {
+                    serde_json::to_value(ledger.reviews(&project, after, limit)?)?
                 }
                 QueueAction::Tick { now } => serde_json::to_value(ledger.tick(&project, now)?)?,
                 QueueAction::Complete {

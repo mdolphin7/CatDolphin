@@ -205,3 +205,53 @@ fn simultaneous_ticks_claim_one_attempt() {
         true
     );
 }
+
+#[test]
+fn reviews_follow_escalation_order_across_restarts_and_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let other = root.join("other");
+    fs::create_dir(&other).unwrap();
+    let path = root.join("ledger");
+    let mut db = Ledger::open(&path).unwrap();
+    assert!(db.reviews(root, 0, 1).unwrap().is_empty());
+    for (after, limit) in [(-1, 1), (0, 0), (0, 1001)] {
+        assert!(db.reviews(root, after, limit).is_err());
+    }
+    db.enqueue(root, "late", "private", 100).unwrap();
+    db.enqueue(root, "early", "private", 0).unwrap();
+    db.enqueue(&other, "hidden", "private", 0).unwrap();
+    for (project, start) in [(root, 0), (other.as_path(), 0), (root, 100)] {
+        for now in [start, start + 30, start + 60] {
+            db.tick(project, now).unwrap().unwrap();
+        }
+    }
+    drop(db);
+    let db = Ledger::open(&path).unwrap();
+    let first = db.reviews(root, 0, 1).unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].event_id, "early");
+    let cursor = first[0].seq;
+    let page = db.reviews(root, cursor, 1000).unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].event_id, "late");
+    assert!(db.reviews(root, page[0].seq, 1).unwrap().is_empty());
+    let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .env("CATD_DB", path)
+        .current_dir(root)
+        .args([
+            "queue",
+            "--project",
+            ".",
+            "reviews",
+            "--after",
+            &cursor.to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+        serde_json::json!([{"seq":page[0].seq,"event_id":"late","attempt":2}])
+    );
+}

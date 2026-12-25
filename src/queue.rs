@@ -24,6 +24,14 @@ pub struct Job {
     pub lease_until: Option<i64>,
 }
 
+/// A terminal escalation. The sequence belongs to the queue journal.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Review {
+    pub seq: i64,
+    pub event_id: String,
+    pub attempt: i64,
+}
+
 fn lookup(db: &rusqlite::Connection, project: &str, event: &str) -> Result<Option<Job>> {
     Ok(db
         .query_row(
@@ -113,6 +121,31 @@ impl Ledger {
             return Ok(None);
         }
         lookup(&self.0, &project, event)
+    }
+
+    /// Read project escalations in arrival order, including late retries of older jobs.
+    pub fn reviews(&self, project: &Path, after: i64, limit: u32) -> Result<Vec<Review>> {
+        if after < 0 || !(1..=1000).contains(&limit) {
+            return Err(Error::Invalid(
+                "after must be nonnegative and limit must be 1–1000",
+            ));
+        }
+        let project = project_path(project)?;
+        if version(&self.0)? < 4 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.0.prepare(
+            "SELECT e.seq,j.event_id,e.attempt FROM job_events e JOIN jobs j ON j.id=e.job_id
+             WHERE j.project=? AND e.state='review' AND e.seq>? ORDER BY e.seq LIMIT ?",
+        )?;
+        let rows = stmt.query_map(params![project, after, limit], |row| {
+            Ok(Review {
+                seq: row.get(0)?,
+                event_id: row.get(1)?,
+                attempt: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn cancel_job(&mut self, project: &Path, event: &str) -> Result<bool> {

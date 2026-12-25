@@ -18,3 +18,23 @@ catd status
 ~~~
 
 Expect an empty snapshot, then two active runs with 1,200 input tokens including 400 cached and 80 output tokens, then only the parent active, then no active runs. The inclusive bound is a run event sequence from the same ledger. A bound beyond the latest event includes everything recorded so far and can change as new events arrive. Replay excludes legacy runs without a recorded start. Live status still includes them. Each query aggregates the prefix again. This first step covers run replay only. Queue events use a separate sequence.
+
+## Inspect escalations
+
+Use a fresh demo ledger and an existing project directory. Two expired attempts produce one review entry.
+
+~~~bash
+(
+  set -eu
+  export CATD_DB="$(mktemp -d)/demo.sqlite3"
+  demo_queue() { catd queue --project . "$@"; }
+  demo_queue add example 'Synthetic lookup' --due 0
+  demo_queue tick --now 0
+  demo_queue tick --now 30
+  demo_queue tick --now 60
+  demo_queue reviews --limit 1
+  demo_queue reviews --after 4
+)
+~~~
+
+The first page contains event ID example, attempt 2 and queue sequence 4. The second is empty. Resume with the last returned queue sequence for this project and ledger. Other projects can cause gaps. Pages default to 100 entries and accept limits from 1 to 1,000. Review is terminal. Reading this history grants no approval and leaves jobs unchanged. Only the event ID, attempt and sequence are shown. Keep event IDs free of sensitive content.
