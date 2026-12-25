@@ -20,7 +20,7 @@ unset CATD_DB
 
 The three commands start separate processes. A second put replaces the same key. Get fails if the key is absent. Forget returns whether it deleted a row. Add --json to read structured results.
 
-Before forgetting the note, optionally add --project . --memory style to a catd ask invocation for a file under this directory. This sends the selected text to the configured model as untrusted context. Model output may repeat the note. File evidence still comes only from the selected snapshot. No notes are automatically saved or sent.
+Before forgetting the note, optionally add --project . --memory style to a catd ask invocation for a file under this directory. Before recall, the CLI opens the resolved in-project target and checks the requested path and open file identity. A retargeted link detected during capture fails before any model request. A successful request sends the selected text to the configured model as untrusted context. Model output may repeat the note. File evidence still comes only from the selected snapshot. No notes are automatically saved or sent.
 
 ## Scope and limits
 

@@ -1,6 +1,6 @@
 //! Exact, explicitly selected notes. No note content enters the event log.
 use super::{Error, Immediate, Ledger, OptionalExtension, Result, check_text, params};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) const SCHEMA: &str = "CREATE TABLE notes (
     project TEXT NOT NULL,
@@ -33,9 +33,15 @@ impl MemoryKey {
         })
     }
 
-    pub fn contains(&self, file: &Path) -> bool {
-        file.canonicalize()
-            .is_ok_and(|path| path.starts_with(&self.project))
+    /// Return the approved target so callers need not reopen the original symlink.
+    pub fn resolve_source(&self, file: &Path) -> Result<PathBuf> {
+        let target = file
+            .canonicalize()
+            .map_err(|_| Error::Invalid("cannot resolve source"))?;
+        if !target.starts_with(&self.project) {
+            return Err(Error::Invalid("source outside memory project"));
+        }
+        Ok(target)
     }
 }
 

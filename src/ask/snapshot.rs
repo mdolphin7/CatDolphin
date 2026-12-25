@@ -200,7 +200,16 @@ impl Drop for PublicationLock {
 
 impl Snapshot {
     pub(super) fn open(path: &Path, propose: bool) -> Result<Self> {
-        if !path.is_file() {
+        Self::read(path, None, propose)
+    }
+
+    pub(super) fn open_target(path: &Path, target: &Path, propose: bool) -> Result<Self> {
+        Self::read(path, Some(target), propose)
+    }
+
+    fn read(path: &Path, target: Option<&Path>, propose: bool) -> Result<Self> {
+        let selected = target.unwrap_or(path);
+        if !selected.is_file() {
             return Err("expected a regular file".into());
         }
         let mut options = File::options();
@@ -209,14 +218,27 @@ impl Snapshot {
         {
             use std::os::unix::fs::OpenOptionsExt;
             // A FIFO may replace a regular file between the path check and open.
-            options.custom_flags(libc::O_NONBLOCK);
+            let nofollow = if target.is_some() {
+                libc::O_NOFOLLOW
+            } else {
+                0
+            };
+            options.custom_flags(libc::O_NONBLOCK | nofollow);
         }
-        let mut file = options.open(path)?;
+        let mut file = options.open(selected)?;
         let before = file.metadata()?;
         if !before.is_file() {
             return Err("expected a regular file".into());
         }
-        check_outputs(&identity::file(&file)?)?;
+        let opened = identity::file(&file)?;
+        check_outputs(&opened)?;
+        // Verify the selected path and the open handle before reading any bytes.
+        if let Some(target) = target
+            && (path.canonicalize()? != target
+                || !identity::same(&opened, &identity::path(target)?))
+        {
+            return Err("memory source changed before capture".into());
+        }
         let mut data = String::new();
         (&mut file).take(FILE_LIMIT + 1).read_to_string(&mut data)?;
         if data.is_empty() || data.len() as u64 > FILE_LIMIT {
@@ -288,6 +310,33 @@ mod tests {
     use super::*;
     use std::fs::{self, OpenOptions};
     use std::io::Write;
+
+    #[cfg(unix)]
+    #[test]
+    fn retargeted_link_is_rejected_before_memory_or_inference() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let inside = project.join("inside");
+        let outside = dir.path().join("outside");
+        let link = project.join("link");
+        fs::write(&inside, "approved").unwrap();
+        fs::write(&outside, "unrelated").unwrap();
+        symlink(&inside, &link).unwrap();
+        let key = catdolphin::MemoryKey::new(&project, "style").unwrap();
+        let target = key.resolve_source(&link).unwrap();
+        assert_eq!(
+            Snapshot::open_target(&link, &target, false).unwrap().data,
+            "approved"
+        );
+        fs::remove_file(&link).unwrap();
+        symlink(&outside, &link).unwrap();
+        assert!(key.resolve_source(&link).is_err());
+        for propose in [false, true] {
+            assert!(Snapshot::open_target(&link, &target, propose).is_err());
+        }
+    }
 
     #[test]
     fn replacing_path_with_same_bytes_invalidates_snapshot() {

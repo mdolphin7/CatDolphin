@@ -1749,5 +1749,33 @@ fn only_explicit_in_scope_memory_reaches_the_model_and_cannot_supply_evidence() 
                 .success()
         );
     }
+    #[cfg(unix)]
+    {
+        let other = root.join("other");
+        ledger
+            .remember(&MemoryKey::new(&other, "style").unwrap(), "other-note")
+            .unwrap();
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(root.join("outside"), &path).unwrap();
+        fs::write(root.join("outside"), "unrelated").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let out = run(
+            listener.local_addr().unwrap().port(),
+            &[
+                "--project",
+                "other",
+                "--memory",
+                "style",
+                "--timeout-secs",
+                "1",
+            ],
+        );
+        assert!(String::from_utf8_lossy(&out.stderr).contains("source outside memory project"));
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
     assert_eq!(ledger.status().unwrap().runs.len(), 3);
 }
