@@ -114,6 +114,14 @@ enum Command {
         #[arg(long)]
         project: PathBuf,
     },
+    /// Inspect or set the observation limit for a local draft. Zero disables it.
+    Policy {
+        #[arg(long)]
+        project: PathBuf,
+        workflow: catdolphin::delegation::Workflow,
+        #[arg(long)]
+        limit: Option<u8>,
+    },
     /// Manage synthetic local events without executing their labels.
     Queue {
         #[arg(long)]
@@ -324,6 +332,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 SkillAction::Forget => serde_json::json!({"deleted":skill.forget(&mut ledger)?}),
             }
         }
+        Command::Policy {
+            project,
+            workflow,
+            limit,
+        } => serde_json::to_value(match limit {
+            Some(n) => ledger.set_policy(&project, workflow, n)?,
+            None => ledger.policy(&project, workflow)?,
+        })?,
         Command::Queue { project, action } => {
             let receipt = match action {
                 QueueAction::Add { event, label, due } => {
