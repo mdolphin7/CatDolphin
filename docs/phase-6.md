@@ -49,4 +49,4 @@ catd dashboard --project . --frames 10
 
 One frame is the default. Request up to 60 frames with a one-second pause between them. Add --json for one JSON object per line. The tree and usage cover the **whole ledger**, including run labels. Only the review list is scoped to the selected project. Keep output private. Runs count as active until finished. Cached tokens are included in input. Unknown usage and unpriced calls remain separate.
 
-This terminal view aggregates history on every refresh. It refuses ledgers above 500 runs and shows the first 20 escalations with a continuation hint. Use status and queue reviews for larger histories. Indentation stops at depth 12 and parent IDs remain visible. No approvals or external actions are available.
+This terminal view aggregates history on every refresh. It refuses ledgers above 500 runs and shows the first 20 escalations with a continuation hint. Replace DB and PROJECT in the hint with the same ledger file and project directory, quoting each path. Use status and queue reviews for larger histories. Indentation stops at depth 12 and parent IDs remain visible. No approvals or external actions are available.

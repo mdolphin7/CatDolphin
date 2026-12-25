@@ -100,7 +100,7 @@ fn render(frame: &Dashboard) -> Result<String, Box<dyn std::error::Error>> {
     {
         writeln!(
             out,
-            "More reviews · resume queue reviews --after {}",
+            "More reviews · reuse the same ledger and project\ncatd --db DB queue --project PROJECT reviews --after {}",
             last.seq
         )?;
     }

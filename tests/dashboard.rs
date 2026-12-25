@@ -76,18 +76,58 @@ fn live_frames_follow_committed_work_and_keep_reviews_scoped() {
     assert!(text.contains("example · attempt 2"));
 }
 
-#[test]
-fn frame_limits_are_explicit() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let mut db = Ledger::open(":memory:").unwrap();
-    assert!(db.dashboard(root).unwrap().project_reviews.is_empty());
+fn escalate_jobs(db: &mut Ledger, root: &std::path::Path) {
     for i in 0..21 {
         db.enqueue(root, &i.to_string(), "demo", 0).unwrap();
         for now in [0, 30, 60] {
             db.tick(root, now).unwrap();
         }
     }
+}
+
+#[test]
+fn dashboard_hint_retrieves_the_remaining_project_review() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let path = root.join("demo ledger");
+    let mut db = Ledger::open(&path).unwrap();
+    escalate_jobs(&mut db, root);
+    let output = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .arg("--db")
+        .arg(&path)
+        .args(["dashboard", "--project"])
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("reuse the same ledger and project"));
+    let hint = text
+        .lines()
+        .find_map(|line| line.strip_prefix("catd "))
+        .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_catd"));
+    for arg in hint.split_whitespace() {
+        match arg {
+            "DB" => command.arg(&path),
+            "PROJECT" => command.arg(root),
+            _ => command.arg(arg),
+        };
+    }
+    let page = command.output().unwrap();
+    assert!(page.status.success());
+    let reviews: serde_json::Value = serde_json::from_slice(&page.stdout).unwrap();
+    assert_eq!(reviews.as_array().unwrap().len(), 1);
+    assert_eq!(reviews[0]["event_id"], "20");
+}
+
+#[test]
+fn frame_limits_are_explicit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut db = Ledger::open(":memory:").unwrap();
+    assert!(db.dashboard(root).unwrap().project_reviews.is_empty());
+    escalate_jobs(&mut db, root);
     for _ in 0..500 {
         db.start("run", None).unwrap();
     }
