@@ -10,6 +10,18 @@ pub(super) const SCHEMA: &str = "CREATE TABLE notes (
 ) STRICT, WITHOUT ROWID;
 PRAGMA user_version = 3;";
 
+pub(crate) fn project_path(project: &Path) -> Result<String> {
+    let path = project
+        .canonicalize()
+        .map_err(|_| Error::Invalid("cannot resolve project"))?;
+    if !path.is_dir() {
+        return Err(Error::Invalid("expected a project directory"));
+    }
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| Error::Invalid("expected UTF-8 project path"))
+}
+
 pub struct MemoryKey {
     project: String,
     name: String,
@@ -18,17 +30,8 @@ pub struct MemoryKey {
 impl MemoryKey {
     pub fn new(project: &Path, name: &str) -> Result<Self> {
         check_text(name)?;
-        let path = project
-            .canonicalize()
-            .map_err(|_| Error::Invalid("cannot resolve project"))?;
-        if !path.is_dir() {
-            return Err(Error::Invalid("expected a project directory"));
-        }
         Ok(Self {
-            project: path
-                .to_str()
-                .ok_or(Error::Invalid("expected UTF-8 project path"))?
-                .to_owned(),
+            project: project_path(project)?,
             name: name.to_owned(),
         })
     }
@@ -59,7 +62,7 @@ impl Ledger {
         Self::write_note(self.notes_transaction()?, key, note)
     }
 
-    fn notes_transaction(&mut self) -> Result<rusqlite::Transaction<'_>> {
+    pub(crate) fn notes_transaction(&mut self) -> Result<rusqlite::Transaction<'_>> {
         let tx = self.0.transaction_with_behavior(Immediate)?;
         if super::version(&tx)? < 3 {
             tx.execute_batch(SCHEMA)?;

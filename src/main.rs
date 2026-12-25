@@ -35,6 +35,21 @@ enum SkillAction {
 }
 
 #[derive(Subcommand)]
+enum QueueAction {
+    /// Register a synthetic event. Due time is Unix seconds.
+    Add {
+        event: String,
+        label: String,
+        #[arg(long)]
+        due: i64,
+    },
+    /// Inspect the latest state of one event.
+    Get { event: String },
+    /// Cancel a pending event. Repeated cancellation has no effect.
+    Cancel { event: String },
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Ask a loopback model about a single file with checked source citations.
     Ask(ask::Ask),
@@ -55,6 +70,13 @@ enum Command {
         field: String,
         #[arg(long)]
         project: PathBuf,
+    },
+    /// Manage synthetic local events without executing their labels.
+    Queue {
+        #[arg(long)]
+        project: PathBuf,
+        #[command(subcommand)]
+        action: QueueAction,
     },
     /// Register a run. This does not execute a prompt.
     Start {
@@ -234,6 +256,17 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 SkillAction::Forget => serde_json::json!({"deleted":skill.forget(&mut ledger)?}),
             }
         }
+        Command::Queue { project, action } => match action {
+            QueueAction::Add { event, label, due } => {
+                serde_json::to_value(ledger.enqueue(&project, &event, &label, due)?)?
+            }
+            QueueAction::Get { event } => {
+                serde_json::to_value(ledger.job(&project, &event)?.ok_or("job not found")?)?
+            }
+            QueueAction::Cancel { event } => {
+                serde_json::json!({"cancelled":ledger.cancel_job(&project,&event)?})
+            }
+        },
         Command::Start { label, parent } => {
             let id = ledger.start(&label, parent)?;
             if !cli.json {
