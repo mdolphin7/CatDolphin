@@ -114,6 +114,19 @@ enum Command {
         #[arg(long)]
         project: PathBuf,
     },
+    /// Prepare a local draft from a JSON array of synthetic progress percentages on stdin.
+    Draft {
+        #[arg(long)]
+        project: PathBuf,
+        workflow: catdolphin::delegation::Workflow,
+        request: String,
+    },
+    /// Inspect one recorded draft decision without regenerating text.
+    Decision {
+        #[arg(long)]
+        project: PathBuf,
+        request: String,
+    },
     /// Inspect or set the observation limit for a local draft. Zero disables it.
     Policy {
         #[arg(long)]
@@ -220,12 +233,12 @@ fn display(s: &Status) {
         );
     }
 }
-fn worker_input(limit: u64) -> Result<String, Box<dyn std::error::Error>> {
+fn bounded_input(limit: u64) -> Result<String, Box<dyn std::error::Error>> {
     use std::io::Read;
     let mut text = String::new();
     std::io::stdin().take(limit + 1).read_to_string(&mut text)?;
     if text.len() as u64 > limit {
-        return Err("worker input too large".into());
+        return Err("input too large".into());
     }
     Ok(text)
 }
@@ -332,6 +345,24 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 SkillAction::Forget => serde_json::json!({"deleted":skill.forget(&mut ledger)?}),
             }
         }
+        Command::Draft {
+            project,
+            workflow,
+            request,
+        } => {
+            let values: Vec<u8> = serde_json::from_str(&bounded_input(1024)?)
+                .map_err(|_| "expected a JSON array of integer percentages")?;
+            let draft = ledger.draft(&project, workflow, &request, &values)?;
+            let mut bytes = serde_json::to_vec(&draft)?;
+            bytes.push(b'\n');
+            output::publish(bytes, ())?;
+            return Ok(());
+        }
+        Command::Decision { project, request } => serde_json::to_value(
+            ledger
+                .decision(&project, &request)?
+                .ok_or("decision not found")?,
+        )?,
         Command::Policy {
             project,
             workflow,
@@ -366,7 +397,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     worker,
                     local,
                 } => {
-                    let source = worker_input(65536)?;
+                    let source = bounded_input(65536)?;
                     let project = project.canonicalize()?;
                     let job =
                         ledger.assign_job(&project, &event, attempt, now, &worker, &source)?;
@@ -387,7 +418,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         source: String,
                         reply: catdolphin::worker::Reply,
                     }
-                    let envelope: Envelope = serde_json::from_str(&worker_input(512 * 1024)?)
+                    let envelope: Envelope = serde_json::from_str(&bounded_input(512 * 1024)?)
                         .map_err(|_| "invalid worker envelope")?;
                     let accepted = ledger.verify_job(
                         &project,

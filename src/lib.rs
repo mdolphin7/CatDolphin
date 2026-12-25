@@ -183,6 +183,7 @@ fn migrate_to(db: &Connection, target: i64) -> Result<()> {
         (4, queue::SCHEMA),
         (5, worker::SCHEMA),
         (6, delegation::SCHEMA),
+        (7, delegation::DECISIONS),
     ] {
         if from < v && v <= target {
             db.execute_batch(schema)?;
@@ -198,7 +199,9 @@ fn validate_schema(db: &Connection, version: i64) -> Result<()> {
     static QUEUE: OnceLock<Vec<String>> = OnceLock::new();
     static WORKERS: OnceLock<Vec<String>> = OnceLock::new();
     static POLICIES: OnceLock<Vec<String>> = OnceLock::new();
+    static DRAFTS: OnceLock<Vec<String>> = OnceLock::new();
     let expected = match version {
+        7 => &DRAFTS,
         6 => &POLICIES,
         5 => &WORKERS,
         4 => &QUEUE,
@@ -249,7 +252,7 @@ impl Ledger {
                 ));
             }
             v @ (1 | 2) => validate_schema(&tx, v)?,
-            v @ (3..=6) if app_id == APPLICATION_ID => validate_schema(&tx, v)?,
+            v @ (3..=7) if app_id == APPLICATION_ID => validate_schema(&tx, v)?,
             v => return Err(Error::Version(v)),
         }
         if app_id == 0 {
@@ -261,8 +264,14 @@ impl Ledger {
     pub fn start(&mut self, label: &str, parent: Option<i64>) -> Result<i64> {
         check_text(label)?;
         let tx = self.0.transaction_with_behavior(Immediate)?;
+        let id = Self::start_in(&tx, label, parent)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    fn start_in(tx: &rusqlite::Transaction<'_>, label: &str, parent: Option<i64>) -> Result<i64> {
         if let Some(id) = parent {
-            running(&tx, id)?;
+            running(tx, id)?;
         }
         tx.execute(
             "INSERT INTO runs(label,parent) VALUES (?,?)",
@@ -270,14 +279,13 @@ impl Ledger {
         )?;
         let id = tx.last_insert_rowid();
         append(
-            &tx,
+            tx,
             id,
             &Event::Started {
                 label: label.into(),
                 parent,
             },
         )?;
-        tx.commit()?;
         Ok(id)
     }
     /// Returns false for a replay, including a retry after the run ended.

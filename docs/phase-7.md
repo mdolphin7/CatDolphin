@@ -8,7 +8,7 @@
 
 ## Try policy storage
 
-This first step stores limits only. It cannot create or send drafts. Use a fresh ledger and an existing project directory.
+The policy command stores limits only. Use a fresh ledger and an existing project directory.
 
 ~~~bash
 (
@@ -23,3 +23,26 @@ This first step stores limits only. It cannot create or send drafts. Use a fresh
 ~~~
 
 A missing policy returns revision 0 and limit 0. A positive limit allows up to 100 observations per draft depending on the selected value. Setting zero disables that workflow. Each change appends a revision. Repeating the current value keeps its revision. The ledger stores canonical directory paths, so a replacement directory at the same path inherits the policy. Revoke limits before reusing paths. The local ledger owner is trusted.
+
+## Try a local draft
+
+Use a fresh ledger for synthetic progress percentages, oldest first. No message leaves the process except through local output.
+
+~~~bash
+(
+  set -eu
+  export CATD_DB="$(mktemp -d)/demo.sqlite3"
+  catd policy --project . report --limit 3
+  catd policy --project . reply --limit 2
+  echo '[60,90,40]' | catd draft --project . report sample-1
+  echo '[90,40]' | catd draft --project . reply sample-2
+  catd decision --project . sample-1
+  catd dashboard --project .
+)
+~~~
+
+The report shows the range 40–90% and latest value 40%. The reply compares 40% with the previous 90%. These are deterministic templates. The dashboard shows two completed runs without model usage.
+
+Input is a JSON array of 1–100 integers from 0 through 100, up to 1,024 bytes. Malformed input fails before a decision. Each valid new request commits its decision and run events together. Denial records a failed run and returns a nonzero exit code. Success records local generation, even if stdout later fails. Nothing is sent or approved.
+
+Use a non-sensitive request ID unique within the project. Identical retries reuse the run while the policy revision is unchanged. After any change to that workflow, including revocation and re-enabling, use a fresh ID. Conflicting reuse fails. The decision command returns the original outcome, revision, workflow and run ID. The ledger stores request IDs and a SHA-256 digest of the ordered percentage bytes for matching retries. Short sequences can be guessed. Use synthetic inputs only and keep the ledger private.
