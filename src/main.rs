@@ -25,6 +25,13 @@ enum MemoryAction {
     Forget,
 }
 
+#[derive(Clone, clap::ValueEnum)]
+enum SkillAction {
+    Learn,
+    Run,
+    Forget,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Ask a loopback model about a single file with checked source citations.
@@ -35,6 +42,13 @@ enum Command {
     Memory {
         action: MemoryAction,
         key: String,
+        #[arg(long)]
+        project: PathBuf,
+    },
+    /// Learn from three approved examples or run a numeric lookup on stdin.
+    Skill {
+        action: SkillAction,
+        field: String,
         #[arg(long)]
         project: PathBuf,
     },
@@ -173,6 +187,38 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     serde_json::json!({"note":note})
                 }
                 MemoryAction::Forget => serde_json::json!({"deleted":ledger.forget(&key)?}),
+            }
+        }
+        Command::Skill {
+            action,
+            field,
+            project,
+        } => {
+            use std::io::Read;
+            let skill = catdolphin::skill::SettingSkill::new(&project, &field)?;
+            let mut input = String::new();
+            if !matches!(action, SkillAction::Forget) {
+                let limit = if matches!(action, SkillAction::Learn) {
+                    256 * 1024
+                } else {
+                    64 * 1024
+                };
+                std::io::stdin()
+                    .take(limit + 1)
+                    .read_to_string(&mut input)?;
+                if input.len() as u64 > limit {
+                    return Err("skill input too large".into());
+                }
+            }
+            match action {
+                SkillAction::Learn => {
+                    let examples =
+                        serde_json::from_str(&input).map_err(|_| "expected three JSON examples")?;
+                    skill.learn(&mut ledger, &examples)?;
+                    serde_json::json!({"learned":true})
+                }
+                SkillAction::Run => serde_json::json!({"hit":skill.apply(&ledger,&input)?}),
+                SkillAction::Forget => serde_json::json!({"deleted":skill.forget(&mut ledger)?}),
             }
         }
         Command::Start { label, parent } => {

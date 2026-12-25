@@ -1,5 +1,6 @@
 //! Durable, single-user accounting for local and delegated agent runs.
 mod memory;
+pub mod skill;
 pub use memory::MemoryKey;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, params};
 use serde::{Deserialize, Serialize};
