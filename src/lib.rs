@@ -395,8 +395,24 @@ impl Ledger {
         Ok(entries)
     }
     pub fn status(&self) -> Result<Status> {
+        self.snapshot(None)
+    }
+
+    /// Include run events through seq. Zero selects the empty history.
+    pub fn status_at(&self, seq: i64) -> Result<Status> {
+        if seq < 0 {
+            return Err(Error::Invalid("event sequence must be nonnegative"));
+        }
+        self.snapshot(Some(seq))
+    }
+
+    fn snapshot(&self, seq: Option<i64>) -> Result<Status> {
+        // Live status also includes legacy runs without a start event.
+        // Labels and parents are immutable. Only a finish event ends a run.
         let mut stmt = self.0.prepare(
-            "SELECT r.id,r.label,r.parent,r.state,COUNT(payload ->> 'input'),
+            "SELECT r.id,r.label,r.parent,
+            CASE WHEN ?1 IS NULL THEN r.state ELSE COALESCE(MAX(payload ->> 'outcome'),'running') END,
+            COUNT(payload ->> 'input'),
             COALESCE(SUM(payload ->> 'input'),0),COALESCE(SUM(payload ->> 'output'),0),
             COALESCE(SUM(payload ->> 'cached'),0),COALESCE(SUM(payload ->> 'cost_microusd'),0),
             COUNT(payload ->> 'input')-COUNT(payload ->> 'cost_microusd'),
@@ -404,9 +420,11 @@ impl Ledger {
                 COALESCE(MAX(payload ->> 'unreported_calls'),0)),
             COUNT(*) FILTER (WHERE payload ->> 'kind'='usage_missing' AND payload ->> 'invalid'=1)
             FROM runs r LEFT JOIN events e ON r.id=e.run_id
-            GROUP BY r.id ORDER BY r.id",
+            WHERE ?1 IS NULL OR e.seq<=?1
+            GROUP BY r.id HAVING ?1 IS NULL OR MAX(payload ->> 'kind'='started')
+            ORDER BY r.id",
         )?;
-        let mut rows = stmt.query([])?;
+        let mut rows = stmt.query([seq])?;
         let mut s = Status::default();
         while let Some(r) = rows.next()? {
             let run = Run {

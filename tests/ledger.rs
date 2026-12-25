@@ -254,6 +254,7 @@ fn adopt_only_matching_legacy_ledgers() {
             .unwrap();
         let ledger = Ledger::open(&path).unwrap();
         assert_eq!(ledger.status().unwrap().runs[0].label, "legacy");
+        assert!(ledger.status_at(1).unwrap().runs.is_empty());
         assert_eq!(ledger_version(&path), version);
         assert_eq!(
             db.pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0))
@@ -288,4 +289,42 @@ fn foreign_databases_are_never_claimed() {
         assert!(matches!(Ledger::open(&path), Err(Error::Invalid(_))));
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
+}
+
+#[test]
+fn replay_uses_only_events_through_the_requested_sequence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("db");
+    let mut db = Ledger::open(&path).unwrap();
+    let root = db.start("root", None).unwrap();
+    let child = db.start("child", Some(root)).unwrap();
+    db.record(child, sample("one")).unwrap();
+    db.record_invalid(child, "two".into(), "fixture".into())
+        .unwrap();
+    db.finish_with_usage_gaps(child, Outcome::Failed, Some(3))
+        .unwrap();
+    db.finish(root, Outcome::Cancelled).unwrap();
+    drop(db);
+
+    let db = Ledger::open(path).unwrap();
+    assert!(matches!(db.status_at(-1), Err(Error::Invalid(_))));
+    assert!(db.status_at(0).unwrap().runs.is_empty());
+    assert_eq!(db.status_at(1).unwrap().runs.len(), 1);
+    assert_eq!(db.status_at(2).unwrap().runs_without_usage, 2);
+    let before = db.status_at(3).unwrap().totals;
+    assert_eq!(
+        (before.input, before.cached, before.known_cost_microusd),
+        (100, 60, 125)
+    );
+    assert_eq!(before.invalid_calls, 0);
+    let after = db.status_at(5).unwrap();
+    assert_eq!(after.runs[1].state, "failed");
+    assert_eq!(after.totals.unreported_calls, 3);
+    assert_eq!(db.status_at(6).unwrap().runs[0].state, "cancelled");
+    for _ in 0..2 {
+        let s = db.status_at(4).unwrap();
+        assert_eq!((s.active, s.active_children), (2, 1));
+        assert_eq!((s.totals.unreported_calls, s.totals.invalid_calls), (1, 1));
+    }
+    assert!(db.events(6, 1).unwrap().is_empty());
 }

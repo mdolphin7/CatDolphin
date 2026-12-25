@@ -140,7 +140,11 @@ enum Command {
     /// End a run after its children finish.
     Finish { run: i64, outcome: Outcome },
     /// List all runs and lifetime usage for this ledger.
-    Status,
+    Status {
+        /// Include events up to and including this sequence number.
+        #[arg(long)]
+        at: Option<i64>,
+    },
     /// Read the next page of the event log.
     Events {
         #[arg(long, default_value_t = 0)]
@@ -416,8 +420,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
             serde_json::json!({"id":run,"outcome":outcome})
         }
-        Command::Status => {
-            let s = ledger.status()?;
+        Command::Status { at } => {
+            let s = match at {
+                Some(seq) => ledger.status_at(seq)?,
+                None => ledger.status()?,
+            };
             if !cli.json {
                 display(&s);
                 return Ok(());
