@@ -51,3 +51,17 @@ unset CATD_DB
 Use the alias configured on your server. Teach accepts a JSON array of three nonblank strings up to 64 KiB each, 256 KiB in total. Each lookup has at most three requests, 512 requested output tokens across those requests and 15 seconds of model time. Each request is capped at 171 output tokens or the remaining allowance, whichever is smaller. Missing completion counts spend that request cap and are recorded as usage gaps. The parent succeeds in the same transaction as rule promotion. The receipt is published afterward with the bounded output writer. If output stalls, the CLI exits with an error and the committed rule remains available. Check status before retrying. Child success means the answer was literally cited. The parent independently checks the setting and can reject the batch even when all three child runs succeeded. No past journal entries are mined. This is opt-in learning for numeric settings only.
 
 The macOS release build used the same local model and 12 synthetic cases above. Three new lookup tasks took 1.654 seconds and six model calls (815 input and 74 output tokens). Across separate CLI processes the learned rule scored 12/12 with exact evidence, abstained on all four controls and required no additional model tokens. Median lookup time was 6.1 ms. The direct model baseline scored 5/12 with 27,260 tokens and a 2.848 second median. This measures a narrow repeated task with a known field name. No human intervention times were measured.
+
+## Repeatable acceptance check
+
+Use an unseen field and twelve new values. Count one simulated intervention per positive task that requires a correction to its answer or cited line. Require the learned rule to return every exact answer and citation, abstain on four negative controls, reduce corrections even after charging one setup action, and add no reported inference calls after training. A provider or harness outage must not count as a quality improvement. Record both paths' timing and token totals, including training separately. This is a narrow synthetic gate for numeric settings only.
+
+With a trusted local endpoint running, use the same release binary for both paths.
+
+```bash
+python3 -B evals/skill.py --model local --port 18158
+```
+
+The script uses temporary ledgers, only synthetic data and the explicit field workers. It returns nonzero on an inconclusive run or a missed gate. The comparison counts corrections against exact reference values and lines. An empty answer, invalid citation count, unseen citation, absent literal or exhausted step budget counts as a correction when usage is complete. Provider errors, subprocess timeouts and missing usage make the comparison inconclusive. It does not measure human time. The direct model receives a natural-language question, while the learned rule receives a field name. Both operate on identical source text.
+
+On macOS at commit 777d3c6 with Qwen3-4B-Instruct-2507 Q4_K_M and the settings above, the direct path scored 6/12 with six simulated corrections, 4,834 tokens and 490 ms median latency. Training took 1.251 seconds and 887 tokens. Reuse scored 12/12 with no corrections, no further reported usage and 5.4 ms median latency. All four controls produced null hits. Counting setup as one action reduced simulated interventions from six to one. The scoped numeric lookup gate passed. General skill discovery and arbitrary task automation are outside this result.
