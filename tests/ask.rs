@@ -1122,7 +1122,7 @@ class Case(unittest.TestCase):
         }
     }
     interrupt_repair(root);
-    for success in [false, true] {
+    for (success, budget) in [(false, None), (false, Some(12)), (true, Some(16))] {
         let mut replies = vec![
             if success {
                 "return 1 / (x - 42)"
@@ -1148,7 +1148,7 @@ class Case(unittest.TestCase):
             file.clone(),
             None,
         );
-        let db = root.join(count.to_string());
+        let db = root.join(format!("repair-{count}-{}", budget.unwrap_or_default()));
         let out = Command::new(env!("CARGO_BIN_EXE_catd"))
             .current_dir(root)
             .env("CATD_DB", &db)
@@ -1165,8 +1165,9 @@ class Case(unittest.TestCase):
                 "--test",
                 "test_app.py",
                 "--attempts",
-                &count.to_string(),
+                if budget.is_some() { "4" } else { "3" },
             ])
+            .args(budget.map(|n| format!("--max-output-tokens={n}")))
             .output()
             .unwrap();
         assert_eq!(
@@ -1176,6 +1177,9 @@ class Case(unittest.TestCase):
             String::from_utf8_lossy(&out.stderr)
         );
         let requests = server.join().unwrap();
+        for (i, request) in requests.iter().enumerate() {
+            assert_eq!(request["max_tokens"], budget.map_or(512, |n| n - i * 4));
+        }
         let status = Ledger::open(db).unwrap().status().unwrap();
         assert_eq!(status.totals.calls, count as u64);
         assert_eq!(
@@ -1197,6 +1201,12 @@ class Case(unittest.TestCase):
                     .contains("+    return(x + 1)")
             );
         } else {
+            let reason = if budget.is_some() {
+                "output token budget exhausted"
+            } else {
+                "attempt budget"
+            };
+            assert!(String::from_utf8_lossy(&out.stderr).contains(reason));
             assert!(requests[1].to_string().contains("Test fixture failed"));
             assert!(out.stdout.is_empty());
         }

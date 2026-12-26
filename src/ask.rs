@@ -1,7 +1,7 @@
 //! Bounded local Q&A. The model sees numbered excerpts and cannot choose paths.
 mod snapshot;
 mod source;
-use crate::model::Model;
+use crate::model::Session;
 use catdolphin::{Ledger, MemoryKey, Outcome};
 use clap::Args;
 use serde::{Deserialize, Serialize};
@@ -233,7 +233,14 @@ impl Query {
         let rt = Builder::new_current_thread().enable_all().build()?;
         let interrupt = tokio::signal::ctrl_c();
         tokio::pin!(interrupt);
-        let provider = Model::new(self.port)?;
+        let mut session = Session::new(
+            self.port,
+            &self.model,
+            id,
+            self.max_steps,
+            request_cap,
+            self.max_output_tokens,
+        )?;
         let mut source = Source::new(data, self.propose);
         let last = source.line_count();
         let initial = if last > 8 {
@@ -253,13 +260,7 @@ impl Query {
         ];
         let mut corrected = false;
         let deadline = Instant::now() + Duration::from_secs(self.timeout_secs);
-        let mut unreported_calls = 0;
-        let mut budget = self.max_output_tokens.unwrap_or(512 * self.max_steps);
-        for step in 1..=self.max_steps {
-            if budget == 0 {
-                return Err("output token budget exhausted".into());
-            }
-            let cap = budget.min(request_cap);
+        while session.has_steps() {
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .ok_or("time budget exhausted")?;
@@ -267,17 +268,14 @@ impl Query {
                 tokio::select! {
                     biased;
                     sig = &mut interrupt => sig.map(|_| None).map_err(Into::into),
-                    result = tokio::time::timeout(remaining, provider.request(&self.model, &messages, cap, self.stream)) => {
+                    result = tokio::time::timeout(remaining, session.next(ledger, &messages, self.stream)) => {
                         result.map_err(|_| "time budget exhausted")?.map(Some)
                     }
                 }
             })?;
-            let Some(response) = response else {
+            let Some((step, content)) = response else {
                 return Ok(None);
             };
-            let (content, spent, missing) = response.checked(ledger, id, step, &self.model, cap)?;
-            budget -= spent;
-            unreported_calls += u32::from(missing);
             let action: Action =
                 serde_json::from_str(&content).map_err(|_| "invalid model action")?;
             let is_search = matches!(&action, Action::Find { .. });
@@ -304,7 +302,7 @@ impl Query {
                             if self.check_json
                                 && let Some(error) = source.json_error(start, end, &replacement)
                             {
-                                if corrected || step == self.max_steps || budget == 0 {
+                                if corrected || !session.has_steps() || !session.has_tokens() {
                                     return Err("proposed document failed JSON validation".into());
                                 }
                                 corrected = true;
@@ -330,7 +328,7 @@ impl Query {
                     return Ok(Some(Answer {
                         run_id: id,
                         steps: step,
-                        unreported_calls,
+                        unreported_calls: session.unreported_calls(),
                         text,
                         evidence,
                         source_sha256: None,

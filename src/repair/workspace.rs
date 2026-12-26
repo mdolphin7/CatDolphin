@@ -335,6 +335,7 @@ mod tests {
             model: "fixture".into(),
             port: 1.try_into()?,
             attempts: 2,
+            max_output_tokens: None,
             timeout_secs: 30,
         };
         assert!(Project::load(&spec).await.is_err());

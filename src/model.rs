@@ -18,7 +18,7 @@ struct Request<'a> {
     response_format: Value,
 }
 #[derive(Deserialize)]
-pub(crate) struct Completion {
+struct Completion {
     // Account for reported usage even if a provider returns no usable content.
     #[serde(default)]
     choices: Value,
@@ -52,12 +52,12 @@ impl Counts {
 struct Details {
     cached_tokens: Option<u32>,
 }
-pub(crate) struct Model {
+struct Model {
     client: Client,
     endpoint: String,
 }
 impl Model {
-    pub(crate) fn new(port: NonZeroU16) -> Result<Self> {
+    fn new(port: NonZeroU16) -> Result<Self> {
         let client = Client::builder()
             .no_proxy()
             .retry(reqwest::retry::never())
@@ -66,7 +66,7 @@ impl Model {
         let endpoint = format!("http://127.0.0.1:{}/v1/chat/completions", port);
         Ok(Self { client, endpoint })
     }
-    pub(crate) async fn request(
+    async fn request(
         &self,
         model: &str,
         messages: &[Value],
@@ -108,7 +108,7 @@ impl Model {
     }
 }
 impl Completion {
-    pub(crate) fn checked(
+    fn checked(
         self,
         ledger: &mut Ledger,
         id: i64,
@@ -176,5 +176,70 @@ impl Completion {
             return Err("action too large".into());
         }
         Ok((content.to_owned(), spent, missing))
+    }
+}
+
+/// A single run's model turns. The caller owns cancellation and tool permissions.
+pub(crate) struct Session<'a> {
+    provider: Model,
+    name: &'a str,
+    run: i64,
+    steps: std::ops::RangeInclusive<u32>,
+    request_cap: u32,
+    remaining: u32,
+    missing: u32,
+}
+
+impl<'a> Session<'a> {
+    pub fn new(
+        port: NonZeroU16,
+        name: &'a str,
+        run: i64,
+        calls: u32,
+        request_cap: u32,
+        total: Option<u32>,
+    ) -> Result<Self> {
+        Ok(Self {
+            provider: Model::new(port)?,
+            name,
+            run,
+            steps: 1..=calls,
+            request_cap,
+            remaining: total.unwrap_or_else(|| calls.saturating_mul(request_cap)),
+            missing: 0,
+        })
+    }
+
+    pub fn has_steps(&self) -> bool {
+        !self.steps.is_empty()
+    }
+    pub fn has_tokens(&self) -> bool {
+        self.remaining > 0
+    }
+    pub fn unreported_calls(&self) -> u32 {
+        self.missing
+    }
+
+    pub async fn next(
+        &mut self,
+        ledger: &mut Ledger,
+        messages: &[Value],
+        stream: bool,
+    ) -> Result<(u32, String)> {
+        let step = self.steps.next().ok_or("step budget exhausted")?;
+        let cap = self.remaining.min(self.request_cap);
+        if cap == 0 {
+            return Err("output token budget exhausted".into());
+        }
+        // Reserve before dispatch. A failed or interrupted call cannot refund itself.
+        self.remaining -= cap;
+        let response = self
+            .provider
+            .request(self.name, messages, cap, stream)
+            .await?;
+        let (text, spent, missing) = response.checked(ledger, self.run, step, self.name, cap)?;
+        self.remaining += cap - spent;
+        self.missing += u32::from(missing);
+        Ok((step, text))
     }
 }
