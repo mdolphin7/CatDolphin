@@ -84,6 +84,11 @@ enum QueueAction {
         #[arg(long)]
         local: bool,
     },
+    /// Dispatch two leased synthetic jobs to local workers. Read a JSON pair from stdin.
+    Dispatch {
+        #[arg(long)]
+        now: i64,
+    },
     /// Verify a JSON source and worker reply from stdin.
     Verify {
         event: String,
@@ -420,6 +425,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         serde_json::to_value(job)?
                     }
+                }
+                QueueAction::Dispatch { now } => {
+                    let input = bounded_input(1024 * 1024)?;
+                    dispatch::pair(&mut ledger, &project, now, &input)?
                 }
                 QueueAction::Verify { event, now } => {
                     #[derive(serde::Deserialize)]

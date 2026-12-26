@@ -57,3 +57,7 @@ To try promotion, insert the following block before the final closing parenthesi
 Both lookups should return 9 after promotion. After rollback the colon lookup should miss. Each promotion retains one previous rule, including any earlier fallbacks. Relearning an already supported format preserves the rule and its history. Use the updated CLI for all readers and writers. Older versions cannot interpret combined formats.
 
 Promotion reruns evaluation and checks the saved rule again inside the write transaction. The ID identifies the canonical project path, field, rule including history, and parsed trial. Identical content gives the same ID, including after restoring identical state. It provides no authentication. Keep IDs private. Only the ordered separators and one predecessor are saved. The ledger stores no trial data or evaluation ID.
+
+## Offline acceptance
+
+On macOS, main at 201d9f0 passed 106 Rust tests, 19 Python checks, strict Clippy and the release build with 96.55% Rust line coverage. Across fresh CLI processes, the original rule scored 10/16, the promoted rule 16/16 and the restored rule 10/16. All six ordered format changes accepted partial improvements and rejected regressions on controls. Concurrent promotion produced one winner. These results cover synthetic numeric settings only.
