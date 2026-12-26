@@ -202,12 +202,14 @@ impl SettingSkill {
             active_correct += usize::from(prior);
             candidate_correct += usize::from(prior || matches(separator));
         }
-        let covered = active_correct > 0;
+        let improved = active_correct > 0 && candidate_correct > active_correct;
+        let mut controls_passed = true;
         for source in &trial.negative {
             let prior = Self::extract(&self.field, active, source).is_none();
             active_correct += usize::from(prior);
-            candidate_correct +=
-                usize::from(prior && Self::extract(&self.field, separator, source).is_none());
+            let abstained = prior && Self::extract(&self.field, separator, source).is_none();
+            controls_passed &= abstained;
+            candidate_correct += usize::from(abstained);
         }
         let total = trial.held_out.len() + trial.negative.len();
         Ok(Evaluation {
@@ -215,7 +217,7 @@ impl SettingSkill {
             total,
             active_correct,
             candidate_correct,
-            eligible: covered && candidate_correct == total && active_correct < total,
+            eligible: improved && controls_passed,
         })
     }
 

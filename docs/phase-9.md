@@ -34,6 +34,6 @@ JSON
 )
 ~~~
 
-Expect three correct results out of four for the active rule and four for the candidate. Each correct abstention counts once. The final lookup still returns a null hit. The candidate tries the existing rule first and falls back to the inferred separator on a miss. Only the three existing numeric setting formats are supported.
+Expect three correct results out of four for the active rule and four for the candidate. Each correct abstention counts once. Eligibility requires at least one positive hit by the active rule, more positive hits by the candidate and correct abstention on every negative control. Other positive cases may still be missed. The final lookup still returns a null hit. The candidate tries the existing rule first and falls back to the inferred separator on a miss. Only the three existing numeric setting formats are supported.
 
 Supply 2–64 positive checks and 1–64 negative controls. Each source must be distinct after trimming and normalizing CRLF to LF and fit in 64 KiB. The CLI accepts at most 256 KiB of JSON. Positive labels must match a supported numeric lookup. Negative controls specify where a hit is unwanted. The caller is responsible for representative examples. Promotion and rollback of extensions remain pending.
