@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CatDolphin · Run explorer</title>
+  <link rel="stylesheet" href="view.css">
+  <script defer src="frames.js"></script>
+  <script defer src="view.js"></script>
+</head>
+<body>
+<header><strong>◈ CatDolphin</strong><span>Run explorer</span><small>LOCAL ONLY</small></header>
+<main>
+  <div class="toolbar">
+    <h1 id="title">Run history</h1>
+    <button id="demo">Show example</button>
+    <label class="open">Open JSONL<input id="file" type="file" accept=".jsonl,.json,.ndjson"></label>
+  </div>
+  <p id="error" role="alert"></p>
+  <section id="viewer" hidden>
+    <div class="timeline">
+      <button id="back" aria-label="Previous frame">←</button>
+      <output id="position" for="slider"></output>
+      <input type="range" id="slider" aria-label="Snapshot" min="1" step="1">
+      <button id="next" aria-label="Next frame">→</button>
+    </div>
+    <div id="metrics"></div>
+    <div class="workspace">
+      <section class="panel"><h2>Ledger · Run map</h2><div id="map" tabindex="0" aria-label="Scrollable task graph"></div></section>
+      <aside>
+        <section class="panel"><h2>Selected run</h2><div id="details" aria-live="polite"></div></section>
+        <section class="panel"><h2>Project reviews</h2><div id="reviews"></div></section>
+      </aside>
+    </div>
+  </section>
+  <footer>Read-only snapshots · Open a local catd dashboard --json export · Up to 60 frames and 16 MiB</footer>
+</main>
+</body>
+</html>
