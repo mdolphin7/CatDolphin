@@ -258,3 +258,64 @@ fn local_handoff_completes_once_and_rejects_delayed_first_worker() {
     assert!(!invoke(root, &args, SOURCE).status.success());
     assert_eq!(db.job(root, "task").unwrap().unwrap().state, "done");
 }
+
+#[test]
+fn local_pair_reports_each_lease_independently() {
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("ledger");
+    let mut db = Ledger::open(&path).unwrap();
+    for event in ["a", "b", "c", "d"] {
+        db.enqueue(root, event, "demo", 0).unwrap();
+        db.tick(root, 0).unwrap();
+    }
+    let dispatch = |tasks: Value| {
+        let out = invoke(
+            root,
+            &["queue", "--project", ".", "dispatch", "--now", "1"],
+            &tasks.to_string(),
+        );
+        if !out.status.success() {
+            assert!(out.stdout.is_empty());
+            return None;
+        }
+        Some(serde_json::from_slice::<Value>(&out.stdout).unwrap())
+    };
+    let task = |event: &str, worker: &str| json!({"event":event,"worker":worker,"attempt":1,"source":SOURCE});
+    let a = task("a", "A");
+    let b = task("b", "B");
+    for bad in [
+        json!([a]),
+        json!([a, b, a]),
+        json!([a, task("a", "B")]),
+        json!([a, task("b", "A")]),
+    ] {
+        assert!(dispatch(bad).is_none());
+    }
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(
+        sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+    assert_eq!(
+        dispatch(json!([a, b])).unwrap(),
+        json!({"outcomes":["accepted","accepted"]})
+    );
+    assert_eq!(
+        dispatch(json!([a, b])).unwrap()["outcomes"],
+        json!(["assignment_error", "assignment_error"])
+    );
+    db.cancel_job(root, "c").unwrap();
+    assert_eq!(
+        dispatch(json!([task("c", "C"), task("d", "D")])).unwrap()["outcomes"],
+        json!(["assignment_error", "accepted"])
+    );
+    drop(db);
+    let db = Ledger::open(&path).unwrap();
+    for event in ["a", "b", "d"] {
+        assert_eq!(db.job(root, event).unwrap().unwrap().state, "done");
+    }
+    assert_eq!(db.job(root, "c").unwrap().unwrap().state, "cancelled");
+}
