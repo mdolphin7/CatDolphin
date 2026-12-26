@@ -94,7 +94,7 @@ enum QueueAction {
 enum Command {
     /// Read one synthetic numeric lookup from stdin without opening a ledger.
     Worker,
-    /// Ask a loopback model about a single file with checked source citations.
+    /// Ask about a file or compare two complete lines with checked citations.
     Ask(ask::Ask),
     /// Learn a setting from three explicit JSON source strings using a loopback model.
     Teach(ask::Teach),
@@ -537,17 +537,17 @@ fn main() -> ExitCode {
             return ExitCode::from(err.exit_code() as u8);
         }
     };
-    let source = match &cli.command {
-        Command::Ask(ask) => Some(ask.source().to_owned()),
-        _ => None,
+    let sources = match &cli.command {
+        Command::Ask(ask) => ask.sources().to_vec(),
+        _ => Vec::new(),
     };
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) if err.is::<ask::SourceOnStderr>() => ExitCode::FAILURE,
         Err(err) => {
-            if source
-                .as_deref()
-                .is_none_or(|path| ask::diagnostics_allowed(Some(path)))
+            if sources
+                .iter()
+                .all(|path| ask::diagnostics_allowed(Some(path)))
             {
                 output::warn(format!("catd: {err}\n"));
             }

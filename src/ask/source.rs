@@ -121,6 +121,9 @@ impl<'a> Source<'a> {
             json!({"error":"invalid JSON in proposed document", "line":err.line(),"column":err.column()})
         })
     }
+    pub(super) fn complete(&self, item: &Evidence) -> bool {
+        self.lines[item.line - 1] == item.excerpt
+    }
     pub(super) fn citations(&self, lines: Vec<usize>) -> Result<Vec<Evidence>> {
         if !(1..=8).contains(&lines.len()) {
             return Err("expected 1 to 8 citations".into());

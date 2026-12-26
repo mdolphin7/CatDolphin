@@ -1891,3 +1891,117 @@ fn teach_verifies_completed_lookups_before_replacing_a_skill() {
         }
     }
 }
+
+#[test]
+fn comparison_checks_each_snapshot_in_isolation() {
+    use sha2::{Digest, Sha256};
+    let prefix = "x".repeat(512);
+    for (left, text, line, expected) in [
+        ("limit = 7", "limit = 17", 2, Some(false)),
+        ("limit = 17", "limit = 17", 2, Some(true)),
+        ("limit = 7", "7", 2, None),
+        ("limit = 7", prefix.as_str(), 2, None),
+        ("limit = 7", "right only", 1, None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let second = if text == prefix {
+            format!("right only\n{prefix}hidden")
+        } else {
+            "right only\nlimit = 17".to_owned()
+        };
+        fs::write(root.join("first"), format!("left only\n{left}")).unwrap();
+        fs::write(root.join("second"), &second).unwrap();
+        let replies = vec![
+            reply(json!({"action":"read","start":1})),
+            reply(json!({"action":"answer","text":left,"lines":[2]})),
+            reply(json!({"action":"read","start":2})),
+            reply(json!({"action":"answer","text":text,"lines":[line]})),
+        ];
+        let (port, server) = serve(replies, root.join("second"), Some("changed"));
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", root.join("db"))
+            .args([
+                "ask",
+                "Find the limit line",
+                "--compare",
+                "--file",
+                "first",
+                "--file",
+                "second",
+                "--model",
+                "mock",
+                "--port",
+                &port.to_string(),
+                "--max-output-tokens",
+                "8",
+            ])
+            .output()
+            .unwrap();
+        let requests = server.join().unwrap();
+        for (i, r) in requests.iter().enumerate() {
+            assert_eq!(r["max_tokens"], if i % 2 == 0 { 8 } else { 4 });
+            assert!(
+                !r.to_string()
+                    .contains(if i < 2 { "right only" } else { "left only" })
+            );
+        }
+        let ledger = Ledger::open(root.join("db")).unwrap();
+        let status = ledger.status().unwrap();
+        assert_eq!(
+            (status.active, status.runs.len(), status.totals.calls),
+            (0, 3, 4)
+        );
+        assert!(status.runs[1..].iter().all(|r| r.parent == Some(1)));
+        assert_eq!(out.status.success(), expected.is_some());
+        if let Some(same) = expected {
+            let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(result["same_text"], same);
+            assert_eq!(
+                result["sources"][1]["source_sha256"],
+                format!("{:x}", Sha256::digest(second))
+            );
+            assert_eq!(result["sources"][1]["evidence"][0]["excerpt"], "limit = 17");
+            assert!(status.runs.iter().all(|r| r.state == "succeeded"));
+        } else {
+            assert!(out.stdout.is_empty());
+            assert_eq!(status.runs[0].state, "failed");
+            assert_eq!(status.runs[2].state, "failed");
+        }
+    }
+}
+
+#[test]
+fn compare_rejects_invalid_selection_before_ledger_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("a"), "first").unwrap();
+    fs::write(root.join("b"), "second").unwrap();
+    for args in [
+        vec!["--compare"],
+        vec!["--file", "b"],
+        vec!["--compare", "--file", "b", "--propose"],
+        vec![
+            "--compare",
+            "--file",
+            "b",
+            "--memory",
+            "note",
+            "--project",
+            ".",
+        ],
+        vec!["--compare", "--file", "b", "--db", "b"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", root.join("db"))
+            .args(["ask", "q", "--file", "a", "--model", "mock"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(!root.join("db").exists());
+        assert_eq!(fs::read_to_string(root.join("b")).unwrap(), "second");
+    }
+}
