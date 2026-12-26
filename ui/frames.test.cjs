@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {parseFrames} = require('./frames.js');
+const {parseFrames, summarize} = require('./frames.js');
 
 function frame(size = 1) {
   const usage = {calls:0, input:0, output:0, cached:0, unreported_calls:0, invalid_calls:0,
@@ -40,5 +40,29 @@ test('rejects malformed topology, counts and reviews', () => {
     const f = frame(2);
     change(f);
     assert.throws(() => parseFrames(JSON.stringify(f)));
+  }
+});
+
+test('counts roots separately and folds each descendant into its task once', () => {
+  const f = frame(5);
+  const {runs} = f.ledger;
+  runs[2].state = 'succeeded';
+  runs[3].parent = null;
+  runs[4].parent = null;
+  runs[4].state = 'failed';
+  Object.assign(runs[0].usage, {calls:1, input:20, output:5, cached:10});
+  Object.assign(runs[2].usage, {calls:1, input:80, output:15, cached:30, unpriced_calls:1});
+  Object.assign(runs[1].usage, {unreported_calls:1, invalid_calls:1});
+  Object.assign(f.ledger, {active:3, active_children:1, runs_without_usage:3});
+  Object.assign(f.ledger.totals, {calls:2, input:100, output:20, cached:40,
+    unreported_calls:1, invalid_calls:1, unpriced_calls:1});
+  const {ledger} = parseFrames(JSON.stringify(f))[0];
+  for (let i = 0; i < 2; i++) {
+    const {activeTasks, groups} = summarize(ledger);
+    assert.equal(activeTasks, 2);
+    assert.deepEqual(groups.get(1), {usage:f.ledger.totals, descendants:2, active:1});
+    assert.equal(groups.get(2).usage.input, 80);
+    assert.equal(groups.get(4).usage.calls, 0);
+    assert.deepEqual(ledger, f.ledger);
   }
 });

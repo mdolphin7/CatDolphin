@@ -68,4 +68,22 @@ function parseFrames(text) {
   return lines.map(line => validate(JSON.parse(line)));
 }
 
-if (typeof module !== 'undefined') module.exports = {parseFrames};
+// Validated frames place parents first. Fold each subtree once, including finished work.
+function summarize(ledger) {
+  const groups = new Map();
+  for (const run of ledger.runs) {
+    groups.set(run.id, {usage: {...run.usage}, descendants: 0, active: 0});
+  }
+  for (let i = ledger.runs.length - 1; i >= 0; i--) {
+    const run = ledger.runs[i];
+    if (run.parent === null) continue;
+    const parent = groups.get(run.parent);
+    const child = groups.get(run.id);
+    for (const key of counters) parent.usage[key] += child.usage[key];
+    parent.descendants += 1 + child.descendants;
+    parent.active += Number(run.state === 'running') + child.active;
+  }
+  return {groups, activeTasks: ledger.active - ledger.active_children};
+}
+
+if (typeof module !== 'undefined') module.exports = {parseFrames, summarize};

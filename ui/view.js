@@ -17,7 +17,11 @@ function metric(name, value, note) {
   return card;
 }
 
-function drawMap(runs) {
+function tokens(u) {
+  return u.calls ? number(u.input + u.output) + ' tokens' : 'Tokens unknown';
+}
+
+function drawMap(runs, summaries) {
   const map = byId('map');
   const details = byId('details');
   map.replaceChildren();
@@ -37,20 +41,27 @@ function drawMap(runs) {
     current = button;
     selected = r.id;
     button.setAttribute('aria-pressed', 'true');
-    const u = r.usage;
+    const {usage: u, descendants, active} = summaries.get(r.id);
     details.replaceChildren(element('strong', r.label),
       element('small', '#' + r.id + ' · ' + r.state + (r.parent ? ' · Parent #' + r.parent : ' · Root')),
+      element('p', tokens(u), 'amount'),
+      element('small', descendants ? 'Subtasks included · ' + descendants + ' total · ' + active + ' active' : 'This run only'),
       element('p', u.calls ? number(u.input) + ' input · ' + number(u.output) + ' output' : 'Tokens unknown'),
       element('small', u.calls ? number(u.cached) + ' cached within input' : 'No reported usage'),
       element('p', number(u.calls) + ' reported · ' + number(u.unpriced_calls) + ' unpriced'),
       element('small', number(u.unreported_calls) + ' missing · ' + number(u.invalid_calls) + ' invalid'));
+    if (descendants) details.append(element('p', 'Direct usage'), element('small', tokens(r.usage)));
   }
   for (const r of runs) {
     const branch = element('div', undefined, 'branch');
     const button = element('button', undefined, 'node ' + r.state);
     button.setAttribute('aria-pressed', 'false');
-    button.append(element('small', '#' + r.id + ' · ' + r.state), element('bdi', r.label),
-      element('small', r.usage.calls ? number(r.usage.input + r.usage.output) + ' tokens' : 'Tokens unknown'));
+    const summary = summaries.get(r.id);
+    const kind = r.parent === null ? 'Task' : 'Subtask';
+    button.append(element('small', kind + ' #' + r.id + ' · ' + r.state), element('bdi', r.label),
+      element('strong', tokens(summary.usage), 'amount'));
+    if (summary.descendants) button.append(element('small', 'Subtasks included · ' + summary.descendants));
+    if (summary.usage.unreported_calls) button.append(element('small', 'Partial usage · ' + summary.usage.unreported_calls + ' missing'));
     if (flat && r.parent) button.append(element('small', 'Parent #' + r.parent));
     button.onclick = () => select(r, button);
     branch.append(button);
@@ -72,13 +83,16 @@ function draw(index) {
   slider.value = index + 1;
   byId('back').disabled = index === 0;
   byId('next').disabled = index === snapshots.length - 1;
+  const {activeTasks, groups} = summarize(ledger);
   byId('metrics').replaceChildren(
-    metric('Active runs', ledger.active, ledger.active_children + ' active children'),
+    metric('Active tasks', activeTasks, 'Top-level only'),
+    metric('Active subtasks', ledger.active_children, 'All nested levels'),
     metric('Reported tokens', t.calls ? number(t.input + t.output) : 'Unknown',
-      t.calls ? number(t.cached) + ' cached within input' : 'No reported usage'),
-    metric('Missing usage', number(t.unreported_calls), number(t.invalid_calls) + ' invalid reports'),
-    metric('Unpriced calls', number(t.unpriced_calls), ledger.runs_without_usage + ' runs without usage'));
-  drawMap(ledger.runs);
+      t.calls ? number(t.input) + ' in · ' + number(t.output) + ' out' : 'No reported usage'),
+    metric('Cached input', t.calls ? number(t.cached) : 'Unknown', 'Included in input'));
+  byId('coverage').textContent = number(t.unreported_calls) + ' missing usage reports · ' + number(t.invalid_calls) +
+    ' invalid · ' + number(t.unpriced_calls) + ' unpriced calls · ' + ledger.runs_without_usage + ' runs without usage';
+  drawMap(ledger.runs, groups);
   const panel = byId('reviews');
   panel.textContent = reviews.length ? '' : 'No escalations';
   for (const item of reviews) panel.append(element('p', item.event_id),
@@ -117,14 +131,22 @@ byId('file').onchange = async event => {
 function demo() {
   generation++;
   const empty = Object.fromEntries(counters.map(k => [k, 0]));
-  const totals = {...empty, input: 1200, output: 80, cached: 400, calls: 1, unpriced_calls: 1};
-  const runs = ['Weekly report', 'Collect figures', 'Verify notes', 'Draft summary', 'Cross-check totals'].map((label, i) => ({
-    id:i + 1, parent:[null, 1, 1, 1, 3][i], label, state:i === 1 ? 'succeeded' : 'running', usage:i === 1 ? totals : empty
-  }));
-  const first = {runs:[runs[0]], active:1, active_children:0, runs_without_usage:1, totals:empty};
-  const second = {runs, active:4, active_children:3, runs_without_usage:4, totals};
+  const usage = (input, output, cached) => ({...empty, input, output, cached, calls:1, unpriced_calls:1});
+  const runs = [
+    [null, 'Weekly Report', 'running', usage(250, 70, 0)],
+    [1, 'Collect figures', 'succeeded', usage(1200, 80, 400)],
+    [1, 'Draft summary', 'running'],
+    [null, 'Search Coding', 'running'],
+    [4, 'Check changes', 'running'],
+    [5, 'Run tests', 'running', usage(2000, 400, 600)],
+    [null, 'IcM Triage', 'running'],
+    [7, 'Review signals', 'running', usage(700, 100, 100)]
+  ].map(([parent, label, state, usage = empty], i) => ({id:i + 1, parent, label, state, usage}));
+  const first = {runs:[{...runs[0], usage:empty}], active:1, active_children:0, runs_without_usage:1, totals:empty};
+  const totals = {...empty, input:4150, output:650, cached:1100, calls:4, unpriced_calls:4};
+  const second = {runs, active:7, active_children:4, runs_without_usage:4, totals};
   load([first, second].map((ledger, i) => validate({ledger, more_reviews:false,
-    project_reviews:i ? [{seq:4, event_id:'Example lookup', attempt:2}] : []})), 'Example history');
+    project_reviews:i ? [{seq:4, event_id:'Example lookup', attempt:2}] : []})), 'Example · Synthetic data');
 }
 byId('demo').onclick = demo;
 demo();

@@ -51,3 +51,7 @@ footer { margin-top:20px }
 }
 
 .group:empty { display:none }
+#coverage { margin:-8px 0 18px }
+.amount { display:block; color:#2447b7; font-size:16px; font-weight:700; margin-top:5px }
+#details .amount { font-size:22px }
+#metrics article:nth-child(3) { background:#e5edff; border-color:#c1d1fa }
