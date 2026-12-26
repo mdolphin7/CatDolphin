@@ -5,7 +5,7 @@ use std::path::Path;
 
 const SEPARATORS: [&str; 3] = [" = ", ": ", "="];
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Example {
     pub source: String,
@@ -20,7 +20,7 @@ pub struct Hit<'a> {
     pub answer: &'a str,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Trial {
     pub training: [Example; 3],
@@ -30,6 +30,9 @@ pub struct Trial {
 
 #[derive(Serialize)]
 pub struct Evaluation {
+    pub evaluation_id: String,
+    #[serde(skip)]
+    baseline: String,
     pub separator: &'static str,
     pub total: usize,
     pub active_correct: usize,
@@ -42,15 +45,23 @@ pub struct SettingSkill {
     field: String,
 }
 
-// Legacy rules contain only the delimiter. Neither allowed delimiter nor
-// its predecessor can contain the history separator.
+// A rule lists up to three distinct separators in lookup order. Legacy rules
+// with a single separator and optional rollback history remain valid.
+fn valid_rule(rule: &str) -> bool {
+    let mut seen = [false; SEPARATORS.len()];
+    rule.split('+').all(|sep| {
+        let Some(i) = SEPARATORS.iter().position(|s| *s == sep) else {
+            return false;
+        };
+        !std::mem::replace(&mut seen[i], true)
+    })
+}
+
 fn formats(rule: &str) -> Result<(&str, Option<&str>)> {
     let (active, previous) = rule
         .split_once('|')
         .map_or((rule, None), |(a, b)| (a, Some(b)));
-    if !SEPARATORS.contains(&active)
-        || previous.is_some_and(|p| p == active || !SEPARATORS.contains(&p))
-    {
+    if !valid_rule(active) || previous.is_some_and(|p| p == active || !valid_rule(p)) {
         return Err(Error::Invalid("unknown setting format"));
     }
     Ok((active, previous))
@@ -115,7 +126,7 @@ impl SettingSkill {
                 return Ok(separator.to_owned());
             };
             let (active, _) = formats(rule)?;
-            if active == separator {
+            if active.split('+').any(|s| s == separator) {
                 return Ok(rule.to_owned());
             }
             Ok(format!("{separator}|{active}"))
@@ -156,7 +167,12 @@ impl SettingSkill {
         let rule = ledger
             .recall(&self.key)?
             .ok_or(Error::Invalid("skill not found"))?;
-        Ok(Self::extract(&self.field, formats(&rule)?.0, source))
+        Ok(self.lookup(formats(&rule)?.0, source))
+    }
+
+    fn lookup<'a>(&self, rule: &str, source: &'a str) -> Option<Hit<'a>> {
+        rule.split('+')
+            .find_map(|sep| Self::extract(&self.field, sep, source))
     }
 
     /// Score a fallback format without modifying the current project rule.
@@ -198,26 +214,51 @@ impl SettingSkill {
             if !SEPARATORS.iter().any(|s| matches(s)) {
                 return Err(Error::Invalid("invalid held-out label"));
             }
-            let prior = matches(active);
+            let prior = active.split('+').any(matches);
             active_correct += usize::from(prior);
             candidate_correct += usize::from(prior || matches(separator));
         }
         let improved = active_correct > 0 && candidate_correct > active_correct;
         let mut controls_passed = true;
         for source in &trial.negative {
-            let prior = Self::extract(&self.field, active, source).is_none();
+            let prior = self.lookup(active, source).is_none();
             active_correct += usize::from(prior);
             let abstained = prior && Self::extract(&self.field, separator, source).is_none();
             controls_passed &= abstained;
             candidate_correct += usize::from(abstained);
         }
         let total = trial.held_out.len() + trial.negative.len();
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        serde_json::to_writer(
+            &mut digest,
+            &("trial-v1", self.key.scope(), &self.field, &rule, trial),
+        )?;
         Ok(Evaluation {
+            evaluation_id: format!("{:x}", digest.finalize()),
+            baseline: rule,
             separator,
             total,
             active_correct,
             candidate_correct,
             eligible: improved && controls_passed,
+        })
+    }
+
+    /// Recheck the supplied examples and compare the saved rule under the write lock.
+    pub fn promote(&self, ledger: &mut Ledger, trial: &Trial, evaluation_id: &str) -> Result<()> {
+        let score = self.evaluate(ledger, trial)?;
+        if score.evaluation_id != evaluation_id || !score.eligible {
+            return Err(Error::Invalid(
+                "evaluation mismatch or ineligible candidate",
+            ));
+        }
+        ledger.update_rule(&self.key, None, |current| {
+            if current != Some(score.baseline.as_str()) {
+                return Err(Error::Invalid("skill changed during evaluation"));
+            }
+            let active = formats(&score.baseline)?.0;
+            Ok(format!("{active}+{}|{active}", score.separator))
         })
     }
 
@@ -238,7 +279,18 @@ impl SettingSkill {
 
 #[test]
 fn malformed_or_repeated_history_is_rejected() {
-    for rule in ["", "unknown", "=|", "=|=", "=|: | = ", "=|invalid"] {
+    for rule in [
+        "",
+        "unknown",
+        "=|",
+        "=|=",
+        "=|: | = ",
+        "=|invalid",
+        "=+=",
+        "=+",
+        "=|=+=",
+        "=+bad",
+    ] {
         assert!(formats(rule).is_err());
     }
 }

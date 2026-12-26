@@ -28,6 +28,10 @@ pub struct MemoryKey {
 }
 
 impl MemoryKey {
+    pub(crate) fn scope(&self) -> &str {
+        &self.project
+    }
+
     pub fn new(project: &Path, name: &str) -> Result<Self> {
         check_text(name)?;
         Ok(Self {

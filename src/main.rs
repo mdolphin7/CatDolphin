@@ -32,6 +32,8 @@ enum SkillAction {
     Learn,
     /// Score a candidate format on synthetic cases without saving it.
     Evaluate,
+    /// Recheck a trial and explicitly enable its eligible fallback format.
+    Promote,
     /// Restore the previous distinct format once, without reading stdin.
     Rollback,
     Run,
@@ -112,6 +114,9 @@ enum Command {
     /// Learn from three approved examples or run a numeric lookup on stdin.
     Skill {
         action: SkillAction,
+        /// Evaluation ID from skill evaluate. Required only for promote.
+        #[arg(long)]
+        evaluation: Option<String>,
         field: String,
         #[arg(long)]
         project: PathBuf,
@@ -313,15 +318,26 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Skill {
             action,
+            evaluation,
             field,
             project,
         } => {
+            if evaluation.is_some() != matches!(action, SkillAction::Promote) {
+                return Err(
+                    "skill promote requires --evaluation and other actions forbid it".into(),
+                );
+            }
             let skill = catdolphin::skill::SettingSkill::new(&project, &field)?;
             match action {
-                SkillAction::Evaluate => {
+                SkillAction::Evaluate | SkillAction::Promote => {
                     let trial = serde_json::from_str(&bounded_input(256 * 1024)?)
                         .map_err(|_| "expected a JSON skill trial")?;
-                    serde_json::to_value(skill.evaluate(&ledger, &trial)?)?
+                    if let Some(id) = evaluation {
+                        skill.promote(&mut ledger, &trial, &id)?;
+                        serde_json::json!({"promoted":true})
+                    } else {
+                        serde_json::to_value(skill.evaluate(&ledger, &trial)?)?
+                    }
                 }
                 SkillAction::Learn => {
                     let examples = serde_json::from_str(&bounded_input(256 * 1024)?)
