@@ -21,6 +21,9 @@ jobs:
       - run: cargo +stable fmt --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked
+      - name: Test the offline dashboard parser
+        if: runner.os == 'Linux'
+        run: node --test ui/frames.test.cjs
       - name: Test the offline evaluation scorer
         if: runner.os != 'Windows'
         run: CATD_REPAIR_BINARY="$PWD/target/debug/catd" python3 -B -m unittest discover -s evals
