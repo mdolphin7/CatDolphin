@@ -82,7 +82,16 @@ pub fn pair(
     if now < 0 || a.event == b.event || a.worker == b.worker {
         return Err("expected distinct jobs and workers and a nonnegative clock".into());
     }
-    let project = project.canonicalize()?;
+    dispatch(ledger, &project.canonicalize()?, now, [a, b], execute)
+}
+
+fn dispatch(
+    ledger: &mut Ledger,
+    project: &Path,
+    now: i64,
+    [a, b]: [Task; 2],
+    worker: impl AsyncFn(&Job, &str, &str) -> Result<Reply>,
+) -> Result<serde_json::Value> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -90,20 +99,18 @@ pub fn pair(
     // not block a running worker's deadline or cleanup on the shared runtime.
     let [first, second] = [&a, &b].map(|t| {
         ledger
-            .assign_job(&project, &t.event, t.attempt, now, &t.worker, &t.source)
+            .assign_job(project, &t.event, t.attempt, now, &t.worker, &t.source)
             .ok()
     });
-    let (left, right) = runtime.block_on(async { tokio::join!(a.run(first), b.run(second)) });
+    let run =
+        async |task: &Task, job: Option<Job>| Some(worker(&job?, &task.worker, &task.source).await);
+    let (left, right) = runtime.block_on(async { tokio::join!(run(&a, first), run(&b, second)) });
     let outcomes =
-        [(&a, left), (&b, right)].map(|(task, reply)| task.settle(ledger, &project, now, reply));
+        [(&a, left), (&b, right)].map(|(task, reply)| task.settle(ledger, project, now, reply));
     Ok(serde_json::json!({"outcomes":outcomes}))
 }
 
 impl Task {
-    async fn run(&self, job: Option<Job>) -> Option<Result<Reply>> {
-        Some(execute(&job?, &self.worker, &self.source).await)
-    }
-
     fn settle(
         &self,
         ledger: &mut Ledger,
@@ -197,6 +204,88 @@ mod tests {
     use catdolphin::Ledger;
 
     const FIXTURE: &str = "CATD_TEST_WORKER_MODE";
+
+    #[cfg(unix)]
+    #[test]
+    fn oversized_exchange_keeps_peer_progress_and_retry_after_restart() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path();
+        let db = path.join("ledger");
+        let mut ledger = Ledger::open(&db)?;
+        let tasks = ["a", "b"].map(|name| Task {
+            event: name.into(),
+            worker: name.into(),
+            attempt: 1,
+            source: "workers = 7".into(),
+        });
+        for task in &tasks {
+            ledger.enqueue(path, &task.event, "demo", 0)?;
+            ledger.tick(path, 0)?;
+        }
+        // Echo fixed fixture bytes through two real child pipes. Both children
+        // must be waiting for input before either exchange can finish.
+        let started = std::cell::Cell::new(0);
+        let fixture = async |job: &Job, name: &str, source: &str| -> Result<Reply> {
+            let mut child = Command::new("/bin/cat")
+                .env_clear()
+                .current_dir(path)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()?;
+            started.set(started.get() + 1);
+            tokio::task::yield_now().await;
+            assert_eq!(started.get(), 2);
+            let bytes = if name == "a" {
+                vec![b'x'; 4097]
+            } else {
+                serde_json::to_vec(&Reply {
+                    job_id: job.id,
+                    worker: name.into(),
+                    attempt: job.attempt,
+                    excerpt: source.into(),
+                    line: 1,
+                    answer: "7".into(),
+                })?
+            };
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let result = exchange(&mut child, &bytes, deadline).await;
+            assert!(child.id().is_none());
+            if name == "a" {
+                assert_eq!(
+                    result.as_ref().err().unwrap().to_string(),
+                    "local worker reply too large"
+                );
+            }
+            result
+        };
+        let receipt = dispatch(&mut ledger, path, 1, tasks, fixture)?;
+        assert_eq!(
+            receipt,
+            serde_json::json!({"outcomes":["worker_error","accepted"]})
+        );
+        drop(ledger);
+        let mut ledger = Ledger::open(&db)?;
+        assert_eq!(ledger.job(path, "b")?.unwrap().state, "done");
+        assert!(!ledger.complete_job(path, "a", 1, 2)?);
+        assert!(ledger.tick(path, 29)?.is_none());
+        let retry = ledger.tick(path, 30)?.unwrap();
+        assert_eq!((retry.event_id.as_str(), retry.attempt), ("a", 2));
+        let source = "workers = 7";
+        ledger.assign_job(path, "a", 2, 30, "retry", source)?;
+        let reply = Reply {
+            job_id: retry.id,
+            worker: "retry".into(),
+            attempt: 2,
+            line: 1,
+            excerpt: source.into(),
+            answer: "7".into(),
+        };
+        assert!(ledger.verify_job(path, "a", 31, source, &reply)?);
+        assert_eq!(ledger.job(path, "a")?.unwrap().state, "done");
+        Ok(())
+    }
 
     #[test]
     fn rejected_or_failed_reply_does_not_prevent_peer_completion() -> Result<()> {
