@@ -20,6 +20,23 @@ pub struct Hit<'a> {
     pub answer: &'a str,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Trial {
+    pub training: [Example; 3],
+    pub held_out: Vec<Example>,
+    pub negative: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct Evaluation {
+    pub separator: &'static str,
+    pub total: usize,
+    pub active_correct: usize,
+    pub candidate_correct: usize,
+    pub eligible: bool,
+}
+
 pub struct SettingSkill {
     key: MemoryKey,
     field: String,
@@ -92,6 +109,20 @@ impl SettingSkill {
         examples: &[Example; 3],
         run: Option<i64>,
     ) -> Result<()> {
+        let separator = self.infer(examples)?;
+        ledger.update_rule(&self.key, run, |current| {
+            let Some(rule) = current else {
+                return Ok(separator.to_owned());
+            };
+            let (active, _) = formats(rule)?;
+            if active == separator {
+                return Ok(rule.to_owned());
+            }
+            Ok(format!("{separator}|{active}"))
+        })
+    }
+
+    fn infer(&self, examples: &[Example; 3]) -> Result<&'static str> {
         let [first, second, held_out] = examples;
         if examples.iter().any(|e| e.source.len() > 65536)
             || first.answer == second.answer
@@ -115,16 +146,7 @@ impl SettingSkill {
         if !verified(separator, held_out) {
             return Err(Error::Invalid("held-out example failed"));
         }
-        ledger.update_rule(&self.key, run, |current| {
-            let Some(rule) = current else {
-                return Ok(separator.to_owned());
-            };
-            let (active, _) = formats(rule)?;
-            if active == separator {
-                return Ok(rule.to_owned());
-            }
-            Ok(format!("{separator}|{active}"))
-        })
+        Ok(separator)
     }
 
     pub fn apply<'a>(&self, ledger: &Ledger, source: &'a str) -> Result<Option<Hit<'a>>> {
@@ -135,6 +157,68 @@ impl SettingSkill {
             .recall(&self.key)?
             .ok_or(Error::Invalid("skill not found"))?;
         Ok(Self::extract(&self.field, formats(&rule)?.0, source))
+    }
+
+    /// Score a fallback format without modifying the current project rule.
+    pub fn evaluate(&self, ledger: &Ledger, trial: &Trial) -> Result<Evaluation> {
+        let rule = ledger
+            .recall(&self.key)?
+            .ok_or(Error::Invalid("skill not found"))?;
+        let active = formats(&rule)?.0;
+        if !(2..=64).contains(&trial.held_out.len()) || !(1..=64).contains(&trial.negative.len()) {
+            return Err(Error::Invalid(
+                "expected 2–64 positives and 1–64 negative controls",
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for source in trial
+            .training
+            .iter()
+            .chain(&trial.held_out)
+            .map(|e| &e.source)
+            .chain(&trial.negative)
+        {
+            if source.len() > 65536
+                || source.trim().is_empty()
+                || !seen.insert(source.trim().replace("\r\n", "\n"))
+            {
+                return Err(Error::Invalid(
+                    "expected distinct nonblank sources up to 64 KiB",
+                ));
+            }
+        }
+        let separator = self.infer(&trial.training)?;
+        let mut active_correct = 0;
+        let mut candidate_correct = 0;
+        for e in &trial.held_out {
+            let matches = |sep: &str| {
+                Self::extract(&self.field, sep, &e.source)
+                    .is_some_and(|h| h.line == e.line && h.answer == e.answer)
+            };
+            if !SEPARATORS.iter().any(|s| matches(s)) {
+                return Err(Error::Invalid("invalid held-out label"));
+            }
+            let prior = matches(active);
+            active_correct += usize::from(prior);
+            candidate_correct += usize::from(prior || matches(separator));
+        }
+        let improved = active_correct > 0 && candidate_correct > active_correct;
+        let mut controls_passed = true;
+        for source in &trial.negative {
+            let prior = Self::extract(&self.field, active, source).is_none();
+            active_correct += usize::from(prior);
+            let abstained = prior && Self::extract(&self.field, separator, source).is_none();
+            controls_passed &= abstained;
+            candidate_correct += usize::from(abstained);
+        }
+        let total = trial.held_out.len() + trial.negative.len();
+        Ok(Evaluation {
+            separator,
+            total,
+            active_correct,
+            candidate_correct,
+            eligible: improved && controls_passed,
+        })
     }
 
     pub fn rollback(&self, ledger: &mut Ledger) -> Result<()> {

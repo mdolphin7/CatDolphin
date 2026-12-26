@@ -55,31 +55,63 @@ fn validation_prevents_regression_and_namespaces_are_distinct() {
     assert_eq!(db.recall(&note).unwrap().as_deref(), Some("private"));
 }
 
+fn cli(
+    dir: &std::path::Path,
+    field: &str,
+    action: &str,
+    project: &str,
+    input: &str,
+) -> Option<serde_json::Value> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(dir)
+        .env("CATD_DB", "db")
+        .args(["skill", action, field, "--project", project, "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    out.status
+        .success()
+        .then(|| serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap())
+}
+
+#[test]
+fn cli_scores_the_documented_trial_without_changing_the_skill() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |action: &str, input: &str| cli(dir.path(), "n", action, ".", input);
+    let training = r#"[{"source":"n=1","line":1,"answer":"1"},{"source":"n=2","line":1,"answer":"2"},{"source":"n=3","line":1,"answer":"3"}]"#;
+    run("learn", training).unwrap();
+    let trial = r#"{
+        "training":[{"source":"n: 4","line":1,"answer":"4"},{"source":"n: 5","line":1,"answer":"5"},{"source":"n: 6","line":1,"answer":"6"}],
+        "held_out":[{"source":"n=7","line":1,"answer":"7"},{"source":"other=1\nn: 8","line":2,"answer":"8"}],
+        "negative":["n: 9\nn=10","old_n: 11"]
+    }"#;
+    let score = serde_json::json!({"separator":": ","total":4,"active_correct":3,"candidate_correct":4,"eligible":true});
+    let boundary = trial.to_owned() + &" ".repeat(256 * 1024 - trial.len());
+    for input in [trial, boundary.as_str()] {
+        assert_eq!(run("evaluate", input).unwrap(), score);
+    }
+    assert!(run("evaluate", "{").is_none());
+    assert!(run("evaluate", &(boundary + " ")).is_none());
+    assert_eq!(run("run", "n=8").unwrap()["hit"]["answer"], "8");
+    assert!(run("run", "n: 8").unwrap()["hit"].is_null());
+    assert!(run("rollback", "").is_none());
+}
+
 #[test]
 fn cli_reloads_the_format_without_reusing_answers() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("other")).unwrap();
-    let invoke = |action: &str, project: &str, input: &str| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
-            .current_dir(dir.path())
-            .env("CATD_DB", "db")
-            .args(["skill", action, "limit", "--project", project, "--json"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
-        out.status
-            .success()
-            .then(|| serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap())
-    };
+    let invoke =
+        |action: &str, project: &str, input: &str| cli(dir.path(), "limit", action, project, input);
     let training = r#"[{"source":"limit = 3","line":1,"answer":"3"},{"source":"limit = 11","line":1,"answer":"11"},{"source":"limit = 24","line":1,"answer":"24"}]"#;
     assert!(invoke("learn", ".", "[]").is_none());
     assert_eq!(invoke("learn", ".", training).unwrap()["learned"], true);
@@ -154,4 +186,69 @@ fn unfinished_children_prevent_skill_promotion() {
     ));
     assert!(skill.apply(&ledger, "limit=4").unwrap().is_some());
     assert_eq!(ledger.status().unwrap().active, 2);
+}
+
+#[test]
+fn trial_requires_improvement_without_regression_and_keeps_the_saved_rule() {
+    use catdolphin::skill::Trial;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("ledger");
+    let mut db = Ledger::open(&path).unwrap();
+    let skill = SettingSkill::new(root, "limit").unwrap();
+    let case = |sep: &str, n: &str| Example {
+        source: format!("other = 1\nlimit{sep}{n}"),
+        line: 2,
+        answer: n.into(),
+    };
+    let mut trial = Trial {
+        training: examples(": "),
+        held_out: vec![case("=", "12"), case(": ", "13")],
+        negative: vec!["old_limit = 3".into(), "limit=4\nlimit: 4".into()],
+    };
+    assert!(skill.evaluate(&db, &trial).is_err());
+    skill.learn(&mut db, &examples("=")).unwrap();
+    let score = skill.evaluate(&db, &trial).unwrap();
+    assert_eq!(
+        (score.active_correct, score.candidate_correct, score.total),
+        (3, 4, 4)
+    );
+    assert!(score.eligible);
+    trial.negative.pop();
+    trial.held_out.push(case(" = ", "14"));
+    let partial = skill.evaluate(&db, &trial).unwrap();
+    assert_eq!(
+        (
+            partial.active_correct,
+            partial.candidate_correct,
+            partial.total
+        ),
+        (2, 3, 4)
+    );
+    assert!(partial.eligible);
+    trial.held_out.pop();
+    trial.held_out.push(case(": ", "15"));
+    trial.negative.push("limit: 88".into());
+    assert!(!skill.evaluate(&db, &trial).unwrap().eligible);
+    trial.negative.pop();
+    trial.held_out.pop();
+    trial.held_out[1] = case("=", "13");
+    assert!(!skill.evaluate(&db, &trial).unwrap().eligible);
+    trial.held_out[0] = case(": ", "12");
+    trial.held_out[1] = case(": ", "13");
+    assert!(!skill.evaluate(&db, &trial).unwrap().eligible);
+    trial.held_out[0].line = 1;
+    assert!(skill.evaluate(&db, &trial).is_err());
+    trial.held_out[0] = case("=", "12");
+    trial
+        .negative
+        .push(trial.training[0].source.replace('\n', "\r\n"));
+    assert!(skill.evaluate(&db, &trial).is_err());
+    trial.negative.clear();
+    assert!(skill.evaluate(&db, &trial).is_err());
+    drop(db);
+    let db = Ledger::open(path).unwrap();
+    assert!(skill.apply(&db, "limit: 17").unwrap().is_none());
+    assert_eq!(skill.apply(&db, "limit=17").unwrap().unwrap().answer, "17");
+    assert!(db.events(0, 1).unwrap().is_empty());
 }

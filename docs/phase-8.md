@@ -32,3 +32,7 @@ The host captures both UTF-8 files before the first request, up to 256 KiB each.
 The JSON result lists both child answers in input order with snapshot digests, line numbers and excerpts. Expect same_text to be false here. It compares the selected lines literally. It cannot establish that the model picked the most relevant line or that the files stayed unchanged. If either lookup fails, no comparison is published. The ledger retains completed work and reported usage.
 
 For an offline exercise, run cargo test --locked --test ask comp from the repository root. The scripted loopback replies require no installed model.
+
+## Offline acceptance
+
+On macOS, main at 77d4c6f passed 103 Rust tests, 19 Python checks, strict Clippy and a release build with 96.43% Rust line coverage. Three scripted comparisons verified six digests, twelve accounted calls and no source text in events. Regression tests rejected partial, truncated and unseen lines. These checks cover the execution protocol and literal comparisons. They do not measure model judgment.
