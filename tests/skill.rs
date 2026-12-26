@@ -59,6 +59,7 @@ fn cli(
     dir: &std::path::Path,
     field: &str,
     action: &str,
+    evaluation: Option<&str>,
     project: &str,
     input: &str,
 ) -> Option<serde_json::Value> {
@@ -66,6 +67,7 @@ fn cli(
         .current_dir(dir)
         .env("CATD_DB", "db")
         .args(["skill", action, field, "--project", project, "--json"])
+        .args(evaluation.map(|id| format!("--evaluation={id}")))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -84,9 +86,9 @@ fn cli(
 }
 
 #[test]
-fn cli_scores_the_documented_trial_without_changing_the_skill() {
+fn cli_scores_the_documented_trial_and_requires_explicit_promotion() {
     let dir = tempfile::tempdir().unwrap();
-    let run = |action: &str, input: &str| cli(dir.path(), "n", action, ".", input);
+    let run = |action: &str, input: &str| cli(dir.path(), "n", action, None, ".", input);
     let training = r#"[{"source":"n=1","line":1,"answer":"1"},{"source":"n=2","line":1,"answer":"2"},{"source":"n=3","line":1,"answer":"3"}]"#;
     run("learn", training).unwrap();
     let trial = r#"{
@@ -94,7 +96,10 @@ fn cli_scores_the_documented_trial_without_changing_the_skill() {
         "held_out":[{"source":"n=7","line":1,"answer":"7"},{"source":"other=1\nn: 8","line":2,"answer":"8"}],
         "negative":["n: 9\nn=10","old_n: 11"]
     }"#;
-    let score = serde_json::json!({"separator":": ","total":4,"active_correct":3,"candidate_correct":4,"eligible":true});
+    let result = run("evaluate", trial).unwrap();
+    let id = result["evaluation_id"].as_str().unwrap();
+    assert_eq!(id.len(), 64);
+    let score = serde_json::json!({"evaluation_id":id,"separator":": ","total":4,"active_correct":3,"candidate_correct":4,"eligible":true});
     let boundary = trial.to_owned() + &" ".repeat(256 * 1024 - trial.len());
     for input in [trial, boundary.as_str()] {
         assert_eq!(run("evaluate", input).unwrap(), score);
@@ -104,14 +109,28 @@ fn cli_scores_the_documented_trial_without_changing_the_skill() {
     assert_eq!(run("run", "n=8").unwrap()["hit"]["answer"], "8");
     assert!(run("run", "n: 8").unwrap()["hit"].is_null());
     assert!(run("rollback", "").is_none());
+    assert!(run("promote", "").is_none());
+    assert!(cli(dir.path(), "n", "run", Some(id), ".", "").is_none());
+    let promote = |input: &str| cli(dir.path(), "n", "promote", Some(id), ".", input);
+    assert!(promote(&trial.replace("old_n", "other_n")).is_none());
+    assert_eq!(promote(trial).unwrap()["promoted"], true);
+    assert!(promote(trial).is_none());
+    assert_eq!(run("run", "n: 9").unwrap()["hit"]["answer"], "9");
+    assert_eq!(run("run", "n=9").unwrap()["hit"]["answer"], "9");
+    assert!(run("run", "n=9\nn: 9").unwrap()["hit"].is_null());
+    run("rollback", "").unwrap();
+    assert!(run("run", "n: 9").unwrap()["hit"].is_null());
+    assert_eq!(run("run", "n=9").unwrap()["hit"]["answer"], "9");
+    assert!(run("rollback", "").is_none());
 }
 
 #[test]
 fn cli_reloads_the_format_without_reusing_answers() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("other")).unwrap();
-    let invoke =
-        |action: &str, project: &str, input: &str| cli(dir.path(), "limit", action, project, input);
+    let invoke = |action: &str, project: &str, input: &str| {
+        cli(dir.path(), "limit", action, None, project, input)
+    };
     let training = r#"[{"source":"limit = 3","line":1,"answer":"3"},{"source":"limit = 11","line":1,"answer":"11"},{"source":"limit = 24","line":1,"answer":"24"}]"#;
     assert!(invoke("learn", ".", "[]").is_none());
     assert_eq!(invoke("learn", ".", training).unwrap()["learned"], true);
@@ -250,5 +269,72 @@ fn trial_requires_improvement_without_regression_and_keeps_the_saved_rule() {
     let db = Ledger::open(path).unwrap();
     assert!(skill.apply(&db, "limit: 17").unwrap().is_none());
     assert_eq!(skill.apply(&db, "limit=17").unwrap().unwrap().answer, "17");
+    assert!(db.events(0, 1).unwrap().is_empty());
+}
+
+#[test]
+fn promotion_is_project_scoped_and_serialized_against_the_evaluated_rule() {
+    use catdolphin::skill::Trial;
+    let dir = tempfile::tempdir().unwrap();
+    let other = dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let path = dir.path().join("db");
+    let mut db = Ledger::open(&path).unwrap();
+    let skill = SettingSkill::new(dir.path(), "limit").unwrap();
+    let foreign = SettingSkill::new(&other, "limit").unwrap();
+    for s in [&skill, &foreign] {
+        s.learn(&mut db, &examples("=")).unwrap();
+    }
+    let mut trial = Trial {
+        training: examples(": "),
+        held_out: ["limit=8", "limit: 8", "limit = 8"]
+            .map(|src| Example {
+                source: src.into(),
+                line: 1,
+                answer: "8".into(),
+            })
+            .into(),
+        negative: vec!["limit: 9".into()],
+    };
+    let rejected = skill.evaluate(&db, &trial).unwrap();
+    assert!(
+        skill
+            .promote(&mut db, &trial, &rejected.evaluation_id)
+            .is_err()
+    );
+    trial.negative[0] = "old_limit: 9".into();
+    let id = skill.evaluate(&db, &trial).unwrap().evaluation_id;
+    assert!(foreign.promote(&mut db, &trial, &id).is_err());
+    let gate = std::sync::Barrier::new(2);
+    let writers = [Ledger::open(&path).unwrap(), Ledger::open(&path).unwrap()];
+    std::thread::scope(|scope| {
+        let jobs = writers.map(|mut writer| {
+            let (gate, skill, trial, id) = (&gate, &skill, &trial, &id);
+            scope.spawn(move || {
+                gate.wait();
+                skill.promote(&mut writer, trial, id).is_ok()
+            })
+        });
+        let [a, b] = jobs.map(|j| j.join().unwrap());
+        assert_ne!(a, b);
+    });
+    trial.training = examples(" = ");
+    let next = skill.evaluate(&db, &trial).unwrap();
+    assert_eq!((next.active_correct, next.candidate_correct), (3, 4));
+    skill.promote(&mut db, &trial, &next.evaluation_id).unwrap();
+    for sep in ["=", ": ", " = "] {
+        assert!(
+            skill
+                .apply(&db, &format!("limit{sep}42"))
+                .unwrap()
+                .is_some()
+        );
+    }
+    skill.learn(&mut db, &examples("=")).unwrap();
+    skill.rollback(&mut db).unwrap();
+    assert!(skill.apply(&db, "limit = 42").unwrap().is_none());
+    assert!(skill.apply(&db, "limit: 42").unwrap().is_some());
+    assert!(skill.rollback(&mut db).is_err());
+    assert!(foreign.apply(&db, "limit: 42").unwrap().is_none());
     assert!(db.events(0, 1).unwrap().is_empty());
 }
