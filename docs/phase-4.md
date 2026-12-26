@@ -6,7 +6,7 @@ Subsequent gates require a one-shot scheduler that claims at most one due job, o
 
 ## Try the local queue
 
-Run the release build from the repository root. Each example uses its own disposable ledger under target and leaves the calling shell unchanged. Neither example runs a model or external action.
+Run `cargo build --release --locked` from the repository root before either example. Each example uses its own disposable ledger under target and leaves the calling shell unchanged. Neither example runs a model or external action.
 
 ```bash
 (

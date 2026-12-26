@@ -6,16 +6,23 @@ Use the Rust CLI to [ask a local model about one file](docs/ask.md) and inspect 
 
 [Setting skills](docs/phase-3.md) learn numeric lookups from three approved inputs and can run offline. [Project memory](docs/phase-2.md) stores explicitly selected notes across restarts. [Local model evaluations](evals/README.md) cover exact answers and source citations separately.
 
-## Try the ledger without a model
+[Set up the CLI](#set-up-the-cli) before trying the offline workflows. You can [schedule a synthetic task](docs/phase-4.md), [verify a local worker result](docs/phase-5.md), or [watch the terminal dashboard](docs/phase-6.md). The [delegation demo](docs/phase-7.md) uses explicit project limits to draft progress reports and replies from synthetic percentages. It never sends them.
 
-The commands below record caller-supplied observations and need no API key.
+## Set up the CLI
 
-Install stable Rust and a C compiler for bundled SQLite. From the repository root, run the following commands in a POSIX shell. A fresh temporary database makes the example IDs reproducible.
+Install stable Rust and a C compiler for bundled SQLite. Run these commands from the repository root in a POSIX shell. The queue and worker demos require the release build. Keep this shell open for the examples.
 
 ```bash
-cargo build --locked
+cargo build --release --locked
+export PATH="$PWD/target/release:$PATH"
+```
+
+## Try the ledger without a model
+
+[Set up the CLI](#set-up-the-cli) first. The commands below record caller-supplied observations and need no API key. A fresh temporary database makes the example IDs reproducible.
+
+```bash
 export CATD_DB="$(mktemp -d)/demo.sqlite3"
-export PATH="$PWD/target/debug:$PATH"
 catd start "Weekly report"
 catd start "Check source notes" --parent 1
 catd record 2 --call-id example-1 --model demo --input 1200 --cached 400 --output 80 --cost-microusd 2400
@@ -28,7 +35,7 @@ catd status --at 3 --json
 unset CATD_DB
 ```
 
-On Windows, use `target\debug\catd.exe` and set `$env:CATD_DB` to a fresh file. For a persistent installation, use `cargo install --locked --path .`.
+On Windows, use `target\release\catd.exe` and set `$env:CATD_DB` to a fresh file. For a persistent installation, use `cargo install --locked --path .`.
 
 ## Understand the ledger
 

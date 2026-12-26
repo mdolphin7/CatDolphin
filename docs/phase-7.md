@@ -8,6 +8,10 @@
 
 ## Try policy storage
 
+[Set up the CLI](../README.md#set-up-the-cli) first so the shell can find `catd`. Run both examples in that same shell.
+
+Before using an existing ledger, close older clients and back up the ledger. The first positive policy limit upgrades earlier schemas to version 6. The first recorded draft decision upgrades any earlier schema to version 7, even when the policy denies the draft. Clients without support for the new version cannot reopen the ledger.
+
 The policy command stores limits only. Use a fresh ledger and an existing project directory.
 
 ~~~bash
@@ -46,3 +50,13 @@ The report shows the range 40–90% and latest value 40%. The reply compares 40%
 Input is a JSON array of 1–100 integers from 0 through 100, up to 1,024 bytes. Malformed input fails before a decision. Each valid new request commits its decision and run events together. Denial records a failed run and returns a nonzero exit code. Success records local generation, even if stdout later fails. Nothing is sent or approved.
 
 Use a non-sensitive request ID unique within the project. Identical retries reuse the run while the policy revision is unchanged. After any change to that workflow, including revocation and re-enabling, use a fresh ID. Conflicting reuse fails. The decision command returns the original outcome, revision, workflow and run ID. The ledger stores request IDs and a SHA-256 digest of the ordered percentage bytes for matching retries. Short sequences can be guessed. Use synthetic inputs only and keep the ledger private.
+
+## Offline acceptance
+
+On macOS, main at 1a2aa07 passed formatting, strict Clippy, 101 Rust tests, 19 Python checks and the release build. Rust line coverage was 96.44%. Both examples above ran against fresh ledgers.
+
+- Four simultaneous copies of each of two requests produced one report run and one reply run. After revocation, two new requests produced two recorded denials. The four runs produced eight journal events and no model calls.
+- Twelve policy writes in three groups of four produced three revisions. The test suite also checked conflicting retries and rollback of a decision, run and schema upgrade when the finish event failed.
+- In a separate shared ledger, a note and a numeric lookup learned before the upgrade remained usable after both drafts. The lookup returned 125 on line 2 and the previously verified local worker job remained done.
+
+This exercise covers only synthetic progress summaries and local policy enforcement. It does not evaluate free-form writing, autonomous replies, external delivery or access to business systems.
