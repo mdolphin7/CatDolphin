@@ -155,3 +155,53 @@ fn unfinished_children_prevent_skill_promotion() {
     assert!(skill.apply(&ledger, "limit=4").unwrap().is_some());
     assert_eq!(ledger.status().unwrap().active, 2);
 }
+
+#[test]
+fn trial_requires_improvement_without_regression_and_keeps_the_saved_rule() {
+    use catdolphin::skill::Trial;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("ledger");
+    let mut db = Ledger::open(&path).unwrap();
+    let skill = SettingSkill::new(root, "limit").unwrap();
+    let case = |sep: &str, n: &str| Example {
+        source: format!("other = 1\nlimit{sep}{n}"),
+        line: 2,
+        answer: n.into(),
+    };
+    let mut trial = Trial {
+        training: examples(": "),
+        held_out: vec![case("=", "12"), case(": ", "13")],
+        negative: vec!["old_limit = 3".into(), "limit=4\nlimit: 4".into()],
+    };
+    assert!(skill.evaluate(&db, &trial).is_err());
+    skill.learn(&mut db, &examples("=")).unwrap();
+    let score = skill.evaluate(&db, &trial).unwrap();
+    assert_eq!(
+        (score.active_correct, score.candidate_correct, score.total),
+        (3, 4, 4)
+    );
+    assert!(score.eligible);
+    trial.negative.push("limit: 88".into());
+    assert!(!skill.evaluate(&db, &trial).unwrap().eligible);
+    trial.negative.pop();
+    trial.held_out[1] = case("=", "13");
+    assert!(!skill.evaluate(&db, &trial).unwrap().eligible);
+    trial.held_out[0] = case(": ", "12");
+    trial.held_out[1] = case(": ", "13");
+    assert!(!skill.evaluate(&db, &trial).unwrap().eligible);
+    trial.held_out[0].line = 1;
+    assert!(skill.evaluate(&db, &trial).is_err());
+    trial.held_out[0] = case("=", "12");
+    trial
+        .negative
+        .push(trial.training[0].source.replace('\n', "\r\n"));
+    assert!(skill.evaluate(&db, &trial).is_err());
+    trial.negative.clear();
+    assert!(skill.evaluate(&db, &trial).is_err());
+    drop(db);
+    let db = Ledger::open(path).unwrap();
+    assert!(skill.apply(&db, "limit: 17").unwrap().is_none());
+    assert_eq!(skill.apply(&db, "limit=17").unwrap().unwrap().answer, "17");
+    assert!(db.events(0, 1).unwrap().is_empty());
+}

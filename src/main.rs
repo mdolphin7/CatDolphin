@@ -30,6 +30,8 @@ enum MemoryAction {
 #[derive(Clone, clap::ValueEnum)]
 enum SkillAction {
     Learn,
+    /// Score a candidate format on synthetic cases without saving it.
+    Evaluate,
     /// Restore the previous distinct format once, without reading stdin.
     Rollback,
     Run,
@@ -314,30 +316,22 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             field,
             project,
         } => {
-            use std::io::Read;
             let skill = catdolphin::skill::SettingSkill::new(&project, &field)?;
-            let mut input = String::new();
-            if matches!(action, SkillAction::Learn | SkillAction::Run) {
-                let limit = if matches!(action, SkillAction::Learn) {
-                    256 * 1024
-                } else {
-                    64 * 1024
-                };
-                std::io::stdin()
-                    .take(limit + 1)
-                    .read_to_string(&mut input)?;
-                if input.len() as u64 > limit {
-                    return Err("skill input too large".into());
-                }
-            }
             match action {
+                SkillAction::Evaluate => {
+                    let trial = serde_json::from_str(&bounded_input(256 * 1024)?)
+                        .map_err(|_| "expected a JSON skill trial")?;
+                    serde_json::to_value(skill.evaluate(&ledger, &trial)?)?
+                }
                 SkillAction::Learn => {
-                    let examples =
-                        serde_json::from_str(&input).map_err(|_| "expected three JSON examples")?;
+                    let examples = serde_json::from_str(&bounded_input(256 * 1024)?)
+                        .map_err(|_| "expected three JSON examples")?;
                     skill.learn(&mut ledger, &examples)?;
                     serde_json::json!({"learned":true})
                 }
-                SkillAction::Run => serde_json::json!({"hit":skill.apply(&ledger,&input)?}),
+                SkillAction::Run => {
+                    serde_json::json!({"hit":skill.apply(&ledger,&bounded_input(64 * 1024)?)?})
+                }
                 SkillAction::Rollback => {
                     skill.rollback(&mut ledger)?;
                     serde_json::json!({"restored":true})
