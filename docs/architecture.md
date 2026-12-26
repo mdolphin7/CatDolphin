@@ -20,9 +20,16 @@ New ledgers start at SQLite user version 1. The first missing usage event or pos
 | 5 | Remote workers | Independently verified results, stale replies rejected |
 | 6 | Control center | Live run tree, usage, approvals and replay |
 | 7 | Personal delegation | User-defined limits and auditable outcomes across workflows |
+| 8 | [Shared execution engine](phase-8.md) | Multiple tasks share enforced budgets and retain independent verification |
+| 9 | Skill improvement | Candidate skills improve held-out results with rollback and explicit promotion |
+| 10 | Remote cooperation | Separate nodes exchange bounded work and reject stale or unauthorized results |
+| 11 | Visual control center | A local task graph matches ledger usage, review state and replay |
+| 12 | Workflow integration | Scoped adapters demonstrate auditable delegation with synthetic events |
+
+Phases 8–12 are planned increments. Use synthetic inputs and local simulations until real infrastructure and actions are explicitly authorized.
 
 The SQLite application ID is the four-byte marker CATD. On open, CatDolphin compares the stored tables and indexes with the bundled schema, allowing CRLF or LF. Unmarked v1 and v2 ledgers with the original definitions receive the marker transactionally. A foreign ID, unexpected database object or incompatible definition stops the open. Back up customized databases before upgrading. This check guards against accidentally choosing the wrong file, not malicious owners.
 
 ## Local execution boundaries
 
-The ask and repair loops own deadlines, output allowances, interruption and action dispatch. The shared model client in src/model.rs handles loopback HTTP, JSON and SSE and records reported, incomplete or invalid usage before either loop accepts a model action. The source module operates only on an in-memory snapshot and tracks which excerpts can be cited or replaced. Neither module can write the source or mark the run successful.
+The ask and repair loops own deadlines, interruption and action dispatch. A per-run session enforces model call and output allowances. The shared model client in src/model.rs handles loopback HTTP, JSON and SSE and records reported, incomplete or invalid usage before either loop accepts a model action. The source module operates only on an in-memory snapshot and tracks which excerpts can be cited or replaced. Neither module can write the source or mark the run successful.
