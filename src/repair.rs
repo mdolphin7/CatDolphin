@@ -19,9 +19,11 @@ pub struct Repair {
     /// Run another reviewed task in order. Repeat up to seven times. Emits a JSON report.
     #[arg(long, requires = "plan_stdin")]
     also: Vec<String>,
-    /// Test two selected repairs together in one module, including both independent suites.
+    /// Test two selected repairs together. Different files require a reviewed integration suite.
     #[arg(long, requires = "also", conflicts_with = "record_experience")]
     verify_pair: bool,
+    #[arg(skip)]
+    integration_test: Option<String>,
     /// Include this delivered batch in the project's recent repair statistics.
     #[arg(long, requires = "also")]
     record_experience: bool,

@@ -8,7 +8,7 @@ catd --json repair boxes --also cartons --plan-stdin --verify-pair \
   --attempts 4 --max-output-tokens 1024 --timeout-secs 45 < reviewed.json
 ~~~
 
-Both tasks must target different functions in the same file at the reviewed commit. Both tasks can use [the same shared dependencies and separate downstream checks](phase-45.md). Experience recording is unsupported in this mode. Ordinary batches still check each proposal separately.
+For this mode both tasks target different functions in the same file at the reviewed commit. For separate modules, [authorize a cross-file integration suite](phase-46.md). Both tasks can use [the same shared dependencies and separate downstream checks](phase-45.md). Experience recording is unsupported in this mode. Ordinary batches still check each proposal separately.
 
 ## Reading the result
 
