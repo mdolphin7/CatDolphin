@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use snapshot::Snapshot;
 pub(crate) use snapshot::{SourceOnStderr, diagnostics_allowed, help_allowed};
-use source::{Evidence, Source};
+use source::{Evidence, Page, Source};
 use std::{
     io::Write,
     num::NonZeroU16,
@@ -392,15 +392,17 @@ impl Query {
                 }
             };
             // Retain the task once, alongside the first page or before its search.
-            let mut prompt = self.observation_prompt(&observation, source.has_unseen(), step);
+            let mut prompt = self.observation_prompt(&observation, &source, step);
             if step == 1 {
                 messages.clear();
                 messages.push(json!({"role":"system","content":self.instructions(last)}));
                 if is_search {
                     messages.push(json!({"role":"user","content":self.question}));
-                } else {
+                } else if self.propose || self.compare || self.verbatim {
                     prompt.push_str("\nQuestion: ");
                     prompt.push_str(&self.question);
+                } else {
+                    prompt = format!("Question: {}\n{prompt}", self.question);
                 }
             }
             if step > 1 || is_search {
@@ -411,12 +413,7 @@ impl Query {
         Err("step budget exhausted".into())
     }
 
-    fn observation_prompt(
-        &self,
-        observation: &serde_json::Value,
-        has_unseen: bool,
-        step: u32,
-    ) -> String {
+    fn observation_prompt(&self, page: &Page, source: &Source, step: u32) -> String {
         let guide = if self.compare {
             r#"Example: for 'timeout = 60' on line 3, output {"action":"answer","text":"timeout = 60","lines":[3]}."#
         } else if self.propose {
@@ -424,8 +421,19 @@ impl Query {
         } else {
             r#"Example: for 'timeout = 60' on line 3 and a request for the value, output {"action":"answer","text":"60","lines":[3]}."#
         };
+        let next = page.next_start;
+        let observation = json!({"total_lines":source.line_count(),"matches":page.matches,"has_more":next.is_some(),"next_start":next});
         let mut prompt = format!("File data: {observation}\n");
-        let next = observation["next_start"].as_u64();
+        if !self.propose && !self.compare && !self.verbatim {
+            if page.matches.is_empty() && step == 1 {
+                prompt.push_str(r#"No literal matches. Inspect the start of the file now with {"action":"read","start":1}. Do not answer without evidence."#);
+                return prompt;
+            }
+            if let Some(key) = source.reference(page) {
+                prompt.push_str(&format!(r#"For a direct lookup answer with the exact value already visible. If the question requires another lookup, return only {{"action":"find","needle":"{key} ="}} now."#));
+                return prompt;
+            }
+        }
         if self.propose || next.is_none() {
             prompt.push_str(guide);
         }
@@ -437,7 +445,7 @@ impl Query {
             if step > 1 && !self.propose {
                 prompt.push_str("\nIf the final value is visible, answer the original question now and cite its line.");
             }
-        } else if has_unseen {
+        } else if source.has_unseen() {
             prompt.push_str(r#" If necessary, read more with {"action":"read","start":1} or {"action":"find","needle":"text"}."#);
         }
         prompt

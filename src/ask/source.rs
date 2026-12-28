@@ -12,6 +12,11 @@ pub(super) struct Evidence {
     pub(super) line: usize,
     pub(super) excerpt: String,
 }
+pub(super) struct Page {
+    pub matches: Vec<Evidence>,
+    pub next_start: Option<usize>,
+}
+
 pub(super) struct Source<'a> {
     lines: Vec<&'a str>,
     seen: BTreeMap<usize, String>,
@@ -32,7 +37,7 @@ impl<'a> Source<'a> {
         self.seen.len() < self.lines.len()
     }
 
-    pub(super) fn observe(&mut self, start: usize, needle: &str) -> Result<Value> {
+    pub(super) fn observe(&mut self, start: usize, needle: &str) -> Result<Page> {
         if start == 0 || start > self.lines.len() {
             return Err("line outside the file".into());
         }
@@ -74,10 +79,42 @@ impl<'a> Source<'a> {
                 excerpt,
             });
         }
-        Ok(
-            json!({"total_lines":self.lines.len(),"matches":items,"has_more":next_start.is_some(),"next_start":next_start}),
-        )
+        Ok(Page {
+            matches: items,
+            next_start,
+        })
     }
+
+    // Suggest only a literal already visible on this page. Never mark its target seen.
+    pub(super) fn reference(&self, page: &Page) -> Option<&str> {
+        for item in &page.matches {
+            if !self.complete(item) {
+                continue;
+            }
+            let Some((_, key)) = self.lines[item.line - 1].split_once(" = ") else {
+                continue;
+            };
+            // Leave two bytes for the assignment suffix in the 256-byte search limit.
+            if key.len() > 254
+                || !key.starts_with(|c: char| c.is_ascii_alphabetic())
+                || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                continue;
+            }
+            let mut defs = self.lines.iter().enumerate().filter(|(_, line)| {
+                line.strip_prefix(key)
+                    .is_some_and(|tail| tail.starts_with(" = "))
+            });
+            if let Some((i, _)) = defs.next()
+                && !self.seen.contains_key(&(i + 1))
+                && defs.next().is_none()
+            {
+                return Some(key);
+            }
+        }
+        None
+    }
+
     pub(super) fn original(
         &self,
         start: usize,
@@ -149,14 +186,49 @@ impl<'a> Source<'a> {
 mod tests {
     use super::*;
     #[test]
+    fn references_need_complete_evidence_and_a_unique_unseen_target() {
+        for other in [
+            "",
+            "alias_more = 1",
+            "other_alias = 1",
+            "alias = 1\nalias = 2",
+        ] {
+            let text = format!("entry = alias\n{other}");
+            let mut source = Source::new(&text, false);
+            let page = source.observe(1, "entry").unwrap();
+            assert_eq!(source.reference(&page), None);
+        }
+        for key in ["", "1", "a b", "bad\"key", &"x".repeat(255)] {
+            let text = format!("entry = {key}\n{key} = 1");
+            let mut source = Source::new(&text, false);
+            let page = source.observe(1, "entry").unwrap();
+            assert_eq!(source.reference(&page), None);
+        }
+        let text = format!("{} = alias_hidden\nalias = 1", "x".repeat(504));
+        let mut source = Source::new(&text, false);
+        let page = source.observe(1, "xxx").unwrap();
+        assert_eq!(source.reference(&page), None);
+    }
+
+    #[test]
+    fn a_hint_never_grants_a_citation_or_repeats_a_cycle() {
+        let mut source = Source::new("entry = alias\nalias = entry", false);
+        let first = source.observe(1, "entry =").unwrap();
+        assert_eq!(source.reference(&first), Some("alias"));
+        assert!(source.citations(vec![2]).is_err());
+        let second = source.observe(1, "alias =").unwrap();
+        assert_eq!(source.reference(&second), None);
+        assert_eq!(source.reference(&first), None);
+    }
+
+    #[test]
     fn exactly_eight_matches_and_empty_search_are_terminal() {
         let text = "hit\n".repeat(8);
         let mut source = Source::new(&text, false);
         assert!(source.observe(0, "hit").is_err());
         assert!(source.observe(9, "hit").is_err());
-        assert_eq!(source.observe(1, "no hits").unwrap()["matches"], json!([]));
+        assert!(source.observe(1, "no hits").unwrap().matches.is_empty());
         let page = source.observe(1, "hit").unwrap();
-        assert_eq!(page["has_more"], false);
-        assert!(page["next_start"].is_null());
+        assert!(page.next_start.is_none());
     }
 }
