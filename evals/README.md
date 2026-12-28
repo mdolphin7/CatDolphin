@@ -40,3 +40,5 @@ These five synthetic cases use proposal mode. The evaluator checks the original 
 With the final range instructions and exact decimal comparison, 0.5B passed 1/5 (11 responses) and 1.5B passed 2/5 (12 responses) in each of three runs. The earlier 1.5B result was 3/5 before adding the explicit range constraints. Both produced the requested Rust constant change. Neither repaired the trailing comma or correctly updated the JSON object. A syntactically valid replacement can still be wrong. Keep human review in the workflow.
 
 To compare bounded hints learned from a verified recovery, see the [offline transfer experiment](../docs/phase-22.md).
+
+Try the [one-use repair pilot](../docs/phase-23.md) to test eligible hints on four additional synthetic tasks.

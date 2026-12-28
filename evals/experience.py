@@ -45,10 +45,13 @@ def strategy(receipt):
     return None
 
 
-def fixture(repo):
+def fixture(repo, extra=None):
+    extra = extra or {}
+    if extra.keys() & (DEVELOPMENT.keys() | TRANSFER.keys()):
+        raise ValueError('pilot overlaps evaluation tasks')
     git(repo, 'init', '-q', '--template=')
     tasks = []
-    for name, (first, period, step, goal) in {**DEVELOPMENT, **TRANSFER}.items():
+    for name, (first, period, step, goal) in {**DEVELOPMENT, **TRANSFER, **extra}.items():
         module = 'clock.rules' if name == SEED else 'rotation.' + name
         source = module.replace('.', '/') + '.py'
         test, holdout = f'spec/test_{name}.py', f'independent/check_{name}.py'
@@ -111,36 +114,55 @@ def qualifies(pairs):
             and sum(b['calls'] - a['calls'] for a, b in pairs) <= 0)
 
 
+def paired(args, tmp, plan, task, label):
+    control = measure(args, plan, task, tmp/(task['name'] + '-control'))
+    guided = dict(task, goal=task['goal'] + ' ' + HINTS[label])
+    treatment = dict(plan, tasks=[guided if t is task else t for t in plan['tasks']])
+    return control, measure(args, treatment, guided, tmp/(task['name'] + '-guided'))
+
+
 def experiment(args, tmp):
     repo = tmp / 'repo'
     repo.mkdir()
-    plan = fixture(repo)
+    return evaluate(args, tmp, fixture(repo))
+
+
+def evaluate(args, tmp, plan):
+    repo = Path(plan['root'])
     seed, *targets = plan['tasks']
-    if seed['name'] != SEED or DEVELOPMENT.keys() & TRANSFER.keys():
+    names = [task['name'] for task in plan['tasks']]
+    if (seed['name'] != SEED or DEVELOPMENT.keys() & TRANSFER.keys()
+            or len(names) != len(set(names)) or not (DEVELOPMENT.keys() | TRANSFER.keys()) <= set(names)):
         raise ValueError('invalid suite split')
     evidence = measure(args, plan, seed, tmp/'seed')
     # A successful holdout replay following a rejection qualifies for evaluation only.
     groups = {'development': [], 'transfer': []}
     if evidence['passed'] and evidence['strategy']:
-        hint = HINTS[evidence['strategy']]
         for task in targets:
-            control = measure(args, plan, task, tmp/(task['name'] + '-control'))
-            guided = dict(task, goal=task['goal'] + ' ' + hint)
-            treatment = dict(plan, tasks=[guided if t is task else t for t in plan['tasks']])
-            group = 'transfer' if task['name'] in TRANSFER else 'development'
-            groups[group].append((control, measure(args, treatment, guided, tmp/(task['name'] + '-guided'))))
+            if task['name'] in DEVELOPMENT:
+                group = 'development'
+            elif task['name'] in TRANSFER:
+                group = 'transfer'
+            else:
+                continue
+            groups[group].append(paired(args, tmp, plan, task, evidence['strategy']))
     if git(repo, 'rev-parse', 'HEAD') != plan['base'] or git(repo, 'status', '--porcelain'):
         raise ValueError('fixture changed')
     return dict(model=args.model, seed=evidence, groups=groups,
                 qualifies=all(qualifies(pairs) for pairs in groups.values()))
 
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
+def arguments(description):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument('--model', required=True)
     parser.add_argument('--port', type=int, required=True)
     args = parser.parse_args()
     if not 1 <= args.port <= 65535 or not args.model.strip():
         parser.error('invalid model or port')
+    return args
+
+
+if __name__ == '__main__':
+    args = arguments(__doc__)
     with tempfile.TemporaryDirectory() as folder:
         print(json.dumps(experiment(args, Path(folder).resolve())))
