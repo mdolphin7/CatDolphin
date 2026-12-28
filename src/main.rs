@@ -126,6 +126,11 @@ enum Command {
         #[arg(long)]
         project: PathBuf,
     },
+    /// Route a JSON array of up to eight synthetic progress events to local drafts.
+    Batch {
+        #[arg(long)]
+        project: PathBuf,
+    },
     /// Prepare a local draft from a JSON array of synthetic progress percentages on stdin.
     Draft {
         #[arg(long)]
@@ -359,6 +364,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 SkillAction::Forget => serde_json::json!({"deleted":skill.forget(&mut ledger)?}),
             }
+        }
+        Command::Batch { project } => {
+            let receipts = ledger.batch(&project, &bounded_input(8192)?)?;
+            let mut bytes = serde_json::to_vec(&receipts)?;
+            bytes.push(b'\n');
+            output::publish(bytes, ())?;
+            return Ok(());
         }
         Command::Draft {
             project,
