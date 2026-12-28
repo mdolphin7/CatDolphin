@@ -183,6 +183,71 @@ class PlanTest(unittest.TestCase):
         self.assertNotEqual(self.invoke(self.plan, extra=args).returncode, 0)
         self.assertFalse(json.loads(subprocess.check_output(self.cli+['status'], timeout=5))['runs'])
 
+    def test_pair_pins_shared_modules_and_keeps_downstream_suites_separate(self):
+        edits = self.pair_fixture()
+        shared = ['policy.py', 'limits.py']
+        (self.root/'policy.py').write_text('from limits import HOURS\n# policy_marker\n')
+        (self.root/'limits.py').write_text('HOURS = 24\n')
+        source = self.root/'hour.py'
+        source.write_text(source.read_text() + 'from policy import HOURS\n')
+        edits[0]['replacement'] = 'return (x + 1) % HOURS'
+        for i, task in enumerate(self.plan['tasks']):
+            task['shared_modules'] = shared[::-1] if i else shared
+            task['holdout_modules'] = [f'caller_{i}.py']
+            (self.root/f'caller_{i}.py').write_text(
+                'from pathlib import Path\nfrom hour import next_hour, add_two\n'
+                f'assert not Path("caller_{1-i}.py").exists()\n'
+                'def downstream():\n    return next_hour(23) + add_two(1)\n')
+            test = self.root/task['test']
+            test.write_text('from pathlib import Path\nassert len(list(Path(".").glob("*.py"))) == 4\n' + test.read_text())
+            holdout = self.root/task['holdout']
+            holdout.write_text(f'from caller_{i} import downstream\n' + holdout.read_text())
+        self.plan['base'] = self.commit()
+        for conflict in [False, True]:
+            if conflict:
+                # The first task alone sees 0 + 2. The combined source returns 0 + 3.
+                path = self.root/self.plan['tasks'][0]['holdout']
+                path.write_text(path.read_text() + 'class Downstream(unittest.TestCase):\n'
+                                '    def test_combined(self):\n        self.assertEqual(downstream(), 2)\n')
+                self.plan['base'] = self.commit()
+            (self.root/'limits.py').write_text('HOURS = 25\n')
+            requests = []
+            with model_server(edits, requests=requests) as port:
+                out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--verify-pair'])
+            report = json.loads(out.stdout)
+            self.assertEqual(bool(out.returncode), conflict)
+            self.assertEqual(report['succeeded'], 2)
+            self.assertEqual(report['integration'], 'failed' if conflict else 'passed')
+            self.assertEqual('combined_patch' in report, not conflict)
+            self.assertEqual(len(requests), 2)
+            for marker in ['caller_', 'downstream', 'policy_marker', 'private_marker']:
+                self.assertNotIn(marker, json.dumps(requests) + out.stdout + out.stderr)
+            self.assertEqual((self.root/'limits.py').read_text(), 'HOURS = 25\n')
+            (self.root/'limits.py').write_text('HOURS = 24\n')
+
+    def test_pair_rejects_missing_unused_and_mismatched_dependencies(self):
+        self.pair_fixture()
+        first, second = self.plan['tasks']
+        args = ['--also', 'step', '--verify-pair']
+        first['shared_modules'] = ['policy.py']
+        second['shared_modules'] = ['other.py']
+        out = self.invoke(self.plan, extra=args)
+        self.assertIn('identical shared paths', out.stderr)
+        second['shared_modules'] = first['shared_modules']
+        first['holdout_modules'] = ['src/POLICY.py']
+        self.assertIn('private module', self.invoke(self.plan, extra=args).stderr)
+        first['holdout_modules'] = []
+        for present in [False, True]:
+            if present:
+                (self.root/'policy.py').write_text('HOURS = 24\n')
+                self.plan['base'] = self.commit()
+            out = self.invoke(self.plan, extra=args)
+            self.assertNotEqual(out.returncode, 0)
+            report = json.loads(out.stdout)
+            self.assertEqual(report['integration'], 'skipped')
+            self.assertNotIn('combined_patch', report)
+            self.assertEqual(report['usage']['calls'] + report['usage']['unreported_calls'], 0)
+
     def test_pair_replays_adjacent_edits_and_skips_partial_results(self):
         edits = self.pair_fixture()
         for invalid in [False, True]:

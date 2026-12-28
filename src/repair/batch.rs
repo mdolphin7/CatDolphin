@@ -8,18 +8,18 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
-pub(super) fn execute(ledger: &mut Ledger, tasks: Vec<(String, Repair)>) -> Result<()> {
+pub(super) fn execute(ledger: &mut Ledger, mut tasks: Vec<(String, Repair)>) -> Result<()> {
     if tasks[0].1.verify_pair {
-        let [(_, a), (_, b)] = tasks.as_slice() else {
+        let [(_, a), (_, b)] = tasks.as_mut_slice() else {
             return Err("pair verification requires exactly two reviewed tasks".into());
         };
-        if a.file != b.file
-            || a.symbol == b.symbol
-            || [a, b]
-                .iter()
-                .any(|t| !t.shared_modules.is_empty() || !t.holdout_modules.is_empty())
-        {
-            return Err("expected distinct functions in one file without extra modules".into());
+        // Canonicalize only the common inputs. Private suites keep their own modules.
+        a.shared_modules.sort_unstable();
+        b.shared_modules.sort_unstable();
+        if a.file != b.file || a.symbol == b.symbol || a.shared_modules != b.shared_modules {
+            return Err(
+                "expected distinct functions in one file with identical shared paths".into(),
+            );
         }
     }
     // A single runtime worker keeps Ctrl-C observable during blocking SQLite writes.
@@ -97,7 +97,7 @@ impl Replay<'_> {
 }
 
 async fn verify_pair([mut a, mut b]: [Box<Replay<'_>>; 2]) -> Result<Option<String>> {
-    if a.line == b.line || a.visible.0.source != b.visible.0.source {
+    if a.line == b.line || !a.visible.0.same_snapshot(&b.visible.0) {
         return Err("inconsistent pair snapshots".into());
     }
     let original_source = std::mem::take(&mut a.visible.0.source);

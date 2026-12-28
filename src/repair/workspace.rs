@@ -199,6 +199,14 @@ impl<'a> Project<'a> {
         project.add_modules(&spec.shared_modules).await?;
         Ok(project)
     }
+    // Compare the pinned visible inputs before combining two independently tested edits.
+    pub(super) fn same_snapshot(&self, other: &Self) -> bool {
+        self.base == other.base
+            && self.file == other.file
+            && self.source == other.source
+            && self.modules == other.modules
+    }
+
     async fn add_modules(&mut self, paths: &[String]) -> Result<()> {
         for name in paths {
             let text = read_blob(&self.spec.repo, &self.base, name).await?;
@@ -513,6 +521,15 @@ mod tests {
         git(root, &commit).await?;
         fs::write(root.join(file), "uncommitted")?;
         let mut project = Project::load(&spec).await?;
+        let mut peer = Project::load(&spec).await?;
+        assert!(project.same_snapshot(&peer));
+        peer.modules.push(("policy.py".into(), "RATE = 4".into()));
+        assert!(!project.same_snapshot(&peer));
+        project.modules.clone_from(&peer.modules);
+        assert!(project.same_snapshot(&peer));
+        peer.modules[0].1 = "RATE = 5".into();
+        assert!(!project.same_snapshot(&peer));
+        project.modules.clear();
         let original = project.source.clone();
         for (source, expected) in [
             ("return_value = 1\n", 2),
