@@ -439,7 +439,6 @@ class PlanTest(unittest.TestCase):
 
     def test_schema_example_falls_back_for_ambiguous_or_partial_lines(self):
         for body in [' return x + 1', '\n    return (\n        x + 1\n    )',
-                     '\n    if x:\n        return x + 1\n    return 0',
                      '\n    return x + 1; x = 2', '\n    pass']:
             with self.subTest(body=body):
                 (self.root/'step.py').write_text('# header\n# context\ndef add_two(x):' + body + '\n')
@@ -450,3 +449,54 @@ class PlanTest(unittest.TestCase):
                 self.assertTrue(out.returncode and not out.stdout)
                 self.assertEqual(len(requests), 1, out.stderr)
                 self.assertIn('"line":2', requests[0]['messages'][0]['content'])
+
+    def test_branch_hint_only_observes_the_visible_baseline(self):
+        # Visible and independent examples reach opposite branches. A wrong line
+        # must still be rejected, without profiling the patch or private checks.
+        (self.root/'step.py').write_text(
+            'def other(x):\n    return x\n'
+            'def add_two(x):\n    if x < 2:\n        return x + 1\n    return x + 2\n')
+        hidden = self.root/'private_step.py'
+        hidden.write_text(hidden.read_text().replace('        self.assertEqual',
+            '        import sys\n        if sys.getprofile() is not None: raise RuntimeError\n        self.assertEqual'))
+        visible = self.root/'test_step.py'
+        visible.write_text(visible.read_text().replace('        self.assertEqual',
+            '        import sys\n        if add_two(1) == 3:\n            self.assertIsNone(sys.getprofile())\n'
+            '        self.assertEqual'))
+        (self.root/'spec').mkdir()
+        visible.rename(self.root/'spec/test_step.py')
+        self.plan['tasks'][1]['test'] = 'spec/test_step.py'
+        self.plan['base'] = self.commit()
+        requests = []
+        edits = [dict(line=6, replacement='return x + 3'), dict(line=5, replacement='return x + 2')]
+        with model_server(edits, requests=requests) as port:
+            out = self.invoke(self.plan, 'step', port)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout)['attempts'], 2)
+        self.assertEqual(len(requests), 2)
+        self.assertIn('"line":5', requests[0]['messages'][0]['content'])
+        self.assertNotIn('private_marker', json.dumps(requests))
+
+    def test_branch_hint_fallbacks(self):
+        source = ('def add_two(x):\n    def inner(y):\n        return y\n'
+                  '    if x < 0:\n        return 0\n    return inner(x) + 1\n')
+        visible = self.root/'test_step.py'
+        original = visible.read_text()
+        for prefix, setup, line in [
+            ('', '', 6),
+            ('', 'add_two(-1)', 2),
+            ('', 'with self.assertRaises(TypeError): add_two(None)', 2),
+            ('', 'for i in range(10000): abs(i)', 2),
+            ('def identity(f):\n    return f\n@identity\n', '', 2),
+        ]:
+            with self.subTest(setup=setup, prefix=prefix):
+                (self.root/'step.py').write_text(prefix + source)
+                visible.write_text(original.replace('        self.assertEqual',
+                    f'        {setup}\n        self.assertEqual'))
+                self.plan['base'] = self.commit()
+                requests = []
+                with model_server([{}], requests=requests) as port:
+                    out = self.invoke(self.plan, 'step', port, ['--attempts', '1'])
+                self.assertTrue(out.returncode and not out.stdout)
+                self.assertEqual(len(requests), 1, out.stderr)
+                self.assertIn(f'"line":{line},', requests[0]['messages'][0]['content'])
