@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CatDolphin · Change review</title>
+  <link rel="stylesheet" href="view.css">
+  <link rel="stylesheet" href="review.css">
+  <script defer src="review.js"></script>
+</head>
+<body>
+<header><strong>◈ CatDolphin</strong><span>Change review</span><small>LOCAL ONLY</small></header>
+<main>
+  <div class="toolbar">
+    <h1>Compare commits</h1>
+    <a href="index.html">Run explorer</a>
+    <button id="clear" disabled>Clear</button>
+    <label class="open">Open exports<input id="files" type="file" accept=".json" multiple aria-describedby="help"></label>
+  </div>
+  <p id="help">Select a <code>catd changes</code> preview alone, or select it together with its change answer. Use synthetic JSON exports up to 64 KiB each.</p>
+  <p id="error" role="alert"></p>
+  <p id="status" role="status"></p>
+  <div id="review"></div>
+  <footer>Read-only · Files stay in this tab. Matching citations neither authenticates the exports nor proves the model’s conclusions.</footer>
+</main>
+</body>
+</html>

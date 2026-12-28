@@ -1,0 +1,27 @@
+a { color:#2546af; font-weight:600 }
+#help { color:#526485 }
+#review { display:grid; gap:16px; grid-template-columns:minmax(0,1fr) }
+.pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); overflow-wrap:anywhere }
+.pair > div + div { border-left:1px solid #dfe5f0 }
+.panel { overflow:hidden }
+.commits,.answer { padding:16px 20px }
+.commits > div { padding:0 12px }
+.answer { border-left:4px solid #315bea }
+.answer p { white-space:pre-wrap; max-height:15rem; overflow:auto; margin:10px 0 }
+.references { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px }
+.references button { font-size:13px; padding:5px 9px }
+h3,.empty { margin:0; padding:10px 16px; font-size:13px; color:#526485 }
+.line { display:grid; grid-template-columns:6em minmax(0,1fr); padding:6px 12px; border-left:4px solid transparent; font:13px/1.6 ui-monospace,monospace }
+.line code { white-space:pre-wrap; tab-size:4; unicode-bidi:isolate; overflow-wrap:anywhere }
+.line small { font:inherit; color:#415373 }
+.before .changed { background:#ffedef }
+.after .changed { background:#e2f7ef }
+.cited { border-left-color:#315bea }
+.cited small { color:#203faa; font-weight:700 }
+.line:focus { outline:2px solid #cb6900; outline-offset:-2px }
+@media(max-width:760px) {
+  .pair { grid-template-columns:minmax(0,1fr) }
+  .pair > div + div { border:0; border-top:1px solid #dfe5f0; margin-top:10px; padding-top:10px }
+  .commits,.answer { padding:12px }
+  .line { grid-template-columns:5.5em minmax(0,1fr); padding:5px 8px }
+}
