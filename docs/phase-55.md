@@ -35,3 +35,5 @@ Two synthetic projects had two aliased wrappers each, a visible downstream asser
 | Qwen3-1.7B | Parcel | No → No | 2 → 2 | 406 → 542 | 0.26 → 0.52 |
 
 On two additional projects with a shadowed parameter and different import layouts, all four answers with caller tracing cited the downstream assertion. Ordinary lookup retrieved none of those assertions. None of the four expanded answers cited the original calculation as requested. The smaller model returned only the expected number. Finding and citing the assertion cannot establish a correct explanation.
+
+Open [Caller explorer](phase-56.md) to inspect an exported trace and its reported citations offline.

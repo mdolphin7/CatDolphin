@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CatDolphin · Caller explorer</title>
+  <link rel="stylesheet" href="view.css">
+  <link rel="stylesheet" href="callers.css">
+  <script defer src="callers.js"></script>
+</head>
+<body>
+<header><strong>◈ CatDolphin</strong><span>Caller explorer</span><small>LOCAL ONLY</small></header>
+<main>
+  <div class="toolbar">
+    <h1>Trace callers</h1>
+    <a href="index.html">Run explorer</a>
+    <button id="clear" disabled>Clear</button>
+    <label class="open">Open trace<input id="file" type="file" accept=".json" aria-describedby="help"></label>
+  </div>
+  <p id="help">Choose one synthetic JSON export from <code>catd locate</code> or <code>catd ask</code> with <code>--callers</code>. Up to 512 KiB. Files stay in this tab. Choose a reference to focus its excerpt and press Escape to return.</p>
+  <p id="error" role="alert"></p>
+  <p id="status" role="status"></p>
+  <div id="trace"></div>
+  <footer>Read-only · Links are lexical hints. Reported citations cannot authenticate the file or verify an answer.</footer>
+</main>
+</body>
+</html>

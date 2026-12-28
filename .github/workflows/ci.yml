@@ -23,7 +23,7 @@ jobs:
       - run: cargo +stable test --locked
       - name: Test the offline dashboard parser
         if: runner.os == 'Linux'
-        run: node --test ui/frames.test.cjs ui/review.test.cjs
+        run: node --test ui/frames.test.cjs ui/review.test.cjs ui/callers.test.cjs
       - name: Test the offline evaluation scorer
         if: runner.os != 'Windows'
         run: CATD_REPAIR_BINARY="$PWD/target/debug/catd" python3 -B -m unittest discover -s evals

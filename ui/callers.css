@@ -1,0 +1,23 @@
+a { color:#2546af; font-weight:600 }
+#help { color:#526485 }
+#trace { display:grid; gap:16px; grid-template-columns:minmax(0,1fr) }
+#trace p { margin:0; overflow-wrap:anywhere }
+#trace .answer { border-left:4px solid #315bea; padding:16px }
+#trace .answer p { white-space:pre-wrap; max-height:14rem; overflow:auto; margin:8px 0 }
+.columns { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:16px; align-items:start }
+.links,.source { max-height:72vh; overflow:auto; padding:12px }
+.link { background:#f4f6fb; border-radius:10px; padding:14px }
+.link + .link { margin-top:10px }
+.route { display:flex; align-items:center; gap:8px; flex-wrap:wrap; color:#163565; margin:6px 0 }
+.route strong { min-width:0; background:#e1e9ff; padding:5px 8px; border-radius:6px }
+.refs { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px }
+.refs button { font-size:13px; padding:6px 9px; max-width:100%; overflow-wrap:anywhere }
+.cited { background:#e1f8f0; color:#075744 }
+.warning { color:#934600; font-weight:600 }
+.row { padding:9px 10px; border-bottom:1px solid #dfe5f0; scroll-margin:8px }
+.row:focus { outline:3px solid #cb6900; outline-offset:-2px }
+.row code { white-space:pre-wrap; unicode-bidi:isolate; tab-size:4; overflow-wrap:anywhere }
+@media(max-width:760px) {
+  .columns { grid-template-columns:minmax(0,1fr) }
+  .links,.source { max-height:52vh; padding:8px }
+}
