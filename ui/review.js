@@ -89,7 +89,67 @@ function element(tag, text, style) {
   return node;
 }
 
-function render({base, head, files, rows, answer, citations, total, cited}) {
+// Compare only the displayed literals. Never evaluate the surrounding program.
+function compareLiterals({files, rows, omitted}) {
+  if (omitted || files.length !== 2 || files.some(f => f.kind !== 'M')) return;
+  const pairs = [];
+  for (const file of files) {
+    const pair = [];
+    for (const side of sides) {
+      const changed = rows.filter(r => r.changed && r.side === side && r.path === file.path);
+      if (changed.length !== 1) return;
+      const row = changed[0];
+      const line = row.text.replace(/\r?\n$/, '');
+      const match = /^([A-Za-z_]\w*)[ \t]*=[ \t]*(.+)$/.exec(line);
+      if (!match || !/^"[\w./-]+"$|^\[(?:"[\w./-]+"(?:, *"[\w./-]+")*)?\]$/.test(match[2])) return;
+      pair.push({row, name:match[1], value:JSON.parse(match[2])});
+    }
+    const [old, next] = pair;
+    if (old.name !== next.name || Array.isArray(old.value) !== Array.isArray(next.value)) return;
+    pairs.push(pair);
+  }
+  if (Array.isArray(pairs[0][0].value)) pairs.reverse();
+  if (Array.isArray(pairs[0][0].value)) return;
+  return sides.map((side, i) => {
+    const left = pairs[0][i], right = pairs[1][i];
+    const list = Array.isArray(right.value);
+    const matches = list ? right.value.includes(left.value) : left.value === right.value;
+    return {side, left, right, list, matches};
+  });
+}
+
+function literalPanel(review) {
+  const panel = element('section', undefined, 'panel literals');
+  const button = element('button', 'Compare changed literals');
+  const result = element('div');
+  result.setAttribute('role', 'status');
+  button.onclick = () => {
+    const comparisons = compareLiterals(review);
+    if (!comparisons) {
+      result.textContent = 'Unavailable. Expected two modified files, one simple string or string-list assignment per side, stable names and types, at least one string and no omissions.';
+      return;
+    }
+    result.replaceChildren(element('small', 'Exact text only · Runtime behavior and model conclusions remain unchecked.'));
+    for (const {side, left, right, list, matches} of comparisons) {
+      const box = element('div', undefined, 'references');
+      box.append(element('strong', side + ' · ' + (list ? 'Membership' : 'Equality') + ' · ' + (matches ? 'Yes' : 'No')));
+      box.append(element('code', JSON.stringify(left.value) + (list ? ' in ' : ' vs ') + JSON.stringify(right.value)));
+      for (const {row} of [left, right]) box.append(sourceButton(row));
+      result.append(box);
+    }
+  };
+  panel.append(button, result);
+  return panel;
+}
+
+function sourceButton(row) {
+  const button = element('button', '#' + row.index + ' · ' + row.side + ' · ' + row.path + ' L' + row.line);
+  button.onclick = () => document.getElementById('row-' + row.index).focus();
+  return button;
+}
+
+function render(review) {
+  const {base, head, files, rows, answer, citations, total, cited} = review;
   const content = document.createDocumentFragment();
   const commits = element('section', undefined, 'panel pair commits');
   for (const [title, id] of [['Before', base], ['After', head]]) {
@@ -97,7 +157,7 @@ function render({base, head, files, rows, answer, citations, total, cited}) {
     box.append(element('small', title), element('code', id));
     commits.append(box);
   }
-  content.append(commits);
+  content.append(commits, literalPanel(review));
   if (answer) {
     const opinion = element('section', undefined, 'panel answer');
     const prose = element('p', answer.text);
@@ -106,12 +166,7 @@ function render({base, head, files, rows, answer, citations, total, cited}) {
       element('small', cited + ' of ' + total + ' changed lines cited · ' + answer.steps +
         ' calls · ' + answer.unreported_calls + ' missing usage reports'));
     const links = element('div', undefined, 'references');
-    for (const index of citations) {
-      const r = rows[index - 1];
-      const button = element('button', '#' + index + ' · ' + r.side + ' · ' + r.path + ' L' + r.line);
-      button.onclick = () => document.getElementById('row-' + index).focus();
-      links.append(button);
-    }
+    for (const index of citations) links.append(sourceButton(rows[index - 1]));
     opinion.append(links);
     content.append(opinion);
   }
@@ -183,5 +238,5 @@ function bindReview(doc) {
   };
 }
 
-if (typeof module !== 'undefined') module.exports = {matchReview, readReview, bindReview};
+if (typeof module !== 'undefined') module.exports = {compareLiterals, matchReview, readReview, bindReview};
 else bindReview(document);

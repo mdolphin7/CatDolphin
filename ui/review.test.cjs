@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {matchReview, readReview, bindReview} = require('./review.js');
+const {compareLiterals, matchReview, readReview, bindReview} = require('./review.js');
 
 function pair() {
   const base = 'a'.repeat(40), head = 'b'.repeat(40);
@@ -97,4 +97,50 @@ test('a failed replacement or clear discards pending reads and old data', async 
   assert.equal(nodes.error.textContent, '');
   assert.equal(nodes.status.textContent, '');
   assert.ok(nodes.clear.disabled && nodes.review.empty);
+});
+
+function literals() {
+  const [preview] = pair();
+  function file(path, before, after) {
+    const line = text => [{line:17, changed:true, text}];
+    return {path, kind:'M', before:line(before), after:line(after)};
+  }
+  preview.omitted = 0;
+  preview.files = [file('a.py', 'items = ["A", "abc"]\r\n', 'items = ["a/b", "z"]'),
+    file('b.py', 'value = "a"\n', 'value = "a/b"')];
+  return preview;
+}
+
+test('compares exact values in either order without consulting model text', () => {
+  const preview = literals();
+  const compare = () => compareLiterals(matchReview([preview]));
+  const [before, after] = compare();
+  assert.equal(before.matches, false);
+  assert.equal(after.matches, true);
+  assert.equal(after.list, true);
+  assert.equal(after.left.row.index, 4);
+  assert.equal(after.right.row.index, 2);
+  preview.files.reverse();
+  assert.deepEqual(compare().map(x => x.matches), [false, true]);
+  preview.files[1].after[0].text = 'items = []';
+  assert.equal(compare()[1].matches, false);
+  preview.files[1].before[0].text = 'items = "a"';
+  preview.files[1].after[0].text = 'items = "a.b"';
+  assert.deepEqual(compare().map(x => [x.list, x.matches]), [[false, true], [false, false]]);
+});
+
+test('abstains on missing, ambiguous or unsupported operands', () => {
+  for (const text of ['items = call()', 'items = [other]', 'renamed = []', 'items = "a"',
+    'items = ["a"] # comment', 'items = [["a"]]', 'items = ["a", 3]', 'items = ["a"] + []']) {
+    const preview = literals();
+    preview.files[0].before[0].text = text;
+    assert.equal(compareLiterals(matchReview([preview])), undefined);
+  }
+  for (const mutate of [p => p.omitted++, p => p.files.pop(), p => p.files[0].after.pop(),
+    p => p.files[1].before.push({line:18, changed:true, text:'value = "b"'}),
+    p => { for (const side of ['before','after']) p.files[1][side][0].text = 'value = []'; }]) {
+    const preview = literals();
+    mutate(preview);
+    assert.equal(compareLiterals(matchReview([preview])), undefined);
+  }
 });
