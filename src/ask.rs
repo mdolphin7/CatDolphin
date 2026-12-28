@@ -29,7 +29,10 @@ const EDIT_EXAMPLE: &str = r#"Example: to change x to 8 on line 1, reply {"actio
 pub struct Ask {
     #[command(flatten)]
     query: Query,
-    /// One UTF-8 file, at most 256 KiB. Repeat once for comparison.
+    /// Search two to four files together in one session. Emits JSON.
+    #[arg(long, conflicts_with_all = ["compare", "memory", "project", "propose"])]
+    across: bool,
+    /// One UTF-8 file, at most 256 KiB each. Repeat with --compare or --across.
     #[arg(long, required = true)]
     file: Vec<PathBuf>,
     /// Select a single project note to send with this question.
@@ -127,13 +130,62 @@ impl Ask {
     }
 
     pub fn check_outputs(&self) -> Result<()> {
-        let expected = if self.query.compare { 2 } else { 1 };
-        if self.file.len() != expected {
+        let count = self.file.len();
+        if self.across {
+            if !(2..=4).contains(&count) {
+                return Err("provide two to four --file arguments with --across".into());
+            }
+        } else if count != (if self.query.compare { 2 } else { 1 }) {
             return Err("provide one --file or exactly two with --compare".into());
         }
         self.file
             .iter()
             .try_for_each(|path| snapshot::check_path(path))
+    }
+
+    fn across(mut self, ledger: &mut Ledger) -> Result<()> {
+        let files = self
+            .file
+            .iter()
+            .map(|path| Snapshot::open(path, false))
+            .collect::<Result<Vec<_>>>()?;
+        // Split each snapshot independently, including final lines without a newline.
+        let mut source = Source::new("", false);
+        let mut starts = Vec::new();
+        let mut ranges = String::new();
+        for (i, file) in files.iter().enumerate() {
+            let start = source.line_count() + 1;
+            starts.push(start);
+            source.append(&file.data);
+            ranges.push_str(&format!(
+                "File {} uses lines {start}–{}. ",
+                i + 1,
+                source.line_count()
+            ));
+        }
+        self.query.question = format!("{ranges}Use global line numbers.\n{}", self.query.question);
+        let id = ledger.start("across", None)?;
+        let result = self
+            .query
+            .solve(ledger, id, source, 512)
+            .and_then(|answer| {
+                let Some(mut answer) = answer else {
+                    return Ok(None);
+                };
+                let hashes: Vec<_> = files.iter().map(Snapshot::digest).collect();
+                for item in &mut answer.evidence {
+                    let file = starts.partition_point(|start| *start <= item.line);
+                    item.line -= starts[file - 1] - 1;
+                    item.origin = Some(source::Origin {
+                        file,
+                        source_sha256: hashes[file - 1].clone(),
+                    });
+                }
+                self.check_outputs()?;
+                crate::publish_json(&answer)?;
+                Ok(Some(()))
+            });
+        finish_run(ledger, id, result)?.ok_or_else(|| "interrupted".into())
     }
 
     fn compare(self, ledger: &mut Ledger) -> Result<()> {
@@ -160,6 +212,9 @@ impl Ask {
 
     pub fn execute(mut self, ledger: &mut Ledger, as_json: bool) -> Result<()> {
         self.query.validate()?;
+        if self.across {
+            return self.across(ledger);
+        }
         if self.query.compare {
             return self.compare(ledger);
         }
@@ -178,7 +233,12 @@ impl Ask {
         let id = ledger.start(if self.query.propose { "propose" } else { "ask" }, None)?;
         let publication = self
             .query
-            .solve(ledger, id, &snapshot.data, 512)
+            .solve(
+                ledger,
+                id,
+                Source::new(&snapshot.data, self.query.propose),
+                512,
+            )
             .and_then(|answer| {
                 let Some(mut answer) = answer else {
                     return Ok(None);
@@ -249,7 +309,7 @@ impl Query {
     ) -> Result<Option<Answer>> {
         let id = ledger.start("ask", Some(parent))?;
         let answer = self
-            .solve(ledger, id, data, cap)
+            .solve(ledger, id, Source::new(data, false), cap)
             .and_then(|result| match result {
                 Some(answer) if answer.evidence.len() != 1 => {
                     Err("expected one supporting line".into())
@@ -273,7 +333,7 @@ impl Query {
         &self,
         ledger: &mut Ledger,
         id: i64,
-        data: &str,
+        mut source: Source<'_>,
         request_cap: u32,
     ) -> Result<Option<Answer>> {
         let rt = Builder::new_current_thread().enable_all().build()?;
@@ -287,7 +347,6 @@ impl Query {
             request_cap,
             self.max_output_tokens,
         )?;
-        let mut source = Source::new(data, self.propose);
         let last = source.line_count();
         let initial = if last > 8 {
             format!(

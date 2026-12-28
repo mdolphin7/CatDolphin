@@ -1,6 +1,6 @@
 # Ask about one file
 
-Give CatDolphin a question and one local text file. The model chooses what to inspect in a bounded loop. The host attaches the numbered source excerpts to the final answer so you can check the reasoning yourself.
+Give CatDolphin a question and one local text file. To search two to four files in a shared session, see [cross-file questions](phase-15b.md). The model chooses what to inspect in a bounded loop. The host attaches the numbered source excerpts to the final answer so you can check the reasoning yourself.
 
 ## Try it
 

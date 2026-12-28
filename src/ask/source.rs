@@ -1,4 +1,4 @@
-//! Read-only tools over a single snapshot. Only returned excerpts can support answers.
+//! Read-only tools over captured lines. Only returned excerpts can support answers.
 use super::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -8,7 +8,14 @@ const EXCERPT_CHARS: usize = 512;
 const PAGE_CHARS: usize = 8 * EXCERPT_CHARS;
 
 #[derive(Serialize)]
+pub(super) struct Origin {
+    pub file: usize,
+    pub source_sha256: String,
+}
+#[derive(Serialize)]
 pub(super) struct Evidence {
+    #[serde(flatten)]
+    pub(super) origin: Option<Origin>,
     pub(super) line: usize,
     pub(super) excerpt: String,
 }
@@ -29,6 +36,9 @@ impl<'a> Source<'a> {
             seen: BTreeMap::new(),
             propose,
         }
+    }
+    pub(super) fn append(&mut self, data: &'a str) {
+        self.lines.extend(data.lines());
     }
     pub(super) fn line_count(&self) -> usize {
         self.lines.len()
@@ -75,6 +85,7 @@ impl<'a> Source<'a> {
             remaining -= chars;
             self.seen.insert(i + 1, excerpt.clone());
             items.push(Evidence {
+                origin: None,
                 line: i + 1,
                 excerpt,
             });
@@ -140,6 +151,7 @@ impl<'a> Source<'a> {
         }
         Ok((start..=end)
             .map(|line| Evidence {
+                origin: None,
                 line,
                 excerpt: self.lines[line - 1].to_string(),
             })
@@ -174,6 +186,7 @@ impl<'a> Source<'a> {
                     .filter(|s| !s.trim().is_empty())
                     .ok_or("citation was not observed")?;
                 Ok(Evidence {
+                    origin: None,
                     line,
                     excerpt: excerpt.clone(),
                 })
