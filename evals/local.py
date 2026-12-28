@@ -26,6 +26,21 @@ PROBES = [
 ]
 
 
+def lookup_chains():
+    """Follow two references across pages and cite only the final assignment."""
+    question = ('Resolve the three-step configuration lookup. First read line 1 for active_node. '
+                'Next find its value followed by a space and = to learn the cluster name. '
+                'Then find the cluster name followed by a space and = to learn its port. '
+                'What is the final numeric port? Only cite the port assignment.')
+    for n in range(4):
+        node, cluster, port = f'node_{317 + n * 117}', f'cluster_{85 + n * 51}', str(8157 + n * 353)
+        lines = [f'unused_{i} = 0' for i in range(48)]
+        lines[0] = f'active_node = {node}'
+        lines[11 + n * 3] = f'{node} = {cluster}'
+        lines[34 + n * 3] = f'{cluster} = {port}'
+        yield f'chain{n}', '\n'.join(lines), question, port, 35 + n * 3
+
+
 # Exact replacement goals. The answer is checked independently in memory.
 EDITS = [
     ('number', '37', 'Change the JSON number to 42.', '42', 1),
@@ -136,9 +151,12 @@ def main():
     suite = parser.add_mutually_exclusive_group()
     suite.add_argument('--edits', action='store_true', help='Check in-memory edit proposals')
     suite.add_argument('--probes', action='store_true', help='Run the separate transfer set')
+    suite.add_argument('--chains', action='store_true', help='Follow references across pages')
     args = parser.parse_args()
     rows = []
     cases = EDITS if args.edits else PROBES if args.probes else CASES
+    if args.chains:
+        cases = list(lookup_chains())
     for case in cases:
         row = evaluate(args, case)
         rows.append(row)

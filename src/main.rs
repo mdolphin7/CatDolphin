@@ -254,24 +254,44 @@ fn display(s: &Status) {
     }
 }
 
-fn publish_json(value: &impl serde::Serialize) -> Result<(), Box<dyn std::error::Error>> {
+type CliResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn finish_run<T>(
+    ledger: &mut Ledger,
+    id: i64,
+    result: CliResult<Option<T>>,
+) -> CliResult<Option<T>> {
+    let outcome = match &result {
+        Ok(Some(_)) => Outcome::Succeeded,
+        Ok(None) => Outcome::Cancelled,
+        Err(_) => Outcome::Failed,
+    };
+    ledger.finish(id, outcome)?;
+    result
+}
+
+fn publish_json(value: &impl serde::Serialize) -> CliResult<()> {
     let mut bytes = serde_json::to_vec(value)?;
     bytes.push(b'\n');
     output::publish(bytes, ())?;
     Ok(())
 }
 
-fn bounded_input(limit: u64) -> Result<String, Box<dyn std::error::Error>> {
+fn bounded_input(limit: u64) -> CliResult<String> {
+    read_input(limit, "input too large")
+}
+
+fn read_input(limit: u64, too_large: &'static str) -> CliResult<String> {
     use std::io::Read;
     let mut text = String::new();
     std::io::stdin().take(limit + 1).read_to_string(&mut text)?;
     if text.len() as u64 > limit {
-        return Err("input too large".into());
+        return Err(too_large.into());
     }
     Ok(text)
 }
 
-fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+fn run(cli: Cli) -> CliResult<()> {
     if matches!(cli.command, Command::Worker) {
         return dispatch::worker();
     }

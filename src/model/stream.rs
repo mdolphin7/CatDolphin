@@ -80,19 +80,40 @@ impl Stream {
         Ok(())
     }
 
-    pub(super) fn finish(self, done: bool) -> Completion {
+    pub(super) fn finish(self, result: Result<bool>) -> Result<Completion> {
+        // A later parse error must not discard a decoded report or authorize a tool.
+        let stream_error = match result {
+            Ok(true) => None,
+            Ok(false) => Some("stream ended before [DONE]".into()),
+            Err(error) if self.usage.is_none() => return Err(error),
+            Err(error) => Some(error),
+        };
         // An absent finish reason becomes explicit null, rejected after accounting.
-        Completion {
+        Ok(Completion {
             choices: json!([{"message":{"content":self.content},"finish_reason":self.finish}]),
             usage: self.usage,
-            truncated: !done,
-        }
+            stream_error,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_tail_keeps_usage_across_packet_boundaries() {
+        let frames = b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":4}}\n\ndata: broken\n\n";
+        for split in 0..frames.len() {
+            let mut stream = Stream::default();
+            let (a, b) = frames.split_at(split);
+            assert!(!stream.push(a).unwrap());
+            let result = stream.push(b);
+            let completion = stream.finish(result).unwrap();
+            assert!(completion.stream_error.is_some());
+            assert!(matches!(completion.usage, Some(Report::Counts(_))));
+        }
+    }
 
     #[test]
     fn arbitrary_packet_boundaries_preserve_unicode_and_multiline_frames() {
@@ -108,7 +129,7 @@ mod tests {
             let (a, b) = frames.as_bytes().split_at(split);
             assert!(!stream.push(a).unwrap());
             assert!(stream.push(b).unwrap());
-            let result = stream.finish(true);
+            let result = stream.finish(Ok(true)).unwrap();
             assert_eq!(result.choices[0]["message"]["content"], "猫🐬");
             assert_eq!(result.choices[0]["finish_reason"], "stop");
         }

@@ -1,13 +1,11 @@
 //! A fixed-capability repair loop. Only the host creates paths and runs tests.
 mod workspace;
-use crate::model::Session;
-use catdolphin::{Ledger, Outcome};
+use crate::{CliResult as Result, finish_run, model::Session};
+use catdolphin::Ledger;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{io::Write, num::NonZeroU16, path::PathBuf, time::Duration};
+use std::{num::NonZeroU16, path::PathBuf, time::Duration};
 use workspace::Project;
-
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(clap::Args)]
 pub struct Repair {
@@ -55,6 +53,20 @@ struct Receipt {
     patch: String,
 }
 
+impl Receipt {
+    fn publish(self, as_json: bool) -> Result<()> {
+        if as_json {
+            return crate::publish_json(&self);
+        }
+        crate::output::publish(self.patch.into_bytes(), ())?;
+        crate::output::warn(format!(
+            "Verified against {}: {} failure(s) before, {} tests passed after, {} attempt(s)\n",
+            self.base, self.baseline_failures, self.tests, self.attempts
+        ));
+        Ok(())
+    }
+}
+
 impl Repair {
     pub fn execute(self, ledger: &mut Ledger, as_json: bool) -> Result<()> {
         if !cfg!(any(target_os = "macos", target_os = "linux")) {
@@ -62,9 +74,7 @@ impl Repair {
         }
         if self.goal.trim().is_empty()
             || self.goal.len() > 4096
-            || self.model.trim().is_empty()
-            || self.model.len() > 256
-            || self.model.chars().any(char::is_control)
+            || !crate::model::valid_name(&self.model)
         {
             return Err("invalid goal or model".into());
         }
@@ -82,27 +92,9 @@ impl Repair {
                 }
             }
         });
-        ledger.finish(
-            id,
-            match &result {
-                Ok(Some(_)) => Outcome::Succeeded,
-                Ok(None) => Outcome::Cancelled,
-                Err(_) => Outcome::Failed,
-            },
-        )?;
-        let receipt = result?.ok_or("repair interrupted")?;
-        if as_json {
-            println!("{}", serde_json::to_string(&receipt)?);
-        } else {
-            eprintln!(
-                "Verified against {}: {} failure(s) before, {} tests passed after, {} attempt(s)",
-                receipt.base, receipt.baseline_failures, receipt.tests, receipt.attempts
-            );
-            std::io::stdout()
-                .lock()
-                .write_all(receipt.patch.as_bytes())?;
-        }
-        Ok(())
+        let publication =
+            result.and_then(|receipt| receipt.map(|r| r.publish(as_json)).transpose());
+        finish_run(ledger, id, publication)?.ok_or_else(|| "repair interrupted".into())
     }
 
     async fn solve(&self, ledger: &mut Ledger, id: i64) -> Result<Receipt> {

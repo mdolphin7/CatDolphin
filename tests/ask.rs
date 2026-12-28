@@ -451,6 +451,35 @@ fn streaming_tools_use_one_budget_across_turns() {
 }
 
 #[test]
+fn late_stream_error_keeps_decoded_usage_without_dispatching_an_action() {
+    let stream = stream_reply(json!({"action":"read","start":1}), "stop");
+    for suffix in [
+        "data: broken\n\n",
+        "data: {\"choices\":[{\"index\":1}]}\n\n",
+    ] {
+        let (out, status, requests) = simulate(
+            "sample",
+            vec![stream.replace("data: [DONE]\n\n", suffix)],
+            &["--stream"],
+        );
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert_eq!(requests.len(), 1);
+        assert_eq!(status.runs[0].state, "failed");
+        let u = status.totals;
+        assert_eq!(
+            (u.calls, u.input, u.output, u.unreported_calls),
+            (1, 9, 4, 0)
+        );
+    }
+    let (out, status, _) = simulate("sample", vec!["data: broken\n\n".into()], &["--stream"]);
+    assert!(!out.status.success());
+    assert_eq!(
+        (status.totals.calls, status.totals.unreported_calls),
+        (0, 0)
+    );
+}
+
+#[test]
 fn streaming_rejects_truncation_and_ambiguous_frames() {
     let action = json!({"action":"read","start":1});
     let stream = stream_reply(action.clone(), "stop");
@@ -611,6 +640,13 @@ fn json_validation_can_correct_one_proposal_without_sending_other_lines() {
     assert_eq!(answer["replacement"][0], r#"  "limit": 42"#);
     assert_eq!(requests[2]["max_tokens"], 4);
     assert!(!requests[2].to_string().contains("private"));
+    assert_eq!(
+        requests[2]
+            .to_string()
+            .matches("What is the limit?")
+            .count(),
+        1
+    );
     let feedback: Value = serde_json::from_str(
         requests[2]["messages"].as_array().unwrap().last().unwrap()["content"]
             .as_str()
@@ -755,6 +791,9 @@ fn first_search_retains_its_literal_when_the_page_is_ambiguous() {
         &[],
     );
     assert!(out.status.success());
+    for request in &requests {
+        assert_eq!(request.to_string().matches("What is the limit?").count(), 1);
+    }
     let messages = &requests[1]["messages"];
     assert_eq!(messages[2]["role"], "assistant");
     assert_eq!(
@@ -1120,6 +1159,42 @@ class Case(unittest.TestCase):
         {
             return;
         }
+    }
+    // A verified patch must reach stdout before the run can succeed.
+    for json in [true, false] {
+        let (port, server) = serve(
+            vec![reply(json!({"line":4,"replacement":"return(x + 1)"}))],
+            file.clone(),
+            None,
+        );
+        let db = root.join(format!("closed-output-{json}"));
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", &db)
+            .args(json.then_some("--json"))
+            .args([
+                "repair",
+                "fix",
+                "--model",
+                "fixture",
+                "--port",
+                &port.to_string(),
+                "--file",
+                "app.py",
+                "--test",
+                "test_app.py",
+            ])
+            .stdout(writer)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert_eq!(server.join().unwrap().len(), 1);
+        let status = Ledger::open(db).unwrap().status().unwrap();
+        assert_eq!(status.runs[0].state, "failed");
+        assert_eq!(status.totals.calls, 1);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "local edits");
     }
     interrupt_repair(root);
     for (success, budget) in [(false, None), (false, Some(12)), (true, Some(16))] {
@@ -1753,6 +1828,7 @@ fn only_explicit_in_scope_memory_reaches_the_model_and_cannot_supply_evidence() 
         let (port, server) = serve(
             vec![
                 reply(json!({"action":"read","start":1})),
+                reply(json!({"action":"find","needle":"value ="})),
                 reply(json!({"action":"answer","text":answer,"lines":[1]})),
             ],
             path.clone(),
@@ -1768,10 +1844,11 @@ fn only_explicit_in_scope_memory_reaches_the_model_and_cannot_supply_evidence() 
         );
         assert_eq!(out.status.success(), answer == "42");
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 2);
+        assert_eq!(requests.len(), 3);
         for request in requests {
             let text = request.to_string();
-            assert_eq!(text.contains("chosen-note"), select);
+            assert_eq!(text.matches("value?").count(), 1);
+            assert_eq!(text.matches("chosen-note").count(), usize::from(select));
             assert!(!text.contains("not-selected"));
         }
     }
