@@ -59,6 +59,8 @@ async fn search(root: &Path, term: &str) -> Result<(String, Vec<Row>)> {
         "*.cs",
         "*.cpp",
         "*.h",
+        ":(exclude,glob)**/.*",
+        ":(exclude,glob)**/.*/**",
     ]);
     let raw = capture(&mut grep, root, 65536)
         .await
@@ -124,7 +126,7 @@ pub(super) fn ask(
     drop(rt);
     let context = rows
         .iter()
-        .map(|r| format!("{}:{} | {}", r.path, r.line, r.excerpt.trim()))
+        .map(|r| format!("{}:{} | {}", r.path, r.line, r.excerpt))
         .collect::<Vec<_>>()
         .join("\n");
     query.question.push_str(
