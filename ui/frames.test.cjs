@@ -117,7 +117,7 @@ test('rejects inconsistent batch counts, outcomes, receipts and identities', () 
     d => d.tasks[1].receipt = d.tasks[0].receipt, d => d.tasks[0].attempt_outcomes.reverse(),
     d => d.tasks[0].attempt_outcomes[0] = 'incomplete', d => d.tasks[1].failure_reason = 'raw error',
     d => d.tasks[1].attempt_outcomes = [], d => d.usage.input++, d => d.run_id = 2**53,
-    d => d.tasks[0].usage.cached = 71, d => d.ledger = frame().ledger]) {
+    d => d.tasks[0].usage.input = '0'.repeat(100000), d => d.tasks[0].usage.cached = 71, d => d.ledger = frame().ledger]) {
     const data = report();
     change(data);
     assert.throws(() => parseImport(JSON.stringify(data)));

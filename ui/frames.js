@@ -185,8 +185,10 @@ function repairFrame(report) {
   const runs = [root, ...children];
   const ledger = {runs, active:0, active_children:0, totals:usage(report.usage),
     runs_without_usage:runs.filter(r => r.usage.calls === 0).length};
-  return validate({ledger, project_reviews:[], more_reviews:false,
-    batch:{base, succeeded, failed, cancelled, skipped, elapsed, retries, integration, recovery:retryEvidence(children)}}, true);
+  const frame = validate({ledger, project_reviews:[], more_reviews:false,
+    batch:{base, succeeded, failed, cancelled, skipped, elapsed, retries, integration}}, true);
+  frame.batch.recovery = retryEvidence(children);
+  return frame;
 }
 
 function parseImport(text) {
