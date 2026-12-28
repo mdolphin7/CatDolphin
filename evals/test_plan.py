@@ -198,6 +198,27 @@ class PlanTest(unittest.TestCase):
             self.assertNotIn('test_private_marker', out.stdout)
             self.assertFalse(git(self.root, 'status', '--porcelain'))
 
+    def test_pair_tab_indentation_in_both_orders(self):
+        edits = self.pair_fixture()
+        path = self.root/'hour.py'
+        path.write_text(path.read_text().replace('    return', '\treturn'))
+        self.plan['base'] = self.commit()
+        for first, second in [('hour', 'step'), ('step', 'hour')]:
+            reports = []
+            for flags in [[], ['--verify-pair']]:
+                with model_server(edits) as port:
+                    out = self.invoke(self.plan, first, port, ['--also', second, *flags])
+                self.assertEqual(out.returncode, 0, out.stderr)
+                reports.append(json.loads(out.stdout))
+            plain, pair = reports
+            self.assertEqual(pair['integration'], 'passed')
+            self.assertEqual(plain['usage'], pair['usage'])
+            for original, verified in zip(plain['tasks'], pair['tasks']):
+                self.assertEqual(original['usage'], verified['usage'])
+                self.assertEqual(original['receipt'] | {'run_id': verified['run_id']}, verified['receipt'])
+                self.assertIn('+\treturn ', verified['receipt']['patch'])
+            edits.reverse()
+
     def test_pair_catches_independent_regression_only_when_requested(self):
         edits = self.pair_fixture('if add_two(1) == 3 and next_hour(23) == 0:\n'
                                   '    Checks.test_private_marker = lambda self: self.fail()\n')

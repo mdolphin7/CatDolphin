@@ -90,7 +90,7 @@ impl Replay<'_> {
             .0
             .proposal(Edit {
                 line: self.line,
-                replacement: replacement.into(),
+                replacement: replacement.trim_start().into(),
             })
             .ok_or_else(|| "cannot replay pair".into())
     }
