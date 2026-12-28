@@ -13,11 +13,15 @@ struct Plan {
     integration: Option<Box<RawValue>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Integration {
+pub(super) struct Integration {
     tasks: [String; 2],
-    test: String,
+    pub test: String,
+    #[serde(default)]
+    pub shared_modules: Vec<String>,
+    #[serde(default)]
+    pub private_modules: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -151,14 +155,18 @@ pub(super) fn select(spec: &Repair, text: &str) -> Result<Vec<(String, Repair)>>
         if !spec.verify_pair || !((left == x && right == y) || (left == y && right == x)) {
             return Err("integration requires --verify-pair and the approved task names".into());
         }
-        let key = module_key(&pair.test);
-        if modules.contains(&key)
+        if pair.shared_modules.len() + pair.private_modules.len() > 4 {
+            return Err("too many integration dependencies".into());
+        }
+        let mut exclusive = module_keys(&pair.private_modules)?;
+        if !exclusive.insert(module_key(&pair.test))
+            || !exclusive.is_disjoint(&modules)
             || visible
                 .iter()
                 .chain(&private)
-                .any(|path| module_key(path) == key)
+                .any(|path| exclusive.contains(&module_key(path)))
         {
-            return Err("invalid or overlapping integration test".into());
+            return Err("invalid or overlapping integration input".into());
         }
         // Require distinct import identities across both source and individual test sets.
         let paths = [&*a, &*b]
@@ -169,7 +177,7 @@ pub(super) fn select(spec: &Repair, text: &str) -> Result<Vec<(String, Repair)>>
             .cloned()
             .collect::<Vec<_>>();
         module_keys(&paths)?;
-        a.integration_test = Some(pair.test);
+        a.integration = Some(pair);
     }
     Ok(selected)
 }

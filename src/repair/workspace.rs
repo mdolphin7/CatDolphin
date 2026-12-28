@@ -334,25 +334,22 @@ impl<'a> Project<'a> {
         Ok(patch)
     }
 
-    // Only the two verified sources and the explicitly authorized private suite
-    // enter this sandbox. Never stage either task's individual tests or callers.
+    // Start with the shared snapshot. Never pool the individual holdout suites.
     pub(super) async fn cross_file(
         mut self,
         other: Self,
-        test: &str,
+        pair: &super::plan::Integration,
         patch: &str,
         [first, second]: [String; 2],
     ) -> Result<bool> {
-        if self.base != other.base
-            || self.file == other.file
-            || !self.modules.is_empty()
-            || !other.modules.is_empty()
-        {
+        if self.base != other.base || self.file == other.file || self.modules != other.modules {
             return Err("inconsistent integration inputs".into());
         }
         self.ensure_current().await?;
-        self.test = test.into();
-        self.tests = read_blob(&self.spec.repo, &self.base, test).await?;
+        self.test.clone_from(&pair.test);
+        self.tests = read_blob(&self.spec.repo, &self.base, &self.test).await?;
+        self.add_modules(&pair.private_modules).await?;
+        let second_index = self.modules.len();
         self.modules.push((other.file, other.source));
         let baseline = self.verify(None).await?;
         if baseline.rejected || baseline.errors != 0 {
@@ -360,7 +357,7 @@ impl<'a> Project<'a> {
         }
         let (temp, _) = self.stage(None).await?;
         self.source = first;
-        self.modules[0].1 = second;
+        self.modules[second_index].1 = second;
         // Each replacement has already passed AST validation and both individual
         // suites. Require exact byte equality before running them together.
         self.apply(&temp.path().canonicalize()?, patch, &self.source)
@@ -531,7 +528,7 @@ mod tests {
             also: Vec::new(),
             record_experience: false,
             verify_pair: false,
-            integration_test: None,
+            integration: None,
             symbol: None,
             holdout_modules: Vec::new(),
             shared_modules: Vec::new(),

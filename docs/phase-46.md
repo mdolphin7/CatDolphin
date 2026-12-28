@@ -24,11 +24,11 @@ catd --json repair packing --also shipping --plan-stdin --verify-pair \
   --attempts 4 --max-output-tokens 1024 --timeout-secs 45 < reviewed.json
 ~~~
 
-Both names must match the explicit selection in either order. Use distinct importable paths for the two modules and five suites. The integration test cannot overlap another input or dependency. Shared dependencies are unsupported across files. Private callers stay in their own individual suites. For two functions in one module, omit the integration object and use [same-file verification](phase-43.md).
+Both names must match the explicit selection in either order. Use distinct importable paths for the two modules and five suites. The integration test cannot overlap another input or dependency. For shared dependencies and private workflow modules, [authorize the integration dependencies](phase-47.md). Private callers stay in their own individual suites. For two functions in one module, omit the integration object and use [same-file verification](phase-43.md).
 
 ## What gets tested
 
-Each repair passes the usual function, expression, test identity and usage checks separately. The host then stages just the two original modules and the approved integration test at the pinned commit. The sandbox must load both modules and run a nonempty suite without errors. Baseline assertion failures are allowed.
+Each repair passes the usual function, expression, test identity and usage checks separately. In this example the host then stages just the two original modules and the approved integration test at the pinned commit. The sandbox must load both modules and run a nonempty suite without errors. Baseline assertion failures are allowed.
 
 The host replays both patches in a fresh directory and compares both sources byte for byte with the independently verified versions. It checks that the integration test is unchanged. The sandbox runs the same test identities on the combined sources. No integration output is sent to the model. This mode tests the combination through the additional suite only. The four individual suites keep their original isolation.
 

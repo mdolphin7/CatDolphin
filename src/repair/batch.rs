@@ -1,6 +1,7 @@
 //! Sequential reviewed tasks. Only the parent owns delivery of the combined report.
 use super::{
     Edit, Repair, Result,
+    plan::Integration,
     workspace::{self, Check, Project},
 };
 use catdolphin::{Ledger, Outcome};
@@ -16,9 +17,10 @@ pub(super) fn execute(ledger: &mut Ledger, mut tasks: Vec<(String, Repair)>) -> 
         // Canonicalize only the common inputs. Private suites keep their own modules.
         a.shared_modules.sort_unstable();
         b.shared_modules.sort_unstable();
-        if a.integration_test.is_some() {
-            if !a.shared_modules.is_empty() || !b.shared_modules.is_empty() {
-                return Err("cross-file integration requires standalone modules".into());
+        if let Some(pair) = &mut a.integration {
+            pair.shared_modules.sort_unstable();
+            if pair.shared_modules != a.shared_modules || pair.shared_modules != b.shared_modules {
+                return Err("integration and both tasks require identical shared paths".into());
             }
         } else if a.file != b.file || a.symbol == b.symbol || a.shared_modules != b.shared_modules {
             return Err(
@@ -102,13 +104,13 @@ impl Replay<'_> {
 
 async fn verify_pair(
     [mut a, mut b]: [Box<Replay<'_>>; 2],
-    integration: Option<(&str, String)>,
+    integration: Option<(&Integration, String)>,
 ) -> Result<Option<String>> {
-    if let Some((test, patch)) = integration {
+    if let Some((pair, patch)) = integration {
         let passed = a
             .visible
             .0
-            .cross_file(b.visible.0, test, &patch, [a.expected, b.expected])
+            .cross_file(b.visible.0, pair, &patch, [a.expected, b.expected])
             .await?;
         return Ok(passed.then_some(patch));
     }
@@ -231,10 +233,7 @@ async fn run(
     let mut retries = 0;
     let mut items = Vec::new();
     let spec = &tasks[0].1;
-    let mut integration_test = spec
-        .integration_test
-        .as_deref()
-        .map(|path| (path, String::new()));
+    let mut integration_test = spec.integration.as_ref().map(|pair| (pair, String::new()));
     let mut replays = Vec::new();
     for (run, (name, elapsed, mut receipt, reason, outcomes)) in
         status.runs.into_iter().zip(results)

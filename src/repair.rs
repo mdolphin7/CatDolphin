@@ -23,7 +23,7 @@ pub struct Repair {
     #[arg(long, requires = "also", conflicts_with = "record_experience")]
     verify_pair: bool,
     #[arg(skip)]
-    integration_test: Option<String>,
+    integration: Option<plan::Integration>,
     /// Include this delivered batch in the project's recent repair statistics.
     #[arg(long, requires = "also")]
     record_experience: bool,
