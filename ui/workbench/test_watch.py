@@ -33,6 +33,17 @@ class WatchTest(unittest.TestCase):
             watch.consume(self.server, stream.fileno(), monotonic()+3)
         return self.server.snapshot[:2]
 
+    def test_only_bounded_terminal_counts_are_accepted(self):
+        for count in [1, 9, True, '2', 2.0]:
+            with self.assertRaises(ValueError):
+                watch.serve(count)
+        for count in [2, 8]:
+            with watch.serve(count) as server:
+                self.assertEqual(server.planned, count)
+        data = frame()
+        data['planned'] = 2
+        self.assertNotIn('planned', watch.sanitize(data, []))
+
     def test_rejects_unrelated_or_regressing_runs(self):
         previous = watch.sanitize(frame(), [])['ledger']['runs']
         for mutate in [lambda f: f['project_reviews'].append('private'),
@@ -87,6 +98,7 @@ class WatchTest(unittest.TestCase):
         header = {'X-CatDolphin-Watch': self.server.session}
         page = get('/')
         self.assertIn(self.server.session.encode(), page)
+        self.assertNotIn(b'data-planned', page)
         self.assertIn(b"connect-src 'self'", page)
         self.assertEqual(json.loads(get('/frame', **header))['state'], 'waiting')
         for path in ['/frame?path=anything', '/runs', '/repair-demo', '/workbench/app.py', '/anything']:

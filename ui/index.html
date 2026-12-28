@@ -26,6 +26,11 @@
       <input type="range" id="slider" aria-label="Snapshot" min="1" step="1">
       <button id="next" aria-label="Next frame">→</button>
     </div>
+    <section id="progress" class="panel" hidden>
+      <strong id="phase" role="status"></strong>
+      <progress id="completed" aria-label="Finished repairs"></progress>
+      <small id="outcomes"></small>
+    </section>
     <div id="metrics"></div>
     <small id="coverage"></small>
     <div class="workspace">

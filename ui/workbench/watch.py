@@ -81,7 +81,9 @@ class WatchHandler(Handler):
             name, mime = ASSETS[self.path]
             body = (HERE.parent/name).read_bytes()
             if self.path == '/':
-                body = body.replace(b'<body>', f'<body data-watch="{self.server.session}">'.encode())
+                count = self.server.planned
+                attr = '' if count is None else f' data-planned="{count}"'
+                body = body.replace(b'<body>', f'<body data-watch="{self.server.session}"{attr}>'.encode())
                 body = body.replace(b"default-src 'none';", b"default-src 'none'; connect-src 'self';")
             return self.respond(200, body, mime)
         if self.path != '/frame' or self.headers.get_all('X-CatDolphin-Watch') != [self.server.session]:
@@ -92,8 +94,10 @@ class WatchHandler(Handler):
         self.respond(200, json.dumps(dict(state=state, frame=frame)).encode())
 
 
-def serve():
+def serve(planned=None):
+    require(planned is None or (type(planned) is int and 2 <= planned <= 8))
     server = LocalServer(('127.0.0.1', 0), WatchHandler)
+    server.planned = planned
     server.host = '127.0.0.1:' + str(server.server_port)
     server.session = secrets.token_hex(16)
     server.snapshot = ('waiting', None, monotonic())

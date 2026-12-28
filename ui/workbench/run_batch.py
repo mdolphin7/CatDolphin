@@ -63,6 +63,7 @@ def run(args, server, root, interrupted):
         command.extend(['--also', name])
     if args.verify_pair:
         command.append('--verify-pair')
+    planned = len(args.tasks)
     previous = []
 
     def sample():
@@ -71,6 +72,9 @@ def run(args, server, root, interrupted):
                                       env={}, timeout=4)
         frame = sanitize(json.loads(raw, object_pairs_hook=unique), previous)
         previous = frame['ledger']['runs']
+        if len(previous) > planned + 1 or (previous and previous[0]['state'] == 'succeeded'
+                                           and len(previous) != planned + 1):
+            raise ValueError('unexpected repair count')
         return frame
 
     sample()
@@ -115,7 +119,7 @@ def main():
 
     signal.signal(signal.SIGINT, interrupt)
     signal.signal(signal.SIGTERM, interrupt)
-    with tempfile.TemporaryDirectory(dir=CLI.parent) as folder, serve() as server:
+    with tempfile.TemporaryDirectory(dir=CLI.parent) as folder, serve(len(args.tasks)) as server:
         worker = Thread(target=server.serve_forever)
         worker.start()
         try:
