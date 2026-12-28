@@ -1,10 +1,12 @@
 """Fixed unittest entry point. Run only inside the platform sandbox."""
 import ast
 import hashlib
+import io
 import json
 import os
 import resource
 import sys
+import tokenize
 import unittest
 from pathlib import Path
 
@@ -81,6 +83,11 @@ def unique_return(target, source_bytes):
         else:
             pending.extend(ast.iter_child_nodes(node))
     if found is not None:
+        # AST columns count UTF-8 bytes after decoding the source. Only hint
+        # when the runner and the host see the same text and line boundaries.
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(source_bytes).readline)
+        if encoding not in ('utf-8', 'utf-8-sig'):
+            return None
         line = source_bytes.split(b'\n')[found.lineno - 1]
         tail = line[found.end_col_offset:].lstrip()
         if not line[:found.col_offset].strip() and (not tail or tail.startswith(b'#')):

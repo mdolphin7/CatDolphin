@@ -425,6 +425,18 @@ class PlanTest(unittest.TestCase):
         self.assertNotIn('return_line', out.stdout)
         self.assertFalse(git(self.root, 'status', '--porcelain'))
 
+    def test_schema_example_skips_mismatched_source_encoding(self):
+        # Python interprets the UTF-8 bytes as Latin-1 before computing AST offsets.
+        (self.root/'step.py').write_bytes(
+            '# coding: latin-1\ndef add_two(x):\n    return len("éé");x=2\n'.encode('utf-8'))
+        self.plan['base'] = self.commit()
+        requests = []
+        with model_server([{}], requests=requests) as port:
+            out = self.invoke(self.plan, 'step', port, ['--attempts', '1'])
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertEqual(len(requests), 1, out.stderr)
+        self.assertIn('"line":2', requests[0]['messages'][0]['content'])
+
     def test_schema_example_falls_back_for_ambiguous_or_partial_lines(self):
         for body in [' return x + 1', '\n    return (\n        x + 1\n    )',
                      '\n    if x:\n        return x + 1\n    return 0',

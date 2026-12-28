@@ -8,7 +8,7 @@
 
 ## Behavior
 
-The [reviewed repair plan](phase-28.md) already names the only editable function. The sandbox now uses its existing parse of the original source to find a single return belonging to that function, including inside a conditional. Functions and classes nested within it are skipped. A return spanning multiple lines or sharing a line with other code gets no hint. The host checks the visible baseline's line against the pinned source before putting its number in the JSON example. With no unique supported return, the example stays at line 2. Unplanned repairs retain their file-wide heuristic.
+The [reviewed repair plan](phase-28.md) already names the only editable function. The sandbox now uses its existing parse of the original source to find a single return belonging to that function, including inside a conditional. Functions and classes nested within it are skipped. The hint requires a UTF-8 source encoding. A return spanning multiple lines or sharing a line with other code gets no hint. The host checks the visible baseline's line against the pinned source before putting its number in the JSON example. With no unique supported return, the example stays at line 2. Unplanned repairs retain their file-wide heuristic.
 
 The example has no authority. A model choosing an unrelated function still fails the original edit checks. No extra Git reads, model calls or sandbox launches are needed for discovery. Independent checks do not supply prompt data.
 
