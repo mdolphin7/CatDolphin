@@ -157,6 +157,82 @@ class PlanTest(unittest.TestCase):
         self.assertIsNone(report['tasks'][1]['receipt'])
         self.assertFalse(git(self.root, 'status', '--porcelain'))
 
+    def cross_file_fixture(self, expected=3, extra=''):
+        suite = self.root/'checks/combined.py'
+        suite.parent.mkdir(exist_ok=True)
+        suite.write_text('import unittest, hour, step\nfrom pathlib import Path\n'
+                         'assert len(list(Path(".").rglob("*.py"))) == 3\n'
+                         'class Combined(unittest.TestCase):\n'
+                         '    def test_hidden_sum(self):\n'
+                         f'        self.assertEqual(hour.next_hour(23) + step.add_two(1), {expected})\n' + extra)
+        self.plan['integration'] = dict(tasks=['hour', 'step'], test='checks/combined.py')
+        self.plan['base'] = self.commit()
+        return [dict(line=2, replacement='return (x + 1) % 24'), dict(line=2, replacement='return x + 2')]
+
+    def test_cross_file_authorization_is_exact(self):
+        self.cross_file_fixture()
+        args = ['--also', 'step', '--verify-pair']
+        pair = self.plan['integration']
+        for flags in [[], ['--also', 'step']]:
+            self.assertNotEqual(self.invoke(self.plan, extra=flags).returncode, 0)
+        for bad in [None, ['hour', 'step'], dict(pair, tasks=['hour', 'hour']),
+                    dict(pair, tasks=['step', 'other']), dict(pair, tasks=['hour']), dict(pair, unknown=1)]:
+            self.assertNotEqual(self.invoke(dict(self.plan, integration=bad), extra=args).returncode, 0)
+        for path in ['../test.py', '/tmp/check.py', 'test_hour.py', 'src/STEP.py',
+                     'HOUR/__init__.py', 'private_step.py', 'check.txt', 'bad.name.py']:
+            plan = dict(self.plan, integration=dict(pair, test=path))
+            self.assertNotEqual(self.invoke(plan, extra=args).returncode, 0)
+        second = self.plan['tasks'][1]
+        for change in [dict(file='hour.py'), dict(file='src/HOUR.py'), dict(file='hour/__init__.py'),
+                       dict(shared_modules=['policy.py']), dict(holdout_modules=['checks/combined.py'])]:
+            plan = dict(self.plan, tasks=[self.plan['tasks'][0], dict(second, **change)])
+            self.assertNotEqual(self.invoke(plan, extra=args).returncode, 0)
+        self.assertFalse(json.loads(subprocess.check_output(self.cli+['status'], timeout=5))['runs'])
+
+    def test_cross_file_replays_both_patches_privately_in_either_order(self):
+        edits = self.cross_file_fixture()
+        for path in ['hour.py', 'step.py', 'checks/combined.py']:
+            (self.root/path).write_text('dirty checkout')
+        for first, second in [('hour', 'step'), ('step', 'hour')]:
+            requests = []
+            with model_server(edits, requests=requests) as port:
+                out = self.invoke(self.plan, first, port, ['--also', second, '--verify-pair'])
+            self.assertEqual(out.returncode, 0, out.stderr)
+            report = json.loads(out.stdout)
+            self.assertEqual(report['integration'], 'passed')
+            self.assertEqual(report['combined_patch'], ''.join(t['receipt']['patch'] for t in report['tasks']))
+            self.assertEqual(report['usage']['calls'], 2)
+            self.assertEqual(len(requests), 2)
+            for marker in ['combined.py', 'test_hidden_sum', 'dirty checkout', 'private_marker']:
+                self.assertNotIn(marker, json.dumps(requests) + out.stdout + out.stderr)
+            edits.reverse()
+        for path in ['hour.py', 'step.py', 'checks/combined.py']:
+            self.assertEqual((self.root/path).read_text(), 'dirty checkout')
+
+    def test_cross_file_rejects_conflicts_and_changed_or_incomplete_suites(self):
+        edits = self.cross_file_fixture(expected=4)
+        path = self.root/'checks/combined.py'
+        original = path.read_text()
+        changed = original + ('if hour.next_hour(23) == 0:\n'
+                              '    Combined.test_other = Combined.test_hidden_sum\n'
+                              '    del Combined.test_hidden_sum\n')
+        unused = original.replace('hour, step', 'hour').replace('step.add_two(1)', '4')
+        for contents, expected in [(original, 'failed'), (changed, 'error'), (unused, 'error'), (None, 'error')]:
+            if contents is None:
+                path.unlink()
+            elif contents != original:
+                path.write_text(contents)
+            if contents != original:
+                self.plan['base'] = self.commit()
+            with model_server(edits) as port:
+                out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--verify-pair'])
+            self.assertNotEqual(out.returncode, 0)
+            report = json.loads(out.stdout)
+            self.assertEqual(report['succeeded'], 2)
+            self.assertEqual(report['integration'], expected)
+            self.assertNotIn('combined_patch', report)
+            self.assertNotIn('test_hidden_sum', out.stdout + out.stderr)
+
     def pair_fixture(self, extra=''):
         first, second = self.plan['tasks']
         second['file'] = first['file']
@@ -344,6 +420,13 @@ class PlanTest(unittest.TestCase):
     def test_pair_interrupt_and_stale_head_withhold_output(self):
         edits = self.pair_fixture('if add_two(1) == 3 and next_hour(23) == 0:\n'
                                   '    import time\n    time.sleep(2)\n')
+        self.check_pair_interruption(edits)
+
+    def test_cross_file_interrupt_and_stale_head_withhold_output(self):
+        edits = self.cross_file_fixture(extra='if hour.next_hour(23) == 0:\n    import time\n    time.sleep(2)\n')
+        self.check_pair_interruption(edits)
+
+    def check_pair_interruption(self, edits):
         for action in ['interrupt', 'stale']:
             with model_server(edits) as port:
                 command = self.cli + ['repair', 'hour', '--also', 'step', '--verify-pair', '--repo', self.root,

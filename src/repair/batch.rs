@@ -16,7 +16,11 @@ pub(super) fn execute(ledger: &mut Ledger, mut tasks: Vec<(String, Repair)>) -> 
         // Canonicalize only the common inputs. Private suites keep their own modules.
         a.shared_modules.sort_unstable();
         b.shared_modules.sort_unstable();
-        if a.file != b.file || a.symbol == b.symbol || a.shared_modules != b.shared_modules {
+        if a.integration_test.is_some() {
+            if !a.shared_modules.is_empty() || !b.shared_modules.is_empty() {
+                return Err("cross-file integration requires standalone modules".into());
+            }
+        } else if a.file != b.file || a.symbol == b.symbol || a.shared_modules != b.shared_modules {
             return Err(
                 "expected distinct functions in one file with identical shared paths".into(),
             );
@@ -96,7 +100,18 @@ impl Replay<'_> {
     }
 }
 
-async fn verify_pair([mut a, mut b]: [Box<Replay<'_>>; 2]) -> Result<Option<String>> {
+async fn verify_pair(
+    [mut a, mut b]: [Box<Replay<'_>>; 2],
+    integration: Option<(&str, String)>,
+) -> Result<Option<String>> {
+    if let Some((test, patch)) = integration {
+        let passed = a
+            .visible
+            .0
+            .cross_file(b.visible.0, test, &patch, [a.expected, b.expected])
+            .await?;
+        return Ok(passed.then_some(patch));
+    }
     if a.line == b.line || !a.visible.0.same_snapshot(&b.visible.0) {
         return Err("inconsistent pair snapshots".into());
     }
@@ -215,6 +230,11 @@ async fn run(
     let patch_overlaps = overlaps(&edits);
     let mut retries = 0;
     let mut items = Vec::new();
+    let spec = &tasks[0].1;
+    let mut integration_test = spec
+        .integration_test
+        .as_deref()
+        .map(|path| (path, String::new()));
     let mut replays = Vec::new();
     for (run, (name, elapsed, mut receipt, reason, outcomes)) in
         status.runs.into_iter().zip(results)
@@ -229,8 +249,13 @@ async fn run(
         if calls != outcomes.len() as u64 {
             return Err("inconsistent batch attempt count".into());
         }
-        if let Some(replay) = receipt.as_mut().and_then(|r| r.replay.take()) {
-            replays.push(replay);
+        if let Some(ref mut r) = receipt {
+            if let Some((_, patch)) = &mut integration_test {
+                patch.push_str(&r.patch);
+            }
+            if let Some(replay) = r.replay.take() {
+                replays.push(replay);
+            }
         }
         let extra = calls.saturating_sub(1);
         retries += extra;
@@ -239,7 +264,6 @@ async fn run(
                           "failure_reason":reason,"attempt_outcomes":outcomes,"retries":extra,"usage":u,"receipt":receipt}),
         );
     }
-    let spec = &tasks[0].1;
     let base = spec.expect_head.as_deref().ok_or("missing plan revision")?;
     let mut combined_patch = None;
     let mut integration = "skipped";
@@ -253,7 +277,7 @@ async fn run(
                 signal??;
                 return Ok(Outcome::Cancelled);
             }
-            result = timeout(remaining, verify_pair(pair)) => match result {
+            result = timeout(remaining, verify_pair(pair, integration_test)) => match result {
                 Ok(Ok(Some(patch))) => { combined_patch = Some(patch); "passed" },
                 Ok(Ok(None)) => "failed",
                 Ok(Err(_)) => "error",

@@ -10,6 +10,14 @@ struct Plan {
     root: String,
     base: String,
     tasks: Vec<Box<RawValue>>,
+    integration: Option<Box<RawValue>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Integration {
+    tasks: [String; 2],
+    test: String,
 }
 
 #[derive(Deserialize)]
@@ -133,6 +141,35 @@ pub(super) fn select(spec: &Repair, text: &str) -> Result<Vec<(String, Repair)>>
             ..spec.clone()
         };
         selected.push((task.name, repair));
+    }
+    if let Some(raw) = plan.integration {
+        let pair: Integration = object(raw.get())?;
+        let [(left, a), (right, b)] = selected.as_mut_slice() else {
+            return Err("integration requires two selected tasks".into());
+        };
+        let [x, y] = &pair.tasks;
+        if !spec.verify_pair || !((left == x && right == y) || (left == y && right == x)) {
+            return Err("integration requires --verify-pair and the approved task names".into());
+        }
+        let key = module_key(&pair.test);
+        if modules.contains(&key)
+            || visible
+                .iter()
+                .chain(&private)
+                .any(|path| module_key(path) == key)
+        {
+            return Err("invalid or overlapping integration test".into());
+        }
+        // Require distinct import identities across both source and individual test sets.
+        let paths = [&*a, &*b]
+            .into_iter()
+            .flat_map(|t| [&t.file, &t.test, &t.holdout])
+            .flatten()
+            .chain(std::iter::once(&pair.test))
+            .cloned()
+            .collect::<Vec<_>>();
+        module_keys(&paths)?;
+        a.integration_test = Some(pair.test);
     }
     Ok(selected)
 }

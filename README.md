@@ -12,7 +12,7 @@ Try [local file questions in a browser](docs/phase-15c.md) with a trusted offlin
 
 Preview [source changes across two commits](docs/phase-37.md) locally without a model. After reviewing both revisions, you can [ask about the changes](docs/phase-38.md) with commit-specific citations and [compare the exports side by side](docs/phase-40.md).
 
-Run [an offline project repair](docs/phase-19.md) by task name. The host locates candidate files in a disposable synthetic repository and requires independent tests before showing a patch. [Start and watch a reviewed batch](docs/phase-36.md) from one terminal or open [a repair batch in the Run explorer](docs/phase-34.md) to see each task, retry and reported token count.
+Run [an offline project repair](docs/phase-19.md) by task name. The host locates candidate files in a disposable synthetic repository and requires independent tests before showing a patch. [Verify two repairs across files](docs/phase-46.md) with an independent integration suite. [Start and watch a reviewed batch](docs/phase-36.md) from one terminal or open [a repair batch in the Run explorer](docs/phase-34.md) to see each task, retry and reported token count.
 
 ## Set up the CLI
 

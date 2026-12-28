@@ -252,6 +252,10 @@ impl<'a> Project<'a> {
         candidate: (&str, &str, usize),
     ) -> Result<bool> {
         let check = self.verify(Some(candidate)).await?;
+        Self::accepted(original, check)
+    }
+
+    fn accepted(original: &Check, check: Check) -> Result<bool> {
         if check.rejected
             || check.errors != 0
             || check.tests != original.tests
@@ -330,6 +334,40 @@ impl<'a> Project<'a> {
         Ok(patch)
     }
 
+    // Only the two verified sources and the explicitly authorized private suite
+    // enter this sandbox. Never stage either task's individual tests or callers.
+    pub(super) async fn cross_file(
+        mut self,
+        other: Self,
+        test: &str,
+        patch: &str,
+        [first, second]: [String; 2],
+    ) -> Result<bool> {
+        if self.base != other.base
+            || self.file == other.file
+            || !self.modules.is_empty()
+            || !other.modules.is_empty()
+        {
+            return Err("inconsistent integration inputs".into());
+        }
+        self.ensure_current().await?;
+        self.test = test.into();
+        self.tests = read_blob(&self.spec.repo, &self.base, test).await?;
+        self.modules.push((other.file, other.source));
+        let baseline = self.verify(None).await?;
+        if baseline.rejected || baseline.errors != 0 {
+            return Err("invalid integration baseline".into());
+        }
+        let (temp, _) = self.stage(None).await?;
+        self.source = first;
+        self.modules[0].1 = second;
+        // Each replacement has already passed AST validation and both individual
+        // suites. Require exact byte equality before running them together.
+        self.apply(&temp.path().canonicalize()?, patch, &self.source)
+            .await?;
+        Self::accepted(&baseline, self.run_suite(temp, 0).await?)
+    }
+
     async fn stage(
         &self,
         candidate: Option<(&str, &str, usize)>,
@@ -346,24 +384,37 @@ impl<'a> Project<'a> {
         }
         let mut line = 0;
         if let Some((patch, expected, changed)) = candidate {
-            let diff = root.join(".catd.patch");
-            fs::write(&diff, patch)?;
-            git(&root, &["apply", "--whitespace=nowarn", ".catd.patch"]).await?;
-            fs::remove_file(diff)?;
-            if fs::read_to_string(root.join(&self.file))? != expected
-                || fs::read_to_string(root.join(&self.test))? != self.tests
-                || self.modules.iter().any(|(name, text)| {
-                    fs::read(root.join(name)).as_deref().ok() != Some(text.as_bytes())
-                })
-            {
-                return Err("patch replay mismatch".into());
-            }
+            self.apply(&root, patch, expected).await?;
             line = changed;
         }
         Ok((temp, line))
     }
+    async fn apply(&self, root: &Path, patch: &str, expected: &str) -> Result<()> {
+        let diff = root.join(".catd.patch");
+        fs::write(&diff, patch)?;
+        git(root, &["apply", "--whitespace=nowarn", ".catd.patch"]).await?;
+        fs::remove_file(diff)?;
+        if fs::read_to_string(root.join(&self.file))? != expected
+            || fs::read_to_string(root.join(&self.test))? != self.tests
+            || self.modules.iter().any(|(name, text)| {
+                fs::read(root.join(name)).as_deref().ok() != Some(text.as_bytes())
+            })
+        {
+            return Err("patch replay mismatch".into());
+        }
+        Ok(())
+    }
+
     pub async fn verify(&mut self, candidate: Option<(&str, &str, usize)>) -> Result<Check> {
         let (temp, line) = self.stage(candidate).await?;
+        let result = self.run_suite(temp, line).await?;
+        if candidate.is_some() {
+            self.candidate_checks += 1;
+        }
+        Ok(result)
+    }
+
+    async fn run_suite(&self, temp: tempfile::TempDir, line: usize) -> Result<Check> {
         let root = temp.path().canonicalize()?;
         // Send the pinned source over an anonymous file, outside the project.
         // Both runs consume and close it before importing any project code.
@@ -394,9 +445,6 @@ impl<'a> Project<'a> {
         let out = tokio::time::timeout(Duration::from_secs(10), capture(&mut cmd, &root, 4096))
             .await
             .map_err(|_| "test timeout")??;
-        if candidate.is_some() {
-            self.candidate_checks += 1;
-        }
         let result: Check = serde_json::from_str(&out).map_err(|_| "invalid test receipt")?;
         if !result.rejected && (result.tests == 0 || result.suite.is_empty()) {
             return Err("no verified tests".into());
@@ -483,6 +531,7 @@ mod tests {
             also: Vec::new(),
             record_experience: false,
             verify_pair: false,
+            integration_test: None,
             symbol: None,
             holdout_modules: Vec::new(),
             shared_modules: Vec::new(),
