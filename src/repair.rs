@@ -14,6 +14,9 @@ pub struct Repair {
     /// Trusted Git repository root. Only committed files at HEAD are used.
     #[arg(long, default_value = ".")]
     repo: PathBuf,
+    /// Require the full commit ID from a reviewed lookup before loading the project.
+    #[arg(long)]
+    expect_head: Option<String>,
     /// Relative Python module path, e.g. src/sample/simple.py.
     #[arg(long, requires = "test")]
     file: Option<String>,

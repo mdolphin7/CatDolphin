@@ -96,6 +96,13 @@ impl<'a> Project<'a> {
             .await?
             .trim()
             .to_owned();
+        if spec
+            .expect_head
+            .as_ref()
+            .is_some_and(|expected| expected != &base)
+        {
+            return Err("HEAD differs from the reviewed commit".into());
+        }
         let (file, test) = match (&spec.file, &spec.test) {
             (Some(f), Some(t)) => (f.clone(), t.clone()),
             (None, None) => {
@@ -356,6 +363,7 @@ mod tests {
             file: None,
             test: None,
             holdout: None,
+            expect_head: None,
             model: "fixture".into(),
             port: 1.try_into()?,
             attempts: 2,
@@ -443,6 +451,7 @@ mod tests {
         git(root, &commit).await?;
         assert!(project.ensure_current().await.is_err());
         assert!(Project::load(&spec).await.is_err());
+        let reviewed = project.base.clone();
         spec.test = Some(test.into());
         for bad in ["../x.py", ".git/x.py", test, "absent.py"] {
             spec.file = Some(bad.into());
@@ -451,6 +460,17 @@ mod tests {
         spec.file = Some(file.into());
         let project = Project::load(&spec).await?;
         assert_eq!(project.file, file);
+        let current = project.base.clone();
+        for stale in [reviewed, current[..8].to_owned(), "HEAD".to_owned()] {
+            spec.expect_head = Some(stale);
+            let err = Project::load(&spec)
+                .await
+                .err()
+                .expect("unreviewed revision accepted");
+            assert_eq!(err.to_string(), "HEAD differs from the reviewed commit");
+        }
+        spec.expect_head = Some(current.clone());
+        assert_eq!(Project::load(&spec).await?.base, current);
         Ok(())
     }
 }

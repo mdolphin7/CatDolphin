@@ -28,3 +28,5 @@ In a disposable clone of [PyPA sampleproject](https://github.com/pypa/sampleproj
 See the [offline repair benchmark](phase-16.md) for the development and transfer suites.
 
 Optional independent validation is available with [repair --holdout](phase-18.md). Only the source and visible test are included in model prompts.
+
+To reject a changed commit between lookup and repair, use [the optional --expect-head check](phase-18b.md).
