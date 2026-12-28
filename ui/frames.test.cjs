@@ -336,3 +336,39 @@ test('separates first-pass, pre-call and cancelled tasks from skipped work', () 
   assert.equal(row.cancelled, 1);
   assert.equal(row.other, 0);
 });
+
+test('replaces recovery groups across batches and rejects excess tasks or attempts', async () => {
+  const nodes = viewer();
+  const open = data => {
+    const bytes = Buffer.from(JSON.stringify(data));
+    return nodes.file.onchange({target:{files:[{size:bytes.length, arrayBuffer:async () => bytes}]}});
+  };
+  const data = report();
+  const [first] = data.tasks;
+  function setSize(tasks, attempts) {
+    const steps = [...Array(attempts - 1).fill('rejected'), 'verified'];
+    const usage = {...first.usage, calls:attempts, unpriced_calls:attempts};
+    data.tasks = Array.from({length:tasks}, (_, i) => ({...first, run_id:i+2, name:'task_'+i,
+      usage, retries:attempts-1, attempt_outcomes:steps,
+      receipt:{...first.receipt, run_id:i+2, attempts, candidate_checks:attempts}}));
+    for (const key in usage) data.usage[key] = usage[key] * tasks;
+    Object.assign(data, {succeeded:tasks, failed:0, retries:tasks*(attempts-1), elapsed_ms:tasks*first.elapsed_ms});
+  }
+  setSize(8, 4);
+  await open(data);
+  const prior = nodes.recovery.textContent;
+  assert.match(prior, /Rejected edit.*8 \/ 8 recovered.*640 reported tokens/);
+  for (const [tasks, attempts] of [[9, 4], [8, 5]]) {
+    setSize(tasks, attempts);
+    await open(data);
+    assert.match(nodes.error.textContent, /failed/i);
+    assert.equal(nodes.recovery.textContent, prior);
+  }
+  setSize(2, 1);
+  await open(data);
+  assert.match(nodes.recovery.textContent, /Verified on first try: 2/);
+  assert.doesNotMatch(nodes.recovery.textContent, /Rejected edit|640 reported tokens/);
+  await open(report());
+  assert.match(nodes.recovery.textContent, /Visible checks failed/);
+  assert.doesNotMatch(nodes.recovery.textContent, /Verified on first try: 2/);
+});
