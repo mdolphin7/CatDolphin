@@ -2756,3 +2756,149 @@ class Dynamic(unittest.TestCase):
         );
     }
 }
+
+#[test]
+fn caller_evidence_follows_imports_and_stops_at_cycles() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(root)
+                .env("GIT_CONFIG_GLOBAL", root.join("absent"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        )
+    };
+    git(&["init", "--template=", "-q"]);
+    for (path, text) in [
+        (
+            "units.py",
+            "from cart import total_price\ndef unit_cost(x):\n    return total_price(x)\n",
+        ),
+        (
+            "quote.py",
+            "from units import unit_cost\ndef price_for(x):\n    return unit_cost(x) * 4\n",
+        ),
+        (
+            "cart.py",
+            "from quote import price_for\ndef total_price(x):\n    return price_for(x) + 2\n",
+        ),
+        ("other.py", "def price_for(x):\n    return x\n"),
+        (
+            "fake.py",
+            "from other import price_for\ndef unrelated(x):\n    return price_for(x)\n",
+        ),
+        (
+            "test_fake.py",
+            "from other import price_for\nassert price_for(1) == 1\n",
+        ),
+        (
+            "test_cart.py",
+            "from cart import total_price\nassert total_price(13) == 10\n",
+        ),
+    ] {
+        fs::write(root.join(path), text).unwrap();
+    }
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "trial",
+    ]);
+    fs::write(root.join("test_cart.py"), "dirty").unwrap();
+    let locate = |name: &str| {
+        Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", root.join("db"))
+            .args(["locate", name, "--repo", ".", "--callers"])
+            .output()
+            .unwrap()
+    };
+    assert!(!locate("bad symbol").status.success());
+    let out = locate("unit_cost");
+    assert!(out.status.success() && !root.join("db").exists());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let trace = &report["caller_trace"];
+    assert_eq!(trace["truncated"], false);
+    assert_eq!(trace["edges"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        trace["edges"][1],
+        json!({"callee":"price_for","file":"quote.py","definition_line":2,"caller":"total_price","caller_file":"cart.py","import_line":1,"call_line":3})
+    );
+    assert_eq!(
+        trace["tests"],
+        json!([{"file":"cart.py","definition_line":2,"test":"test_cart.py","import_line":1,"assertion_line":2}])
+    );
+    assert_eq!(report["candidates"], json!([]));
+    let rows = report["retrieved"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r["excerpt"] == "assert total_price(13) == 10" && r["matched"] == false)
+    );
+    assert!(
+        rows.iter()
+            .all(|r| r["cited"] == false && !r["path"].as_str().unwrap().contains("fake"))
+    );
+    let unique: std::collections::HashSet<_> = rows
+        .iter()
+        .map(|r| (r["path"].as_str().unwrap(), r["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(unique.len(), rows.len());
+
+    // Retrieval alone never authorizes a citation, even for downstream links.
+    let line = rows
+        .iter()
+        .position(|r| r["excerpt"] == "assert total_price(13) == 10")
+        .unwrap()
+        + 1;
+    for (needle, ok) in [("assert total_price", true), ("def unit_cost", false)] {
+        let (port, server) = serve(
+            vec![
+                reply(json!({"action":"find","needle":needle})),
+                reply(json!({"action":"answer","text":"expected ten","lines":[line]})),
+            ],
+            root.join("units.py"),
+            None,
+        );
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", root.join("db"))
+            .args([
+                "ask",
+                "Check unit_cost",
+                "--repo",
+                ".",
+                "--callers",
+                "--model",
+                "fixture",
+                "--max-steps",
+                "2",
+                "--port",
+                &port.to_string(),
+            ])
+            .output()
+            .unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(
+            requests[1].to_string().contains("assert total_price(13)"),
+            ok
+        );
+        assert_eq!(out.status.success(), ok);
+        if ok {
+            let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(answer["caller_trace"], *trace);
+            assert_eq!(answer["retrieved"][line - 1]["cited"], true);
+        } else {
+            assert!(out.stdout.is_empty());
+        }
+    }
+}

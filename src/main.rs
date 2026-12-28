@@ -109,6 +109,9 @@ enum Command {
     /// Locate a literal and candidate Python tests at HEAD. JSON only, no model or ledger.
     Locate {
         literal: String,
+        /// Follow direct Python return wrappers to their callers and tests.
+        #[arg(long)]
+        callers: bool,
         #[arg(long)]
         repo: PathBuf,
     },
@@ -299,8 +302,13 @@ fn read_input(limit: u64, too_large: &'static str) -> CliResult<String> {
 }
 
 fn run(cli: Cli) -> CliResult<()> {
-    if let Command::Locate { repo, literal } = &cli.command {
-        return ask::locate(repo, literal);
+    if let Command::Locate {
+        repo,
+        literal,
+        callers,
+    } = &cli.command
+    {
+        return ask::locate(repo, literal, *callers);
     }
     if matches!(cli.command, Command::Worker) {
         return dispatch::worker();

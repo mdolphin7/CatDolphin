@@ -247,3 +247,27 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(second['attempt_outcomes'], ['visible_failed'])
         self.assertEqual(report['usage']['calls'], 1)
         self.assertEqual(report['retries'], 0)
+
+    def test_caller_hints_preserve_ambiguity_and_limit_expansion(self):
+        (self.root/'src').mkdir()
+        (self.root/'src/hour.py').write_text('def next_hour(x):\n    return x\n')
+        for i in range(9):
+            (self.root/f'wrap{i}.py').write_text(
+                f'from hour import next_hour\ndef show_{i}(x):\n    return next_hour(x)\n')
+        self.commit()
+        command = self.cli + ['locate', 'next_hour', '--repo', self.root, '--callers']
+        result = json.loads(subprocess.check_output(command, timeout=15))
+        trace = result['caller_trace']
+        self.assertTrue(trace['truncated'])
+        self.assertEqual(len(trace['edges']), 18)
+        self.assertEqual({edge['file'] for edge in trace['edges']}, {'hour.py', 'src/hour.py'})
+        self.assertEqual({edge['caller'] for edge in trace['edges']}, {f'show_{i}' for i in range(9)})
+        self.assertEqual(len(result['candidates']), 2)
+        self.assertFalse(trace['tests'])
+        # Each lookup fits in isolation. The expansion shares the initial Git byte budget.
+        for i in range(2):
+            (self.root/f'volume{i}.py').write_text((f'show_{i} ' + 'x' * 310 + '\n') * 100)
+        self.commit()
+        out = subprocess.run(command, capture_output=True, timeout=15)
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertFalse((self.root.parent/'ledger').exists())

@@ -1,4 +1,5 @@
 //! Search an immutable tree. Model responses never become paths or commands.
+mod callers;
 use super::{Query, Result, Source, finish_run};
 use crate::process::capture;
 use catdolphin::Ledger;
@@ -29,7 +30,19 @@ fn focus(question: &str) -> Option<&str> {
         })
 }
 
-async fn search(root: &Path, term: &str) -> Result<(String, Vec<Row>)> {
+const SEARCH_BYTES: usize = 65536;
+
+#[derive(Serialize)]
+struct Lookup {
+    base: String,
+    retrieved: Vec<Row>,
+    candidates: Vec<Candidate>,
+    candidates_truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caller_trace: Option<callers::Trace>,
+}
+
+async fn search(root: &Path, term: &str, follow: bool) -> Result<Lookup> {
     if !root.join(".git").exists() {
         return Err("expected a trusted Git root".into());
     }
@@ -37,11 +50,24 @@ async fn search(root: &Path, term: &str) -> Result<(String, Vec<Row>)> {
     git.stdin(Stdio::null())
         .args(["rev-parse", "--verify", "HEAD^{commit}"]);
     let base = capture(&mut git, root, 128).await?.trim().to_owned();
-    let rows = search_at(root, term, &base).await?;
-    Ok((base, rows))
+    let mut remaining = SEARCH_BYTES;
+    let mut rows = search_at(root, term, &base, &mut remaining).await?;
+    let (candidates, candidates_truncated) = candidates(&rows, term);
+    let caller_trace = if follow {
+        Some(callers::follow(root, &base, term, &mut rows, &mut remaining).await?)
+    } else {
+        None
+    };
+    Ok(Lookup {
+        base,
+        retrieved: rows,
+        candidates,
+        candidates_truncated,
+        caller_trace,
+    })
 }
 
-async fn search_at(root: &Path, term: &str, base: &str) -> Result<Vec<Row>> {
+async fn search_at(root: &Path, term: &str, base: &str, remaining: &mut usize) -> Result<Vec<Row>> {
     let mut grep = Command::new("git");
     grep.stdin(Stdio::null()).args([
         "--no-pager",
@@ -72,9 +98,10 @@ async fn search_at(root: &Path, term: &str, base: &str) -> Result<Vec<Row>> {
         ":(exclude,glob)**/.*",
         ":(exclude,glob)**/.*/**",
     ]);
-    let raw = capture(&mut grep, root, 65536)
+    let raw = capture(&mut grep, root, *remaining)
         .await
         .map_err(|_| "no matches or search failed, narrow the focus and check the repository")?;
+    *remaining -= raw.len();
     let mut rows = Vec::new();
     // Parse NUL-delimited fields before looking for line breaks in source text.
     let mut rest = raw.as_str();
@@ -127,8 +154,30 @@ pub(crate) fn identifier(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+fn imported_paths(row: &Row, suffix: &str) -> Option<[String; 4]> {
+    let module = row
+        .excerpt
+        .trim_end()
+        .strip_prefix("from ")?
+        .strip_suffix(suffix)?;
+    if !module.split('.').all(identifier) {
+        return None;
+    }
+    let stem = module.replace('.', "/");
+    Some([
+        format!("{stem}.py"),
+        format!("src/{stem}.py"),
+        format!("{stem}/__init__.py"),
+        format!("src/{stem}/__init__.py"),
+    ])
+}
+
 // Only link visible lexical evidence. Never use a link as permission to execute a test.
 fn candidates(rows: &[Row], name: &str) -> (Vec<Candidate>, bool) {
+    candidates_in(rows, name, None)
+}
+
+fn candidates_in(rows: &[Row], name: &str, file: Option<&str>) -> (Vec<Candidate>, bool) {
     let mut links = Vec::new();
     if !identifier(name) {
         return (links, false);
@@ -147,17 +196,9 @@ fn candidates(rows: &[Row], name: &str) -> (Vec<Candidate>, bool) {
             continue;
         }
         for import in group {
-            let Some(module) = import
-                .excerpt
-                .trim_end()
-                .strip_prefix("from ")
-                .and_then(|s| s.strip_suffix(&suffix))
-            else {
+            let Some(paths) = imported_paths(import, &suffix) else {
                 continue;
             };
-            if !module.split('.').all(identifier) {
-                continue;
-            }
             let Some(call) = group.iter().find(|row| {
                 row.line > import.line
                     && assertions
@@ -166,15 +207,11 @@ fn candidates(rows: &[Row], name: &str) -> (Vec<Candidate>, bool) {
             }) else {
                 continue;
             };
-            let stem = module.replace('.', "/");
-            let paths = [
-                format!("{stem}.py"),
-                format!("src/{stem}.py"),
-                format!("{stem}/__init__.py"),
-                format!("src/{stem}/__init__.py"),
-            ];
             for row in rows.iter().filter(|r| {
-                r.path != *test && paths.contains(&r.path) && r.excerpt.starts_with(&definition)
+                file.is_none_or(|f| r.path == f)
+                    && r.path != *test
+                    && paths.contains(&r.path)
+                    && r.excerpt.starts_with(&definition)
             }) {
                 if links.len() == 32 {
                     return (links, true);
@@ -200,7 +237,8 @@ pub(crate) async fn confirm_pair(
     file: &str,
     test: &str,
 ) -> Result<()> {
-    let rows = search_at(root, symbol, base).await?;
+    let mut remaining = SEARCH_BYTES;
+    let rows = search_at(root, symbol, base, &mut remaining).await?;
     let (links, truncated) = candidates(&rows, symbol);
     if !truncated && matches!(links.as_slice(), [pair] if pair.file == file && pair.test == test) {
         return Ok(());
@@ -208,7 +246,10 @@ pub(crate) async fn confirm_pair(
     Err("expected one candidate matching the approved paths".into())
 }
 
-fn lookup(root: &Path, term: &str) -> Result<(String, Vec<Row>)> {
+fn lookup(root: &Path, term: &str, follow: bool) -> Result<Lookup> {
+    if follow && !identifier(term) {
+        return Err("--callers needs a Python symbol".into());
+    }
     if term.trim().is_empty() || term.len() > 256 || term.chars().any(char::is_control) {
         return Err("invalid search focus".into());
     }
@@ -216,32 +257,29 @@ fn lookup(root: &Path, term: &str) -> Result<(String, Vec<Row>)> {
         .enable_all()
         .build()?;
     rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(10), search(root, term))
+        tokio::time::timeout(Duration::from_secs(10), search(root, term, follow))
             .await
             .map_err(|_| "repository search timed out")?
     })
 }
 
-pub(crate) fn locate(root: &Path, term: &str) -> Result<()> {
-    let (base, rows) = lookup(root, term)?;
-    let (links, truncated) = candidates(&rows, term);
-    crate::publish_json(&json!({
-        "base":base, "retrieved":rows, "candidates":links, "candidates_truncated":truncated,
-    }))
+pub(crate) fn locate(root: &Path, term: &str, follow: bool) -> Result<()> {
+    crate::publish_json(&lookup(root, term, follow)?)
 }
 
 pub(super) fn ask(
     root: &Path,
     literal: Option<&str>,
+    follow: bool,
     mut query: Query,
     ledger: &mut Ledger,
 ) -> Result<()> {
     let term = literal
         .or_else(|| focus(&query.question))
         .ok_or("supply --focus with a symbol or error")?;
-    let (base, mut rows) = lookup(root, term)?;
-    let (links, truncated) = candidates(&rows, term);
-    let context = rows
+    let mut result = lookup(root, term, follow)?;
+    let context = result
+        .retrieved
         .iter()
         .map(|r| format!("{}:{} | {}", r.path, r.line, r.excerpt))
         .collect::<Vec<_>>()
@@ -257,13 +295,14 @@ pub(super) fn ask(
                 return Ok(None);
             };
             for item in answer.evidence {
-                rows[item.line - 1].cited = true;
+                result.retrieved[item.line - 1].cited = true;
             }
-            crate::publish_json(&json!({
-                "run_id": id, "base": base, "steps": answer.steps,
-                "text": answer.text, "unreported_calls": answer.unreported_calls,
-                "retrieved": rows, "candidates":links, "candidates_truncated":truncated,
-            }))?;
+            let mut receipt = serde_json::to_value(result)?;
+            receipt["run_id"] = json!(id);
+            receipt["steps"] = json!(answer.steps);
+            receipt["text"] = json!(answer.text);
+            receipt["unreported_calls"] = json!(answer.unreported_calls);
+            crate::publish_json(&receipt)?;
             Ok(Some(()))
         });
     finish_run(ledger, id, result)?.ok_or_else(|| "interrupted".into())
