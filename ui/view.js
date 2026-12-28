@@ -90,6 +90,36 @@ function drawMap(runs, summaries, batch) {
   if (focused) map.querySelector('[data-run="' + focused + '"]')?.focus({preventScroll:true});
 }
 
+function drawRecovery(batch) {
+  const panel = byId('recovery');
+  panel.replaceChildren();
+  panel.hidden = !batch;
+  if (!batch) return;
+  const {immediate, recovered, repeated, recoveredAfterRepeat, groups} = batch.recovery;
+  panel.append(element('h2', 'Repair outcomes · This batch only'),
+    element('p', 'Verified on first try: ' + immediate + ' · Recovered on retry: ' + recovered +
+      ' · Repeated proposals: ' + repeated + ' · Recovered after a repeat: ' + recoveredAfterRepeat));
+  if (!groups.length) return;
+  panel.append(element('small', 'Grouped by first unsuccessful attempt. Tokens cover the entire task. ' +
+    'Skipped tasks and pair verification are excluded.'));
+  const labels = {invalid_edit:'Invalid edit', rejected:'Rejected edit', visible_failed:'Visible checks failed',
+    independent_failed:'Independent checks failed', incomplete:'Incomplete attempt',
+    missing_usage:'Missing usage', no_attempt:'No model attempt'};
+  const cards = element('div', undefined, 'recovery-groups');
+  for (const row of groups) {
+    const card = element('article');
+    const usage = row.calls ? number(row.tokens) + ' reported tokens' : row.missing ? 'Tokens unknown' : 'No calls';
+    card.append(element('strong', labels[row.first]),
+      element('span', row.recovered + ' / ' + row.tasks + ' recovered', 'amount'),
+      element('small', 'Repeated proposals: ' + row.repeats),
+      element('small', row.attemptLimit + ' hit attempt limit · ' + row.outputLimit + ' hit output limit'),
+      element('small', 'Other failures: ' + row.other + ' · Cancelled: ' + row.cancelled),
+      element('small', usage + (row.missing ? ' · Missing reports: ' + row.missing : '')));
+    cards.append(card);
+  }
+  panel.append(cards);
+}
+
 function draw(index) {
   const {ledger, batch, project_reviews: reviews, more_reviews: more} = snapshots[index];
   const t = ledger.totals;
@@ -102,6 +132,7 @@ function draw(index) {
   byId('reviewtitle').textContent = batch ? 'Batch receipt' : 'Project reviews';
   const panel = byId('reviews');
   drawMap(ledger.runs, groups, batch);
+  drawRecovery(batch);
   const tokenCard = metric('Reported tokens', t.calls ? number(t.input + t.output) : 'Unknown',
     t.calls ? number(t.input) + ' in · ' + number(t.output) + ' out' : 'No reported usage');
   const coverage = number(t.unreported_calls) + ' missing usage reports · ' + number(t.invalid_calls) +

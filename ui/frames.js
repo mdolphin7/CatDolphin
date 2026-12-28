@@ -87,6 +87,38 @@ function summarize(ledger) {
   return {groups, activeTasks: ledger.active - ledger.active_children};
 }
 
+// One validated batch only. Usage covers whole tasks, never an inferred retry cost.
+function retryEvidence(children) {
+  const groups = new Map();
+  let immediate = 0, recovered = 0, repeated = 0, recoveredAfterRepeat = 0;
+  for (const {steps, state, reason, usage} of children) {
+    if (steps[0] === 'verified') {
+      immediate++;
+      continue;
+    }
+    const first = steps[0] ?? 'no_attempt';
+    if (!groups.has(first)) groups.set(first, {first, tasks:0, recovered:0, repeats:0,
+      attemptLimit:0, outputLimit:0, cancelled:0, other:0, calls:0, tokens:0, missing:0});
+    const row = groups.get(first);
+    row.tasks++;
+    const repeats = steps.filter(step => step === 'repeated').length;
+    row.repeats += repeats;
+    repeated += repeats;
+    if (state === 'succeeded') {
+      row.recovered++;
+      recovered++;
+      if (repeats) recoveredAfterRepeat++;
+    } else if (state === 'cancelled') row.cancelled++;
+    else if (reason === 'attempt_budget') row.attemptLimit++;
+    else if (reason === 'output_budget') row.outputLimit++;
+    else row.other++;
+    row.calls += usage.calls;
+    row.tokens += usage.input + usage.output;
+    row.missing += usage.unreported_calls;
+  }
+  return {immediate, recovered, repeated, recoveredAfterRepeat, groups:[...groups.values()]};
+}
+
 // A repair export is one finished task. Keep only display fields, never patch text.
 function repairFrame(report) {
   const {base, tasks, succeeded, failed, cancelled, skipped, elapsed_ms: elapsed, retries} = report;
@@ -154,7 +186,7 @@ function repairFrame(report) {
   const ledger = {runs, active:0, active_children:0, totals:usage(report.usage),
     runs_without_usage:runs.filter(r => r.usage.calls === 0).length};
   return validate({ledger, project_reviews:[], more_reviews:false,
-    batch:{base, succeeded, failed, cancelled, skipped, elapsed, retries, integration}}, true);
+    batch:{base, succeeded, failed, cancelled, skipped, elapsed, retries, integration, recovery:retryEvidence(children)}}, true);
 }
 
 function parseImport(text) {

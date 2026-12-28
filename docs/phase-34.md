@@ -26,3 +26,5 @@ Only select files you trust. The browser checks structure and totals, but cannot
 ## Verification
 
 Local WebKit checks at 1,230, 375 and 320 CSS pixels covered five synthetic CLI reports, task selection, a rejected import, dashboard replay and switching back to the example. The two narrow views stacked the batch nodes without horizontal scrolling. One offline run showed three successes and one failure with 3,075 reported tokens. Another showed four failures with 5,830 reported tokens. A cancelled batch had one interrupted child and one skipped task. Importing these files made no model calls.
+
+See [repair outcomes](phase-49.md) to inspect retries and recoveries by first failure in one batch.

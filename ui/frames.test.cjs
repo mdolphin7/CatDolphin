@@ -173,6 +173,10 @@ test('switching views clears batch details and stale imports cannot overwrite a 
   await open(batch);
   assert.equal(nodes.timeline.hidden, true);
   assert.match(nodes.details.textContent, /80 tokens/);
+  assert.equal(nodes.recovery.hidden, false);
+  assert.match(nodes.recovery.textContent, /Visible checks failed.*1 \/ 1 recovered.*80 reported tokens/);
+  assert.match(nodes.recovery.textContent, /Tokens unknown.*Missing reports: 1/);
+  assert.doesNotMatch(nodes.recovery.textContent, /fix_price|private|patch/);
   const [, children] = nodes.map.children[0].children;
   children.children[1].children[0].onclick();
   assert.match(nodes.details.textContent, /fix_hours.*missing_usage/);
@@ -189,6 +193,8 @@ test('switching views clears batch details and stale imports cannot overwrite a 
   assert.equal(nodes.timeline.hidden, false);
   assert.match(nodes.title.textContent, /Imported history/);
   assert.doesNotMatch(nodes.details.textContent, /fix_hours/);
+  assert.equal(nodes.recovery.hidden, true);
+  assert.equal(nodes.recovery.textContent.trim(), '');
 });
 
 
@@ -258,4 +264,46 @@ test('pair failure overrides two individual successes without retaining patches'
     assert.equal(f.batch.integration, status);
     assert.doesNotMatch(JSON.stringify(f), /private|patch/);
   }
+});
+
+test('counts a fourth-call recovery once and keeps repeat and budget counts separate', () => {
+  const data = report();
+  const [a, b] = data.tasks;
+  a.attempt_outcomes = ['independent_failed', 'repeated', 'repeated', 'verified'];
+  a.retries = 3;
+  a.usage.calls = 4;
+  Object.assign(a.receipt, {attempts:4, holdout_checks:2});
+  Object.assign(b, {attempt_outcomes:['independent_failed', 'repeated'], retries:1, failure_reason:'attempt_budget'});
+  Object.assign(b.usage, {calls:2, input:10, output:4, unreported_calls:0});
+  Object.assign(data.usage, {calls:6, input:80, output:14, unreported_calls:0});
+  data.retries = 4;
+  const read = () => parseImport(JSON.stringify(data))[0].batch.recovery;
+  assert.deepEqual(read(), {immediate:0, recovered:1, repeated:3, recoveredAfterRepeat:1,
+    groups:[{first:'independent_failed', tasks:2, recovered:1, repeats:3, attemptLimit:1,
+      outputLimit:0, cancelled:0, other:0, calls:6, tokens:94, missing:0}]});
+  b.failure_reason = 'output_budget';
+  assert.equal(read().groups[0].outputLimit, 1);
+  assert.equal(read().groups[0].attemptLimit, 0);
+});
+
+test('separates first-pass, pre-call and cancelled tasks from skipped work', () => {
+  const data = report();
+  const [a, b] = data.tasks;
+  a.attempt_outcomes = ['verified'];
+  a.retries = data.retries = 0;
+  a.usage.calls = a.usage.unpriced_calls = data.usage.calls = data.usage.unpriced_calls = 1;
+  a.receipt.attempts = a.receipt.candidate_checks = 1;
+  b.attempt_outcomes = [];
+  b.failure_reason = 'selection';
+  b.usage.unreported_calls = data.usage.unreported_calls = 0;
+  const read = () => parseImport(JSON.stringify(data))[0].batch.recovery;
+  assert.equal(read().immediate, 1);
+  assert.equal(read().groups[0].first, 'no_attempt');
+  assert.equal(read().groups[0].other, 1);
+  Object.assign(data, {cancelled:1, failed:0, skipped:3});
+  Object.assign(b, {state:'cancelled', failure_reason:null});
+  const [row] = read().groups;
+  assert.equal(row.tasks, 1);
+  assert.equal(row.cancelled, 1);
+  assert.equal(row.other, 0);
 });
