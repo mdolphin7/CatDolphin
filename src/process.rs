@@ -4,6 +4,10 @@ use std::{path::Path, process::Stdio};
 use tokio::{io::AsyncReadExt, process::Command};
 
 pub(crate) async fn capture(cmd: &mut Command, root: &Path, limit: usize) -> Result<String> {
+    Ok(String::from_utf8(capture_bytes(cmd, root, limit).await?)?)
+}
+
+pub(crate) async fn capture_bytes(cmd: &mut Command, root: &Path, limit: usize) -> Result<Vec<u8>> {
     cmd.env_clear();
     if let Some(parent) = root.canonicalize()?.parent() {
         cmd.env("GIT_CEILING_DIRECTORIES", parent);
@@ -34,5 +38,5 @@ pub(crate) async fn capture(cmd: &mut Command, root: &Path, limit: usize) -> Res
     if !child.wait().await?.success() {
         return Err("Git or isolated test runner failed".into());
     }
-    Ok(String::from_utf8(data)?)
+    Ok(data)
 }

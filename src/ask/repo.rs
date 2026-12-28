@@ -1,8 +1,10 @@
 //! Search an immutable tree. Model responses never become paths or commands.
 mod callers;
+mod changes;
 use super::{Query, Result, Source, finish_run};
 use crate::process::capture;
 use catdolphin::Ledger;
+pub(crate) use changes::changes;
 use serde::Serialize;
 use serde_json::json;
 use std::{path::Path, process::Stdio, time::Duration};
@@ -31,6 +33,20 @@ fn focus(question: &str) -> Option<&str> {
 }
 
 const SEARCH_BYTES: usize = 65536;
+const SOURCE_PATHS: &[&str] = &[
+    "*.rs",
+    "*.py",
+    "*.go",
+    "*.js",
+    "*.ts",
+    "*.tsx",
+    "*.java",
+    "*.cs",
+    "*.cpp",
+    "*.h",
+    ":(exclude,glob)**/.*",
+    ":(exclude,glob)**/.*/**",
+];
 
 #[derive(Serialize)]
 struct Lookup {
@@ -42,14 +58,18 @@ struct Lookup {
     caller_trace: Option<callers::Trace>,
 }
 
-async fn search(root: &Path, term: &str, follow: bool) -> Result<Lookup> {
+async fn head(root: &Path) -> Result<String> {
     if !root.join(".git").exists() {
         return Err("expected a trusted Git root".into());
     }
     let mut git = Command::new("git");
     git.stdin(Stdio::null())
         .args(["rev-parse", "--verify", "HEAD^{commit}"]);
-    let base = capture(&mut git, root, 128).await?.trim().to_owned();
+    Ok(capture(&mut git, root, 128).await?.trim().to_owned())
+}
+
+async fn search(root: &Path, term: &str, follow: bool) -> Result<Lookup> {
+    let base = head(root).await?;
     let mut remaining = SEARCH_BYTES;
     let mut rows = search_at(root, term, &base, &mut remaining).await?;
     let (candidates, candidates_truncated) = candidates(&rows, term);
@@ -85,19 +105,8 @@ async fn search_at(root: &Path, term: &str, base: &str, remaining: &mut usize) -
         term,
         base,
         "--",
-        "*.rs",
-        "*.py",
-        "*.go",
-        "*.js",
-        "*.ts",
-        "*.tsx",
-        "*.java",
-        "*.cs",
-        "*.cpp",
-        "*.h",
-        ":(exclude,glob)**/.*",
-        ":(exclude,glob)**/.*/**",
     ]);
+    grep.args(SOURCE_PATHS);
     let raw = capture(&mut grep, root, *remaining)
         .await
         .map_err(|_| "no matches or search failed, narrow the focus and check the repository")?;
