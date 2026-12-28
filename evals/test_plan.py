@@ -6,6 +6,7 @@ import socket
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 
 from evals.fixture import STALL, model_server
@@ -539,3 +540,51 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(ledger['totals']['calls'], 6)
         self.assertEqual(ledger['totals']['unreported_calls'], 2)
         self.assertEqual(ledger['active'], 0)
+
+    def test_interrupt_final_revision_check_excludes_experience(self):
+        config = self.root/'.git/config'
+        saved = config.read_bytes()
+
+        def replies():
+            yield dict(line=2, replacement='return (x + 1) % 24')
+            # The last invalid edit has no replay. The next Git read is the final guard.
+            config.unlink()
+            os.mkfifo(config)
+            yield {}
+
+        with model_server(replies()) as port:
+            command = self.cli + ['repair', 'hour', '--also', 'step', '--record-experience',
+                                  '--repo', self.root, '--plan-stdin', '--attempts', '1',
+                                  '--model', 'fixture', '--port', str(port)]
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as child:
+                try:
+                    child.stdin.write(json.dumps(self.plan))
+                    child.stdin.close()
+                    child.stdin = None
+                    deadline = time.monotonic() + 8
+                    while True:
+                        self.assertLess(time.monotonic(), deadline)
+                        if config.is_fifo():
+                            try:
+                                fd = os.open(config, os.O_WRONLY | os.O_NONBLOCK)
+                            except OSError:
+                                pass
+                            else:
+                                break
+                        time.sleep(0.01)
+                    with os.fdopen(fd, 'wb', buffering=0) as pipe:
+                        pipe.write(saved)
+                        config.unlink()
+                        config.write_bytes(saved)
+                        child.send_signal(signal.SIGINT)
+                    out, _ = child.communicate(timeout=8)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        self.assertTrue(child.returncode and not out)
+        self.assertFalse(self.experience()['batches'])
+        ledger = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+        self.assertEqual(ledger['runs'][0]['state'], 'cancelled')
+        self.assertEqual(ledger['active'], 0)
+        self.assertEqual(ledger['totals']['calls'], 2)

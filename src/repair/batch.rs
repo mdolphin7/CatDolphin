@@ -126,18 +126,36 @@ async fn run(ledger: &mut Ledger, parent: i64, tasks: &[(String, Repair)]) -> Re
     let spec = &tasks[0].1;
     let base = spec.expect_head.as_deref().ok_or("missing plan revision")?;
     // Earlier receipts may have gone stale while a later task ran.
-    timeout(
-        Duration::from_secs(10),
-        workspace::check_head(&spec.repo, base),
-    )
-    .await
-    .map_err(|_| "batch revision check timed out")??;
+    tokio::select! {
+        biased;
+        signal = &mut interrupt, if !cancelled => {
+            signal?;
+            return Ok(Outcome::Cancelled);
+        }
+        checked = timeout(Duration::from_secs(10), workspace::check_head(&spec.repo, base)) => {
+            checked.map_err(|_| "batch revision check timed out")??;
+        }
+    }
     let succeeded = ids.len() - failed - usize::from(cancelled);
-    crate::publish_json(&json!({
+    let report = json!({
         "run_id":parent,"base":base,"tasks":items,"elapsed_ms":started.elapsed().as_millis(),
         "succeeded":succeeded,"failed":failed,"cancelled":usize::from(cancelled),
         "skipped":tasks.len()-ids.len(),"retries":retries,"usage":status.totals,
-    }))?;
+    });
+    // Keep the signal driver live during bounded output. An in-flight write may
+    // complete, but it must finish before closing the parent and cannot opt in.
+    let mut delivery = tokio::task::spawn_blocking(move || {
+        crate::publish_json(&report).map_err(|error| error.to_string())
+    });
+    tokio::select! {
+        biased;
+        signal = &mut interrupt, if !cancelled => {
+            let _ = delivery.await?;
+            signal?;
+            return Ok(Outcome::Cancelled);
+        }
+        delivered = &mut delivery => delivered??,
+    }
     Ok(if cancelled {
         Outcome::Cancelled
     } else if failed != 0 {
