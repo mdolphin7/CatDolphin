@@ -328,3 +328,33 @@ fn replay_uses_only_events_through_the_requested_sequence() {
     }
     assert!(db.events(6, 1).unwrap().is_empty());
 }
+
+#[test]
+fn selected_runs_count_failures_and_gaps_once_across_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("db");
+    let mut db = Ledger::open(&path).unwrap();
+    let a = db.start("repair", None).unwrap();
+    let unrelated = db.start("ask", None).unwrap();
+    let b = db.start("repair", None).unwrap();
+    for id in [a, unrelated, b] {
+        db.record(id, sample("one")).unwrap();
+    }
+    db.record_invalid(a, "two".into(), "fixture".into())
+        .unwrap();
+    db.finish(a, Outcome::Failed).unwrap();
+    db.finish(b, Outcome::Succeeded).unwrap();
+    drop(db);
+    let db = Ledger::open(&path).unwrap();
+    let s = db.status_for_runs(&[b, a, b, 999]).unwrap();
+    assert_eq!(s.runs.iter().map(|r| r.id).collect::<Vec<_>>(), [a, b]);
+    assert_eq!(s.active, 0);
+    let t = s.totals;
+    assert_eq!(
+        (t.calls, t.input, t.cached, t.output, t.known_cost_microusd),
+        (2, 200, 120, 40, 250)
+    );
+    assert_eq!((t.unreported_calls, t.invalid_calls), (1, 1));
+    assert!(db.status_for_runs(&[]).unwrap().runs.is_empty());
+    assert!(db.status_for_runs(&[a; 33]).is_err());
+}

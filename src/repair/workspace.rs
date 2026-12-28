@@ -68,6 +68,17 @@ async fn git(root: &Path, args: &[&str]) -> Result<String> {
     capture(&mut cmd, root, LIMIT).await
 }
 
+pub(super) async fn check_head(root: &Path, base: &str) -> Result<()> {
+    if git(root, &["rev-parse", "--verify", "HEAD^{commit}"])
+        .await?
+        .trim()
+        != base
+    {
+        return Err("HEAD changed during repair".into());
+    }
+    Ok(())
+}
+
 async fn read_blob(root: &Path, base: &str, path: &str) -> Result<String> {
     let entry = git(root, &["ls-tree", "--full-tree", "-z", base, "--", path]).await?;
     let (header, name) = entry.split_once('\t').ok_or("file missing at HEAD")?;
@@ -200,14 +211,7 @@ impl<'a> Project<'a> {
     }
 
     pub async fn ensure_current(&self) -> Result<()> {
-        if git(&self.spec.repo, &["rev-parse", "--verify", "HEAD^{commit}"])
-            .await?
-            .trim()
-            != self.base
-        {
-            return Err("HEAD changed during repair".into());
-        }
-        Ok(())
+        check_head(&self.spec.repo, &self.base).await
     }
     pub fn proposal(&self, e: Edit) -> Option<(String, String, usize)> {
         let mut lines: Vec<_> = self.source.lines().collect();
@@ -373,6 +377,7 @@ mod tests {
         let mut spec = Repair {
             goal: "fix".into(),
             plan_stdin: false,
+            also: Vec::new(),
             symbol: None,
             repo: root.into(),
             file: None,

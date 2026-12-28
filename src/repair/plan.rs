@@ -2,7 +2,7 @@
 use super::{Repair, Result, workspace::valid_path};
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,21 +31,22 @@ fn object<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
     Ok(serde_json::from_str(text).map_err(|_| "invalid repair plan")?)
 }
 
-pub(super) fn apply(spec: &mut Repair, text: &str) -> Result<()> {
+pub(super) fn select(spec: &Repair, text: &str) -> Result<Vec<(String, Repair)>> {
+    if spec.also.len() > 7 {
+        return Err("select at most eight tasks".into());
+    }
     let plan: Plan = object(text)?;
     let root = spec.repo.canonicalize()?;
     if root.to_str() != Some(plan.root.as_str()) || !(1..=32).contains(&plan.tasks.len()) {
         return Err("wrong repository or invalid task count".into());
     }
-    let mut names = HashSet::new();
+    let mut tasks = HashMap::new();
     let mut visible = HashSet::new();
     let mut private = HashSet::new();
-    let mut chosen = None;
     for raw in plan.tasks {
         let task: Task = object(raw.get())?;
         if !crate::ask::identifier(&task.name)
             || task.name.len() > 128
-            || !names.insert(task.name.clone())
             || !crate::ask::identifier(&task.symbol)
             || task.symbol.len() > 256
             || task.goal.trim().is_empty()
@@ -60,20 +61,29 @@ pub(super) fn apply(spec: &mut Repair, text: &str) -> Result<()> {
         visible.insert(task.file.to_ascii_lowercase());
         visible.insert(task.test.to_ascii_lowercase());
         private.insert(task.holdout.to_ascii_lowercase());
-        if task.name == spec.goal {
-            chosen = Some(task);
+        if tasks.insert(task.name.clone(), task).is_some() {
+            return Err("invalid or duplicate task".into());
         }
     }
     if !private.is_disjoint(&visible) {
         return Err("holdout overlaps a visible input".into());
     }
-    let task = chosen.ok_or("task not approved")?;
-    spec.repo = root;
-    spec.expect_head = Some(plan.base);
-    spec.file = Some(task.file);
-    spec.test = Some(task.test);
-    spec.holdout = Some(task.holdout);
-    spec.goal = task.goal;
-    spec.symbol = Some(task.symbol);
-    Ok(())
+    let mut selected = Vec::new();
+    for name in std::iter::once(&spec.goal).chain(&spec.also) {
+        // Removing a selected name rejects repeats before any execution.
+        let task = tasks.remove(name).ok_or("task not approved or repeated")?;
+        let repair = Repair {
+            repo: root.clone(),
+            expect_head: Some(plan.base.clone()),
+            file: Some(task.file),
+            test: Some(task.test),
+            holdout: Some(task.holdout),
+            goal: task.goal,
+            symbol: Some(task.symbol),
+            also: Vec::new(),
+            ..spec.clone()
+        };
+        selected.push((task.name, repair));
+    }
+    Ok(selected)
 }

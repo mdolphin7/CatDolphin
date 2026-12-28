@@ -1,4 +1,5 @@
 //! A fixed-capability repair loop. Only the host creates paths and runs tests.
+mod batch;
 mod plan;
 mod workspace;
 use crate::{CliResult as Result, finish_run, model::Session};
@@ -8,13 +9,16 @@ use serde_json::json;
 use std::{num::NonZeroU16, path::PathBuf, time::Duration};
 use workspace::Project;
 
-#[derive(clap::Args)]
+#[derive(Clone, clap::Args)]
 pub struct Repair {
     /// Describe the failing behavior, or name an approved task with --plan-stdin.
     goal: String,
     /// Read an operator-reviewed JSON plan from stdin. Requires full model usage.
     #[arg(long, conflicts_with_all = ["file", "test", "holdout", "expect_head"])]
     plan_stdin: bool,
+    /// Run another reviewed task in order. Repeat up to seven times. Emits a JSON report.
+    #[arg(long, requires = "plan_stdin")]
+    also: Vec<String>,
     #[arg(skip)]
     symbol: Option<String>,
     /// Trusted Git repository root. Only committed files at HEAD are used.
@@ -39,7 +43,7 @@ pub struct Repair {
     port: NonZeroU16,
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=4))]
     attempts: u32,
-    /// Total completion-token allowance shared by all attempts.
+    /// Per-task completion-token allowance shared by all attempts.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     max_output_tokens: Option<u32>,
     #[arg(long, default_value_t = 90, value_parser = clap::value_parser!(u64).range(1..=600))]
@@ -86,6 +90,13 @@ impl Receipt {
     }
 }
 
+// Only host-defined codes may reach a batch report. Never forward raw errors.
+#[derive(Default)]
+struct Progress {
+    dispatched: u32,
+    reason: &'static str,
+}
+
 impl Repair {
     pub fn execute(mut self, ledger: &mut Ledger, as_json: bool) -> Result<()> {
         if !cfg!(any(target_os = "macos", target_os = "linux")) {
@@ -98,18 +109,23 @@ impl Repair {
             return Err("invalid goal or model".into());
         }
         if self.plan_stdin {
-            plan::apply(&mut self, &crate::bounded_input(65536)?)?;
+            let mut selected = plan::select(&self, &crate::bounded_input(65536)?)?;
+            if selected.len() > 1 {
+                return batch::execute(ledger, selected);
+            }
+            self = selected.remove(0).1;
         }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         let id = ledger.start("repair", None)?;
         let deadline = Duration::from_secs(self.timeout_secs);
+        let mut progress = Progress::default();
         let result: Result<Option<Receipt>> = rt.block_on(async {
             tokio::select! {
                 biased;
                 signal = tokio::signal::ctrl_c() => signal.map(|_| None).map_err(Into::into),
-                result = tokio::time::timeout(deadline, self.solve(ledger, id)) => {
+                result = tokio::time::timeout(deadline, self.solve(ledger, id, &mut progress)) => {
                     result.map_err(|_| "repair timed out")?.map(Some)
                 }
             }
@@ -119,7 +135,13 @@ impl Repair {
         finish_run(ledger, id, publication)?.ok_or_else(|| "repair interrupted".into())
     }
 
-    async fn solve(&self, ledger: &mut Ledger, id: i64) -> Result<Receipt> {
+    async fn solve(
+        &self,
+        ledger: &mut Ledger,
+        id: i64,
+        progress: &mut Progress,
+    ) -> Result<Receipt> {
+        progress.reason = "selection";
         let mut project = Project::load(self).await?;
         if let Some(symbol) = &self.symbol {
             crate::ask::confirm_pair(
@@ -131,6 +153,7 @@ impl Repair {
             )
             .await?;
         }
+        progress.reason = "baseline";
         let mut holdout = project.holdout().await?;
         let baseline = project.verify(None).await?;
         if baseline.rejected {
@@ -142,6 +165,7 @@ impl Repair {
         if baseline.passed || baseline.failures == 0 {
             return Err("no failing assertion reproduced".into());
         }
+        progress.reason = "model";
         let mut session = Session::new(
             self.port,
             &self.model,
@@ -171,8 +195,14 @@ impl Repair {
         // At most four attempts, all against the same pinned source and suites.
         let mut failed = Vec::new();
         while session.has_steps() {
+            progress.reason = "output_budget";
+            if session.has_tokens() {
+                progress.reason = "model";
+                progress.dispatched += 1;
+            }
             let (step, text) = session.next(ledger, &messages, false).await?;
             if self.plan_stdin && session.unreported_calls() != 0 {
+                progress.reason = "missing_usage";
                 return Err("approved repair requires complete usage".into());
             }
             let edit = serde_json::from_str::<Edit>(&text).ok();
@@ -186,6 +216,7 @@ impl Repair {
                 feedback = "This patch already failed. Choose a different expression that works across the full input range.".into();
             } else if let Some((patch, expected, line)) = proposal {
                 let candidate = (patch.as_str(), expected.as_str(), line);
+                progress.reason = "verification";
                 let check = project.verify(Some(candidate)).await?;
                 if check.rejected {
                     feedback = format!("{} {feedback}", check.failure);
@@ -226,6 +257,7 @@ impl Repair {
             messages.push(json!({"role":"assistant","content":text}));
             messages.push(json!({"role":"user","content":feedback}));
         }
+        progress.reason = "attempt_budget";
         Err("no verified repair within attempt budget".into())
     }
 }
