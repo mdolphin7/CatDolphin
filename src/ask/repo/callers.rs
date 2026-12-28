@@ -13,6 +13,8 @@ pub(super) struct Trace {
 #[derive(Serialize)]
 struct Edge {
     callee: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alias: Option<String>,
     file: String,
     definition_line: usize,
     caller: String,
@@ -21,11 +23,32 @@ struct Edge {
     call_line: usize,
 }
 
+// Alias links require a nearby wrapper with no intervening statement. Treat
+// other visible uses of the local name (including parameters) as ambiguous.
+fn local_call(group: &[Row], index: usize, body: &Row, alias: &str) -> bool {
+    let import = &group[index];
+    if body.line > import.line + 3 || group.get(index + 2).is_none_or(|r| r.line != body.line) {
+        return false;
+    }
+    body.excerpt.contains(')')
+        && !body.excerpt.contains(';')
+        && group
+            .iter()
+            .filter(|row| row.line != import.line)
+            .flat_map(|row| {
+                row.excerpt
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            })
+            .filter(|word| *word == alias)
+            .take(2)
+            .count()
+            == 1
+}
+
 impl Trace {
     fn discover(&mut self, rows: &[Row], name: &str, file: Option<&str>) {
         let suffix = format!(" import {name}");
         let definition = format!("def {name}(");
-        let call = format!("return {name}(");
         for group in rows.chunk_by(|a, b| a.path == b.path) {
             let path = &group[0].path;
             if !path.ends_with(".py") {
@@ -36,43 +59,70 @@ impl Trace {
                 .filter_map(|pair| {
                     let [def, body] = pair else { return None };
                     let (caller, _) = def.excerpt.strip_prefix("def ")?.split_once('(')?;
+                    let (called, _) = body
+                        .excerpt
+                        .trim_start()
+                        .strip_prefix("return ")?
+                        .split_once('(')?;
                     (body.line == def.line + 1
                         && identifier(caller)
                         && caller.len() <= 256
                         && def.excerpt.trim_end().ends_with(':')
                         && body.excerpt.starts_with([' ', '\t'])
-                        && body.excerpt.trim_start().starts_with(&call))
-                    .then_some((caller, body))
+                        && identifier(called))
+                    .then_some((caller, called, body))
                 })
                 .collect();
             if wrappers.is_empty() {
                 continue;
             }
-            for import in group {
-                let Some(paths) = imported_paths(import, &suffix) else {
+            for (index, import) in group.iter().enumerate() {
+                let alias = import
+                    .excerpt
+                    .trim_end()
+                    .rsplit_once(" as ")
+                    .map(|(_, a)| a);
+                let paths = match alias {
+                    Some(a) if identifier(a) && a.len() <= 256 => {
+                        imported_paths(import, &format!("{suffix} as {a}"))
+                    }
+                    Some(_) => continue,
+                    None => imported_paths(import, &suffix),
+                };
+                let Some(paths) = paths else {
                     continue;
                 };
+                let linked: Vec<_> = wrappers
+                    .iter()
+                    .filter_map(|&(caller, called, body)| {
+                        (called == alias.unwrap_or(name)
+                            && body.line > import.line + 1
+                            && alias.is_none_or(|a| local_call(group, index, body, a)))
+                        .then_some((caller, body.line))
+                    })
+                    .collect();
+                if linked.is_empty() {
+                    continue;
+                }
                 for target in rows.iter().filter(|r| {
                     file.is_none_or(|f| r.path == f)
                         && paths.contains(&r.path)
                         && r.excerpt.starts_with(&definition)
                 }) {
-                    for (caller, body) in wrappers
-                        .iter()
-                        .filter(|(_, body)| body.line > import.line + 1)
-                    {
+                    for &(caller, call_line) in &linked {
                         if self.edges.len() == 32 {
                             self.truncated = true;
                             return;
                         }
                         self.edges.push(Edge {
                             callee: name.into(),
+                            alias: alias.map(str::to_owned),
                             file: target.path.clone(),
                             definition_line: target.line,
-                            caller: (*caller).into(),
+                            caller: caller.into(),
                             caller_file: path.clone(),
                             import_line: import.line,
-                            call_line: body.line,
+                            call_line,
                         });
                     }
                 }
@@ -127,4 +177,75 @@ pub(super) async fn follow(
         }
     }
     Ok(trace)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trace(source: &str) -> Trace {
+        let mut rows = Vec::new();
+        for (path, text) in [("src/lib.py", "def scale(x):"), ("wrapper.py", source)] {
+            for (index, line) in text
+                .lines()
+                .enumerate()
+                .filter(|(_, s)| !s.trim().is_empty())
+            {
+                rows.push(Row {
+                    path: path.into(),
+                    line: index + 1,
+                    excerpt: line.into(),
+                    matched: line.contains("scale"),
+                    cited: false,
+                });
+            }
+        }
+        let mut trace = Trace::default();
+        trace.discover(&rows, "scale", None);
+        trace
+    }
+
+    #[test]
+    fn aliases_require_an_unambiguous_local_direct_call() {
+        let import = "from lib import scale as calc";
+        let wrapper = "def price(x):\n    return calc(x)";
+        let valid = trace(&format!("{import}\n\n{wrapper}"));
+        assert_eq!(valid.edges.len(), 1);
+        assert_eq!(valid.edges[0].alias.as_deref(), Some("calc"));
+        for prefix in [
+            "from .lib import scale as calc",
+            "from other import scale as calc",
+            "from lib import scale, tax as calc",
+            "from lib import scale as calc, tax",
+            "from lib import scale as calc.member",
+            "from lib import scale as 9calc",
+            "from lib import scale as calc # comment",
+            "    from lib import scale as calc",
+            "from lib import scale as calc\ncalc = other",
+            "from lib import scale as calc\n\n\n",
+            "from other import tax as calc\nfrom lib import scale as calc",
+        ] {
+            assert!(
+                trace(&format!("{prefix}\n{wrapper}")).edges.is_empty(),
+                "{prefix}"
+            );
+        }
+        for body in [
+            "def price(calc):\n    return calc(1)",
+            "def calc(x):\n    return calc(x)",
+            "def price(x):\n    return calc(x)\ncalc = other",
+            "def price(x):\n    return calc(x); calc = other",
+            "def price(x):\n    return calc((calc := x))",
+            "def price(x):\n    return scale(x)",
+            "def price(x):\n    return calc_extra(x)",
+            "def price(x):\n    return calc(\n        x)",
+            "def price(x):\n    return obj.calc(x)",
+            "def price(x):\n    x += 1\n    return calc(x)",
+        ] {
+            assert!(
+                trace(&format!("{import}\n{body}")).edges.is_empty(),
+                "{body}"
+            );
+        }
+    }
 }

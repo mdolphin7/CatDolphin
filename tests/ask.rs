@@ -2919,6 +2919,71 @@ fn caller_evidence_follows_imports_and_stops_at_cycles() {
             assert!(out.stdout.is_empty());
         }
     }
+
+    // Replace both wrappers with aliased calls. Their aliases never become
+    // search terms or additional direct repair candidates.
+    for (path, text) in [
+        (
+            "quote.py",
+            "from units import unit_cost as per_unit\n\ndef price_for(x):\n    return per_unit(x) * 4\n",
+        ),
+        (
+            "cart.py",
+            "from quote import price_for as subtotal\ndef total_price(x):\n    return subtotal(x) + 2\n",
+        ),
+        ("noise.py", "def per_unit(x):\n    return x\n"),
+        (
+            "test_alias.py",
+            "from units import unit_cost as amount\nassert amount(1) == 4\n",
+        ),
+    ] {
+        fs::write(root.join(path), text).unwrap();
+        git(&["add", path]);
+    }
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "aliases",
+    ]);
+    fs::write(root.join("cart.py"), "uncommitted").unwrap();
+    let out = locate("unit_cost");
+    assert!(out.status.success());
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let chain = &result["caller_trace"];
+    assert_eq!(chain["edges"].as_array().unwrap().len(), 3);
+    assert_eq!(chain["edges"][0]["alias"], "per_unit");
+    assert_eq!(chain["edges"][0]["call_line"], 4);
+    assert_eq!(chain["edges"][1]["alias"], "subtotal");
+    assert!(chain["edges"][2].get("alias").is_none());
+    assert_eq!(chain["tests"], trace["tests"]);
+    assert_eq!(result["candidates"], json!([]));
+    assert!(
+        result["retrieved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["path"] != "noise.py" && row["path"] != "fake.py")
+    );
+    let plain = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .args(["locate", "unit_cost", "--repo", "."])
+        .output()
+        .unwrap();
+    assert!(plain.status.success());
+    let plain: Value = serde_json::from_slice(&plain.stdout).unwrap();
+    assert!(plain.get("caller_trace").is_none());
+    assert_eq!(plain["candidates"], json!([]));
+    assert!(
+        plain["retrieved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["path"] != "test_cart.py")
+    );
 }
 
 #[test]
