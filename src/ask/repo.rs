@@ -161,12 +161,15 @@ fn candidates(rows: &[Row], name: &str) -> (Vec<Candidate>, bool) {
             }) else {
                 continue;
             };
-            let path = format!("{}.py", module.replace('.', "/"));
-            let src = format!("src/{path}");
+            let stem = module.replace('.', "/");
+            let paths = [
+                format!("{stem}.py"),
+                format!("src/{stem}.py"),
+                format!("{stem}/__init__.py"),
+                format!("src/{stem}/__init__.py"),
+            ];
             for row in rows.iter().filter(|r| {
-                r.path != *test
-                    && (r.path == path || r.path == src)
-                    && r.excerpt.starts_with(&definition)
+                r.path != *test && paths.contains(&r.path) && r.excerpt.starts_with(&definition)
             }) {
                 if links.len() == 32 {
                     return (links, true);
@@ -295,6 +298,29 @@ mod tests {
         rows.push(row("pkg/calc.py", 7, "def bill_total(x):"));
         assert_eq!(candidates(&rows, "bill_total").0.len(), 2);
         assert!(candidates(&rows, "bill_total(").0.is_empty());
+    }
+
+    #[test]
+    fn package_initializers_and_modules_remain_distinct_candidates() {
+        let mut rows = vec![
+            row("test_calc.py", 1, "from pkg.calc import bill_total"),
+            row("test_calc.py", 2, "assert bill_total(1) == 1"),
+        ];
+        let paths = [
+            "pkg/calc/__init__.py",
+            "src/pkg/calc/__init__.py",
+            "pkg/calc.py",
+            "src/pkg/calc.py",
+        ];
+        for path in paths {
+            rows.push(row(path, 3, "def bill_total(x):"));
+        }
+        let (pairs, truncated) = candidates(&rows, "bill_total");
+        assert!(!truncated);
+        assert_eq!(
+            pairs.iter().map(|p| p.file.as_str()).collect::<Vec<_>>(),
+            paths
+        );
     }
 
     #[test]
