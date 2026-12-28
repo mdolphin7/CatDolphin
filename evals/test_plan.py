@@ -126,6 +126,8 @@ class PlanTest(unittest.TestCase):
         self.assertEqual((report['failed'],report['succeeded'],report['retries']), (1,1,1))
         self.assertIsNone(report['tasks'][0]['receipt'])
         self.assertEqual(report['tasks'][0]['failure_reason'], 'attempt_budget')
+        self.assertEqual(report['tasks'][0]['attempt_outcomes'], ['visible_failed', 'repeated'])
+        self.assertEqual(report['tasks'][1]['attempt_outcomes'], ['verified'])
         self.assertEqual(report['tasks'][1]['receipt']['holdout_tests'],1)
         self.assertEqual(report['usage']['calls'],3)
         self.assertEqual(report['usage']['input'],21)
@@ -150,6 +152,7 @@ class PlanTest(unittest.TestCase):
                 self.assertEqual(item['state'], 'succeeded' if complete else 'failed')
                 self.assertEqual(bool(item['receipt']), complete)
                 self.assertEqual(item['failure_reason'], None if complete else 'missing_usage')
+                self.assertEqual(item['attempt_outcomes'], ['verified' if complete else 'missing_usage'])
                 self.assertGreaterEqual(item['elapsed_ms'], 0)
 
     def test_batch_head_change_withholds_earlier_patch(self):
@@ -190,6 +193,7 @@ class PlanTest(unittest.TestCase):
         report = json.loads(out)
         self.assertEqual((report['cancelled'], report['skipped'], report['succeeded']), (1, 1, 0))
         self.assertEqual(report['usage']['unreported_calls'], 1)
+        self.assertEqual(report['tasks'][0]['attempt_outcomes'], ['incomplete'])
         self.assertEqual([t['state'] for t in report['tasks']], ['cancelled'])
         status = json.loads(subprocess.check_output(self.cli+['status'], timeout=5))
         self.assertEqual([r['state'] for r in status['runs']], ['cancelled', 'cancelled'])
@@ -201,6 +205,7 @@ class PlanTest(unittest.TestCase):
         report = json.loads(out.stdout)
         first, second = report['tasks']
         self.assertEqual(first['failure_reason'], 'timeout')
+        self.assertEqual(first['attempt_outcomes'], ['incomplete'])
         self.assertIsNone(first['receipt'])
         self.assertEqual(first['usage']['unreported_calls'], 1)
         self.assertEqual(second['state'], 'succeeded')
@@ -212,3 +217,33 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(ledger['active'], 0)
         self.assertEqual(ledger['totals'], report['usage'])
         self.assertEqual([r['state'] for r in ledger['runs']], ['failed', 'failed', 'succeeded'])
+
+    def test_batch_attempts_preserve_order_without_diagnostics(self):
+        edits = [{}, dict(line=2, replacement='return abs(x)'),
+                 dict(line=2, replacement='return 0'),
+                 dict(line=2, replacement='return (x + 1) % 24'),
+                 dict(line=2, replacement='return x + 2')]
+        with model_server(edits) as port:
+            out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--attempts', '4'])
+        self.assertEqual(out.returncode, 0, out.stderr)
+        report = json.loads(out.stdout)
+        self.assertEqual(report['tasks'][0]['attempt_outcomes'],
+                         ['invalid_edit', 'rejected', 'independent_failed', 'verified'])
+        self.assertEqual(report['retries'], 3)
+        self.assertEqual(report['usage']['calls'], 5)
+        for marker in ['private_marker', 'private_hour', 'abs(x)', 'return 0']:
+            self.assertNotIn(marker, out.stdout)
+
+    def test_no_attempt_for_selection_failure_or_exhausted_tokens(self):
+        self.plan['tasks'][0]['symbol'] = 'absent'
+        with model_server([dict(line=2, replacement='return x + 3')]) as port:
+            out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--max-output-tokens', '3'])
+        self.assertNotEqual(out.returncode, 0)
+        report = json.loads(out.stdout)
+        first, second = report['tasks']
+        self.assertEqual(first['failure_reason'], 'selection')
+        self.assertEqual(first['attempt_outcomes'], [])
+        self.assertEqual(second['failure_reason'], 'output_budget')
+        self.assertEqual(second['attempt_outcomes'], ['visible_failed'])
+        self.assertEqual(report['usage']['calls'], 1)
+        self.assertEqual(report['retries'], 0)

@@ -55,15 +55,21 @@ async fn run(ledger: &mut Ledger, parent: i64, tasks: &[(String, Repair)]) -> Re
         };
         // An interrupted request or malformed reply can leave no usage event.
         // The ledger takes the maximum of this total and recorded gaps.
-        let gaps = if receipt.is_none() && progress.dispatched > 0 {
+        let gaps = if receipt.is_none() && !progress.outcomes.is_empty() {
             let measured = ledger.status_for_runs(&[id])?.totals.calls;
-            Some(progress.dispatched.saturating_sub(u32::try_from(measured)?))
+            Some(u32::try_from(progress.outcomes.len())?.saturating_sub(u32::try_from(measured)?))
         } else {
             None
         };
         ledger.finish_with_usage_gaps(id, outcome, gaps)?;
         ids.push(id);
-        results.push((name, start.elapsed().as_millis(), receipt, reason));
+        results.push((
+            name,
+            start.elapsed().as_millis(),
+            receipt,
+            reason,
+            progress.outcomes,
+        ));
         if cancelled {
             break;
         }
@@ -74,18 +80,22 @@ async fn run(ledger: &mut Ledger, parent: i64, tasks: &[(String, Repair)]) -> Re
     }
     let mut retries = 0;
     let mut items = Vec::new();
-    for (run, (name, elapsed, receipt, reason)) in status.runs.into_iter().zip(results) {
+    for (run, (name, elapsed, receipt, reason, outcomes)) in status.runs.into_iter().zip(results) {
         let u = &run.usage;
         if let Some(ref patch) = receipt
             && (u.unreported_calls != 0 || u.calls != u64::from(patch.attempts))
         {
             return Err("inconsistent batch usage".into());
         }
-        let extra = (u.calls + u.unreported_calls).saturating_sub(1);
+        let calls = u.calls + u.unreported_calls;
+        if calls != outcomes.len() as u64 {
+            return Err("inconsistent batch attempt count".into());
+        }
+        let extra = calls.saturating_sub(1);
         retries += extra;
         items.push(
             json!({"name":name,"run_id":run.id,"state":run.state,"elapsed_ms":elapsed,
-                          "failure_reason":reason,"retries":extra,"usage":u,"receipt":receipt}),
+                          "failure_reason":reason,"attempt_outcomes":outcomes,"retries":extra,"usage":u,"receipt":receipt}),
         );
     }
     let spec = &tasks[0].1;
