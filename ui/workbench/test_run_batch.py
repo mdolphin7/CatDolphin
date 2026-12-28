@@ -14,6 +14,7 @@ import unittest
 from app import CLI, HERE
 from evals.fixture import STALL, model_server
 from evals.retry import fixture, git
+from evals.watch_trial import pair_plan
 
 
 @unittest.skipUnless(os.name == 'posix' and CLI.is_file(), 'requires release CLI and sandbox')
@@ -41,6 +42,60 @@ class WatchedBatch(unittest.TestCase):
                 self.assertTrue(result.returncode and not result.stdout)
         self.assertFalse(requests)
 
+    def trial(self, port):
+        return [sys.executable, '-EsB', HERE/'run_batch.py', '--trial', '--model', 'fixture',
+                '--port', str(port), '--delay', '0', '--linger', '0']
+
+    def test_trial_rejects_external_selection_and_budget_overrides(self):
+        for extra in [['--repo', self.repo], ['--verify-pair'], ['billing_ticks', 'later_slot'],
+                      ['--attempts', '1'], ['--timeout-secs', '5'], ['--max-output-tokens', '16']]:
+            result = subprocess.run(self.trial(1) + extra, input=self.plan, text=True,
+                                    capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn('http://', result.stderr)
+
+    def test_trial_uses_only_the_generated_plan_and_preserves_status(self):
+        for known in [True, False]:
+            requests = []
+            with model_server(self.edits(), requests=requests, report_usage=known) as port:
+                result = subprocess.run(self.trial(port), cwd=self.repo, input='not a plan',
+                                        capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0 if known else 1, result.stderr)
+            self.assertRegex(result.stderr, r'^http://127\.0\.0\.1:\d+\n')
+            report = json.loads(result.stdout)
+            self.assertEqual(report['integration'], 'passed' if known else 'skipped')
+            self.assertEqual('combined_patch' in report, known)
+            self.assertEqual(report['usage']['unreported_calls'], 0 if known else 2)
+            self.assertEqual(len(requests), 2)
+            for marker in ['not a plan', 'workflow', 'test_private', 'test_invisible', 'independent/']:
+                self.assertNotIn(marker, json.dumps(requests) + result.stdout)
+            self.assertFalse(git(self.repo, 'status', '--porcelain'))
+
+    def test_trial_interrupt_stops_the_child_and_closes_the_viewer(self):
+        requests = []
+        with model_server([STALL], requests=requests) as port:
+            with subprocess.Popen(self.trial(port), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as child:
+                try:
+                    deadline = time.monotonic() + 12
+                    while not requests and child.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    self.assertTrue(requests)
+                    child.send_signal(signal.SIGINT)
+                    raw, err = child.communicate(timeout=12)
+                finally:
+                    if child.poll() is None:
+                        child.terminate()
+            self.assertEqual(child.returncode, 130)
+            report = json.loads(raw)
+            self.assertEqual((report['cancelled'], report['skipped']), (1, 1))
+            self.assertEqual(report['usage']['unreported_calls'], 1)
+            self.assertNotIn('combined_patch', report)
+            address = err.splitlines()[0]
+            with socket.socket() as probe:
+                probe.settimeout(1)
+                self.assertNotEqual(probe.connect_ex(('127.0.0.1', int(address.rsplit(':', 1)[1]))), 0)
+
     def test_unavailable_model_never_reports_success(self):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
@@ -51,25 +106,7 @@ class WatchedBatch(unittest.TestCase):
         self.assertEqual((report['failed'], report['usage']['unreported_calls']), (2, 2))
 
     def pair_plan(self, expected, extra=''):
-        plan = json.loads(self.plan)
-        names = ['billing_ticks', 'later_slot']
-        for task in plan['tasks']:
-            if task['name'] in names:
-                source = self.repo/task['file']
-                source.write_text(source.read_text().replace('policy.' + task['name'], 'policy.shared'))
-                task['shared_modules'] = ['policy/shared.py']
-        (self.repo/'policy/shared.py').write_text('WINDOW = 11\nCOUNT = 8\n')
-        (self.repo/'workflow.py').write_text('from account.time import billing_ticks\n'
-            'from schedule.slot import later_slot\ndef combined(): return billing_ticks(12) + later_slot(5)\n')
-        (self.repo/'combined.py').write_text('from workflow import combined\nimport unittest\n'
-            'class Combined(unittest.TestCase):\n    def test_private(self):\n'
-            f'        self.assertEqual(combined(), {expected})\n' + extra)
-        git(self.repo, 'add', '.')
-        git(self.repo, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'pair')
-        plan['base'] = git(self.repo, 'rev-parse', 'HEAD')
-        plan['integration'] = dict(tasks=names, test='combined.py', shared_modules=['policy/shared.py'],
-                                   private_modules=['workflow.py'])
-        return json.dumps(plan)
+        return json.dumps(pair_plan(self.repo, json.loads(self.plan), expected, extra))
 
     def test_pair_needs_both_the_flag_and_matching_plan(self):
         requests = []
