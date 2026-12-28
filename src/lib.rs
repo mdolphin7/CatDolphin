@@ -445,7 +445,7 @@ impl Ledger {
     }
 
     pub fn status(&self) -> Result<Status> {
-        self.snapshot(None)
+        self.snapshot(None, None)
     }
 
     /// Include run events through seq. Zero selects the empty history.
@@ -453,13 +453,27 @@ impl Ledger {
         if seq < 0 {
             return Err(Error::Invalid("event sequence must be nonnegative"));
         }
-        self.snapshot(Some(seq))
+        self.snapshot(Some(seq), None)
     }
 
-    fn snapshot(&self, seq: Option<i64>) -> Result<Status> {
+    /// Aggregate only the selected runs, once per existing ID, in ascending ID order.
+    pub fn status_for_runs(&self, ids: &[i64]) -> Result<Status> {
+        if ids.len() > 32 {
+            return Err(Error::Invalid("expected at most 32 run IDs"));
+        }
+        self.snapshot(None, Some(serde_json::to_string(ids)?))
+    }
+
+    fn snapshot(&self, seq: Option<i64>, ids: Option<String>) -> Result<Status> {
         // Live status also includes legacy runs without a start event.
         // Labels and parents are immutable. Only a finish event ends a run.
-        let mut stmt = self.0.prepare(
+        // Use an indexed ID lookup for a batch, even on a long-lived ledger.
+        let selection = if ids.is_some() {
+            "r.id IN (SELECT value FROM json_each(?2))"
+        } else {
+            "?2 IS NULL"
+        };
+        let mut stmt = self.0.prepare(&format!(
             "SELECT r.id,r.label,r.parent,
             CASE WHEN ?1 IS NULL THEN r.state ELSE COALESCE(MAX(payload ->> 'outcome'),'running') END,
             COUNT(payload ->> 'input'),
@@ -470,11 +484,11 @@ impl Ledger {
                 COALESCE(MAX(payload ->> 'unreported_calls'),0)),
             COUNT(*) FILTER (WHERE payload ->> 'kind'='usage_missing' AND payload ->> 'invalid'=1)
             FROM runs r LEFT JOIN events e ON r.id=e.run_id
-            WHERE ?1 IS NULL OR e.seq<=?1
+            WHERE ({selection}) AND (?1 IS NULL OR e.seq<=?1)
             GROUP BY r.id HAVING ?1 IS NULL OR MAX(payload ->> 'kind'='started')
             ORDER BY r.id",
-        )?;
-        let mut rows = stmt.query([seq])?;
+        ))?;
+        let mut rows = stmt.query(params![seq, ids])?;
         let mut s = Status::default();
         while let Some(r) = rows.next()? {
             let run = Run {

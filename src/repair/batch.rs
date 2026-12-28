@@ -1,0 +1,110 @@
+//! Sequential reviewed tasks. Only the parent owns delivery of the combined report.
+use super::{Repair, Result, finish_run, workspace};
+use catdolphin::{Ledger, Outcome};
+use serde_json::json;
+use std::time::{Duration, Instant};
+use tokio::time::timeout;
+
+pub(super) fn execute(ledger: &mut Ledger, tasks: Vec<(String, Repair)>) -> Result<()> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let parent = ledger.start("repair_batch", None)?;
+    let result = rt.block_on(run(ledger, parent, &tasks));
+    finish_run(ledger, parent, result)?.ok_or_else(|| "repair batch interrupted".into())
+}
+
+async fn run(ledger: &mut Ledger, parent: i64, tasks: &[(String, Repair)]) -> Result<Option<()>> {
+    let started = Instant::now();
+    let interrupt = tokio::signal::ctrl_c();
+    tokio::pin!(interrupt);
+    let mut ids = Vec::new();
+    let mut results = Vec::new();
+    let mut cancelled = false;
+    let mut failed = 0;
+    for (name, spec) in tasks {
+        let start = Instant::now();
+        let id = ledger.start("repair", Some(parent))?;
+        let mut dispatched = 0;
+        let result = tokio::select! {
+            biased;
+            signal = &mut interrupt => {
+                if let Err(error) = signal {
+                    ledger.finish(id, Outcome::Failed)?;
+                    return Err(error.into());
+                }
+                Ok(None)
+            },
+            value = timeout(Duration::from_secs(spec.timeout_secs), spec.solve(ledger, id, &mut dispatched)) => {
+                value.unwrap_or_else(|_| Err("repair timed out".into())).map(Some)
+            }
+        };
+        let (outcome, receipt) = match result {
+            Ok(Some(receipt)) => (Outcome::Succeeded, Some(receipt)),
+            Ok(None) => {
+                cancelled = true;
+                (Outcome::Cancelled, None)
+            }
+            Err(_) => {
+                failed += 1;
+                (Outcome::Failed, None)
+            }
+        };
+        // An interrupted request or malformed reply can leave no usage event.
+        // The ledger takes the maximum of this total and recorded gaps.
+        let gaps = if receipt.is_none() && dispatched > 0 {
+            let measured = ledger.status_for_runs(&[id])?.totals.calls;
+            Some(dispatched.saturating_sub(u32::try_from(measured)?))
+        } else {
+            None
+        };
+        ledger.finish_with_usage_gaps(id, outcome, gaps)?;
+        ids.push(id);
+        results.push((name, start.elapsed().as_millis(), receipt));
+        if cancelled {
+            break;
+        }
+    }
+    let status = ledger.status_for_runs(&ids)?;
+    if !status.runs.iter().map(|r| r.id).eq(ids.iter().copied()) || status.active != 0 {
+        return Err("incomplete batch ledger".into());
+    }
+    let mut retries = 0;
+    let mut items = Vec::new();
+    for (run, (name, elapsed, receipt)) in status.runs.into_iter().zip(results) {
+        let u = &run.usage;
+        if let Some(ref patch) = receipt
+            && (u.unreported_calls != 0 || u.calls != u64::from(patch.attempts))
+        {
+            return Err("inconsistent batch usage".into());
+        }
+        let extra = (u.calls + u.unreported_calls).saturating_sub(1);
+        retries += extra;
+        items.push(
+            json!({"name":name,"run_id":run.id,"state":run.state,"elapsed_ms":elapsed,
+                          "retries":extra,"usage":u,"receipt":receipt}),
+        );
+    }
+    let spec = &tasks[0].1;
+    let base = spec.expect_head.as_deref().ok_or("missing plan revision")?;
+    // Earlier receipts may have gone stale while a later task ran.
+    timeout(
+        Duration::from_secs(10),
+        workspace::check_head(&spec.repo, base),
+    )
+    .await
+    .map_err(|_| "batch revision check timed out")??;
+    let succeeded = ids.len() - failed - usize::from(cancelled);
+    crate::publish_json(&json!({
+        "run_id":parent,"base":base,"tasks":items,"elapsed_ms":started.elapsed().as_millis(),
+        "succeeded":succeeded,"failed":failed,"cancelled":usize::from(cancelled),
+        "skipped":tasks.len()-ids.len(),"retries":retries,"usage":status.totals,
+    }))?;
+    if cancelled {
+        return Ok(None);
+    }
+    if failed != 0 {
+        return Err("one or more repairs failed".into());
+    }
+    Ok(Some(()))
+}

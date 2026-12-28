@@ -1,6 +1,8 @@
 """CLI tests with one synthetic project and an explicitly supplied plan."""
 import json
 import os
+import signal
+import socket
 from pathlib import Path
 import subprocess
 import tempfile
@@ -101,3 +103,91 @@ class PlanTest(unittest.TestCase):
         status = json.loads(subprocess.check_output(self.cli+['status'], timeout=5))
         self.assertEqual(status['active'], 0)
         self.assertEqual(status['totals']['calls'], 0)
+
+    def test_batch_rejects_all_invalid_names_before_dispatch(self):
+        for extra in [['--also', 'unknown'], ['--also', 'hour'], ['--also', 'step'] * 8]:
+            out = self.invoke(self.plan, extra=extra)
+            self.assertTrue(out.returncode and not out.stdout)
+        self.assertFalse(json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))['runs'])
+        out = subprocess.run(self.cli + ['repair', 'hour', '--also', 'step', '--model', 'fixture'],
+                             capture_output=True, timeout=5)
+        self.assertTrue(out.returncode and not out.stdout)
+
+    def test_batch_partial_failure_is_scoped_and_preserves_order(self):
+        hour = dict(line=2, replacement='return (x + 1) % 24')
+        step = dict(line=2, replacement='return x + 2')
+        with model_server([step]) as port:
+            self.assertEqual(self.invoke(self.plan, 'step', port).returncode, 0)
+        with model_server([hour, hour, hour]) as port:
+            out = self.invoke(self.plan, 'step', port, ['--also','hour'])
+        self.assertNotEqual(out.returncode, 0)
+        report = json.loads(out.stdout)
+        self.assertEqual([r['name'] for r in report['tasks']], ['step','hour'])
+        self.assertEqual((report['failed'],report['succeeded'],report['retries']), (1,1,1))
+        self.assertIsNone(report['tasks'][0]['receipt'])
+        self.assertEqual(report['tasks'][1]['receipt']['holdout_tests'],1)
+        self.assertEqual(report['usage']['calls'],3)
+        self.assertEqual(report['usage']['input'],21)
+        self.assertEqual(report['usage']['output'],9)
+        ledger = json.loads(subprocess.check_output(self.cli+['status'], timeout=5))
+        self.assertEqual(ledger['active'],0)
+        self.assertEqual(ledger['totals']['calls'],4)
+        self.assertEqual([run['state'] for run in ledger['runs'][1:]],['failed','failed','succeeded'])
+        self.assertTrue(all(r['parent']==report['run_id'] for r in ledger['runs'][2:]))
+        self.assertFalse(git(self.root, 'status', '--porcelain'))
+
+    def test_batch_success_and_missing_usage(self):
+        edits = [dict(line=2, replacement='return (x + 1) % 24'), dict(line=2, replacement='return x + 2')]
+        for complete in [True, False]:
+            with model_server(edits, report_usage=complete) as port:
+                out = self.invoke(self.plan, 'hour', port, ['--also','step'])
+            self.assertEqual(out.returncode == 0, complete)
+            report = json.loads(out.stdout)
+            self.assertEqual(report['usage']['unreported_calls'], 0 if complete else 2)
+            self.assertEqual(report['succeeded'], 2 if complete else 0)
+            for item in report['tasks']:
+                self.assertEqual(item['state'], 'succeeded' if complete else 'failed')
+                self.assertEqual(bool(item['receipt']), complete)
+                self.assertGreaterEqual(item['elapsed_ms'], 0)
+
+    def test_batch_head_change_withholds_earlier_patch(self):
+        def edits():
+            yield dict(line=2, replacement='return (x + 1) % 24')
+            (self.root/'other.py').write_text('changed = True\n')
+            self.commit()
+            yield dict(line=2, replacement='return x + 2')
+        with model_server(edits()) as port:
+            out = self.invoke(self.plan, 'hour', port, ['--also', 'step'])
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertIn('HEAD changed', out.stderr)
+        status = json.loads(subprocess.check_output(self.cli+['status'], timeout=5))
+        self.assertEqual([r['state'] for r in status['runs']], ['failed', 'succeeded', 'failed'])
+        self.assertEqual(status['totals']['calls'], 2)
+
+    def test_interrupt_stops_the_active_repair_and_skips_the_rest(self):
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            listener.settimeout(10)
+            command = self.cli + ['repair', 'hour', '--also', 'step', '--repo', self.root,
+                                  '--plan-stdin', '--model', 'fixture', '--port', str(listener.getsockname()[1])]
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as child:
+                try:
+                    child.stdin.write(json.dumps(self.plan))
+                    child.stdin.close()
+                    child.stdin = None
+                    conn, _ = listener.accept()
+                    with conn:
+                        child.send_signal(signal.SIGINT)
+                        out, _ = child.communicate(timeout=10)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        self.assertNotEqual(child.returncode, 0)
+        report = json.loads(out)
+        self.assertEqual((report['cancelled'], report['skipped'], report['succeeded']), (1, 1, 0))
+        self.assertEqual(report['usage']['unreported_calls'], 1)
+        self.assertEqual([t['state'] for t in report['tasks']], ['cancelled'])
+        status = json.loads(subprocess.check_output(self.cli+['status'], timeout=5))
+        self.assertEqual([r['state'] for r in status['runs']], ['cancelled', 'cancelled'])

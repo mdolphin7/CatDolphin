@@ -2581,6 +2581,50 @@ class Dynamic(unittest.TestCase):
     let request = server.join().unwrap()[0].to_string();
     assert!(request.contains("fix hour wrap"));
     assert!(!request.contains("secret.py") && !request.contains("PrivateMarker"));
+    // A task whose approved symbol is absent cannot call the model or block its sibling.
+    let mut batch = plan.clone();
+    let mut absent = plan["tasks"][0].clone();
+    absent["name"] = json!("absent");
+    absent["symbol"] = json!("not_present");
+    batch["tasks"].as_array_mut().unwrap().push(absent);
+    let (port, server) = serve(
+        vec![reply(json!({"line":2,"replacement":"return (x + 1) % 24"}))],
+        root.join("clock.py"),
+        None,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .env("CATD_DB", root.join("batch"))
+        .args([
+            "repair",
+            "absent",
+            "--also",
+            "rollover",
+            "--plan-stdin",
+            "--model",
+            "fixture",
+            "--port",
+            &port.to_string(),
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(batch.to_string().as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["failed"], 1);
+    assert_eq!(report["succeeded"], 1);
+    assert_eq!(report["usage"]["calls"], 1);
+    assert!(report["tasks"][0]["receipt"].is_null());
+    assert_eq!(report["tasks"][1]["receipt"]["holdout_tests"], 2);
+    assert_eq!(server.join().unwrap().len(), 1);
     let run = |db: &str, holdout: &str, port: u16, tokens: u32| {
         Command::new(env!("CARGO_BIN_EXE_catd"))
             .current_dir(root)
