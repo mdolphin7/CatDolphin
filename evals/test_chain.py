@@ -36,9 +36,9 @@ class ChainCitations(unittest.TestCase):
         git(self.root, 'add', '.')
         git(self.root, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'case')
 
-    def ask(self, port, *flags):
+    def ask(self, port, *flags, symbol='scale'):
         return subprocess.run(self.cli + ['ask', 'Cite the calculation and assertion', '--repo', self.root,
-                              '--focus', 'scale', '--model', 'fixture', '--port', str(port), *flags],
+                              '--focus', symbol, '--model', 'fixture', '--port', str(port), *flags],
                               text=True, capture_output=True, timeout=15)
 
     def totals(self):
@@ -100,6 +100,30 @@ class ChainCitations(unittest.TestCase):
                     out = self.ask(port, '--callers', STRICT)
                     self.assertIn('expected one complete', out.stderr)
                     self.assertEqual(out.stdout, '')
+        self.assertFalse(requests)
+        self.assertEqual(self.totals()['calls'], 0)
+
+    def test_wildcard_can_replace_a_link_even_after_the_wrapper(self):
+        requests = []
+        with model_server([], requests=requests) as port:
+            for location in ['before', 'after', 'source', 'test']:
+                wildcard = 'from math import*\n'
+                source = 'def sqrt(x):\n    return x * 3\n'
+                wrapper = 'from base import sqrt\n'
+                test = 'from fee import price\n'
+                if location == 'before':
+                    wrapper += 'from math import *\n'
+                wrapper += 'def price(x):\n    return sqrt(x) + 1\n'
+                if location == 'after':
+                    wrapper += wildcard
+                if location == 'source':
+                    source += wildcard
+                if location == 'test':
+                    test += wildcard
+                self.commit(**{'base.py': source, 'fee.py': wrapper, 'test_fee.py': test + 'assert price(4) == 3\n'})
+                out = self.ask(port, '--callers', STRICT, symbol='sqrt')
+                self.assertIn('expected one complete', out.stderr)
+                self.assertEqual(out.stdout, '')
         self.assertFalse(requests)
         self.assertEqual(self.totals()['calls'], 0)
 

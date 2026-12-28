@@ -100,6 +100,17 @@ impl Trace {
         {
             return None;
         }
+        // A star import can bind any name, even after the wrapper was
+        // defined. Include visible suffixes and possible continued imports.
+        if rows.iter().any(|r| {
+            (r.path == test.test
+                || r.path == first.file
+                || self.edges.iter().any(|e| e.caller_file == r.path))
+                && (r.excerpt.contains('\\')
+                    || (r.excerpt.contains("import") && r.excerpt.contains('*')))
+        }) {
+            return None;
+        }
         let mut source = None;
         for name in seen {
             let prefix = format!("def {name}(");
