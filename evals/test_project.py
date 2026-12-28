@@ -52,3 +52,13 @@ class ProjectTrial(unittest.TestCase):
                 self.assertIn('+    return (x + 1) % 24', row['patch'])
             else:
                 self.assertIsNone(row['patch'])
+
+    @unittest.skipUnless(os.getenv('CATD_REPAIR_BINARY'), 'requires the sandbox and CLI')
+    def test_unreported_usage_withholds_an_otherwise_correct_patch(self):
+        correct = dict(line=2, replacement='return (x + 1) % 24')
+        with model_server([correct], report_usage=False) as port:
+            row = trial('next_hour', 'fixture', port, os.environ['CATD_REPAIR_BINARY'])
+        self.assertEqual(row['exit_code'], 0)
+        self.assertEqual(row['usage']['unreported_calls'], 1)
+        self.assertFalse(row['passed'])
+        self.assertIsNone(row['patch'])

@@ -84,7 +84,7 @@ def trial(name, model, port, binary=CLI):
         result = json.loads(run.stdout) if run.returncode == 0 else {}
         passed = (result.get('base') == base and result.get('file') == source and result.get('test') == TEST
                   and result.get('tests') == result.get('holdout_tests') == result.get('baseline_failures') == 1
-                  and result.get('attempts') == calls and 1 <= calls <= 4
+                  and totals['unreported_calls'] == 0 and result.get('attempts') == calls and 1 <= calls <= 4
                   and isinstance(result.get('patch'), str) and bool(result['patch'].strip()))
         if git(repo, 'rev-parse', 'HEAD') != base or git(repo, 'status', '--porcelain'):
             raise ValueError('fixture changed')
