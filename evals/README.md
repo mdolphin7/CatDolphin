@@ -46,3 +46,5 @@ Try the [one-use repair pilot](../docs/phase-23.md) to test eligible hints on fo
 To check a lower attempt limit on separate synthetic tasks, see [retry evaluation](../docs/phase-33.md).
 
 Compare the same retries with and without [duplicate reply compaction](../docs/phase-48.md).
+
+Compare two offline controls with a [bounded handoff simulation](../docs/phase-51.md).
