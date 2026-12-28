@@ -30,3 +30,5 @@ See the [offline repair benchmark](phase-16.md) for the development and transfer
 Optional independent validation is available with [repair --holdout](phase-18.md). Only the source and visible test are included in model prompts.
 
 To reject a changed commit between lookup and repair, use [the optional --expect-head check](phase-18b.md).
+
+For multiple reviewed tasks in one trusted synthetic checkout, see [repair plans](phase-20.md).

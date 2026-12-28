@@ -2501,6 +2501,7 @@ class Dynamic(unittest.TestCase):
     for (path, text) in [
         ("clock.py", source),
         ("visible.py", visible),
+        ("test_visible.py", visible),
         ("copy.py", visible),
         ("secret.py", private),
         ("drift.py", drift),
@@ -2535,6 +2536,51 @@ class Dynamic(unittest.TestCase):
         );
     }
     fs::write(root.join("secret.py"), "uncommitted").unwrap();
+    // The operator supplies a plan, never an inferred execution grant from locate.
+    let base = Command::new("git")
+        .current_dir(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let plan = json!({"root":root.canonicalize().unwrap(),"base":String::from_utf8(base.stdout).unwrap().trim(),
+        "tasks":[{"name":"rollover","goal":"fix hour wrap","symbol":"next_hour","file":"clock.py",
+                  "test":"test_visible.py","holdout":"secret.py"}]});
+    let (port, server) = serve(
+        vec![reply(json!({"line":2,"replacement":"return (x + 1) % 24"}))],
+        root.join("clock.py"),
+        None,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .env("CATD_DB", root.join("planned"))
+        .args([
+            "--json",
+            "repair",
+            "rollover",
+            "--plan-stdin",
+            "--model",
+            "fixture",
+            "--port",
+            &port.to_string(),
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(plan.to_string().as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(receipt["base"], plan["base"]);
+    assert_eq!(receipt["holdout_tests"], 2);
+    let request = server.join().unwrap()[0].to_string();
+    assert!(request.contains("fix hour wrap"));
+    assert!(!request.contains("secret.py") && !request.contains("PrivateMarker"));
     let run = |db: &str, holdout: &str, port: u16, tokens: u32| {
         Command::new(env!("CARGO_BIN_EXE_catd"))
             .current_dir(root)

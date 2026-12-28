@@ -1,4 +1,5 @@
 //! A fixed-capability repair loop. Only the host creates paths and runs tests.
+mod plan;
 mod workspace;
 use crate::{CliResult as Result, finish_run, model::Session};
 use catdolphin::Ledger;
@@ -9,8 +10,13 @@ use workspace::Project;
 
 #[derive(clap::Args)]
 pub struct Repair {
-    /// Describe the failing behavior.
+    /// Describe the failing behavior, or name an approved task with --plan-stdin.
     goal: String,
+    /// Read an operator-reviewed JSON plan from stdin. Requires full model usage.
+    #[arg(long, conflicts_with_all = ["file", "test", "holdout", "expect_head"])]
+    plan_stdin: bool,
+    #[arg(skip)]
+    symbol: Option<String>,
     /// Trusted Git repository root. Only committed files at HEAD are used.
     #[arg(long, default_value = ".")]
     repo: PathBuf,
@@ -79,7 +85,7 @@ impl Receipt {
 }
 
 impl Repair {
-    pub fn execute(self, ledger: &mut Ledger, as_json: bool) -> Result<()> {
+    pub fn execute(mut self, ledger: &mut Ledger, as_json: bool) -> Result<()> {
         if !cfg!(any(target_os = "macos", target_os = "linux")) {
             return Err("repair requires a macOS or Linux test sandbox".into());
         }
@@ -88,6 +94,9 @@ impl Repair {
             || !crate::model::valid_name(&self.model)
         {
             return Err("invalid goal or model".into());
+        }
+        if self.plan_stdin {
+            plan::apply(&mut self, &crate::bounded_input(65536)?)?;
         }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -110,6 +119,16 @@ impl Repair {
 
     async fn solve(&self, ledger: &mut Ledger, id: i64) -> Result<Receipt> {
         let project = Project::load(self).await?;
+        if let Some(symbol) = &self.symbol {
+            crate::ask::confirm_pair(
+                &self.repo,
+                &project.base,
+                symbol,
+                &project.file,
+                &project.test,
+            )
+            .await?;
+        }
         let holdout = project.holdout().await?;
         let baseline = project.verify(None).await?;
         if baseline.rejected {
@@ -149,6 +168,9 @@ impl Repair {
         ];
         while session.has_steps() {
             let (step, text) = session.next(ledger, &messages, false).await?;
+            if self.plan_stdin && session.unreported_calls() != 0 {
+                return Err("approved repair requires complete usage".into());
+            }
             let edit = serde_json::from_str::<Edit>(&text).ok();
             let mut feedback =
                 "Invalid or unchanged edit. Replace an existing return line with a different expression. Check every assertion.".to_owned();

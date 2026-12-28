@@ -37,6 +37,11 @@ async fn search(root: &Path, term: &str) -> Result<(String, Vec<Row>)> {
     git.stdin(Stdio::null())
         .args(["rev-parse", "--verify", "HEAD^{commit}"]);
     let base = capture(&mut git, root, 128).await?.trim().to_owned();
+    let rows = search_at(root, term, &base).await?;
+    Ok((base, rows))
+}
+
+async fn search_at(root: &Path, term: &str, base: &str) -> Result<Vec<Row>> {
     let mut grep = Command::new("git");
     grep.stdin(Stdio::null()).args([
         "--no-pager",
@@ -52,7 +57,7 @@ async fn search(root: &Path, term: &str) -> Result<(String, Vec<Row>)> {
         "-C3",
         "-e",
         term,
-        &base,
+        base,
         "--",
         "*.rs",
         "*.py",
@@ -105,7 +110,7 @@ async fn search(root: &Path, term: &str) -> Result<(String, Vec<Row>)> {
     if !rows.iter().any(|r| r.matched) {
         return Err("no eligible matches".into());
     }
-    Ok((base, rows))
+    Ok(rows)
 }
 
 #[derive(Serialize)]
@@ -117,7 +122,7 @@ struct Candidate {
     assertion_line: usize,
 }
 
-fn identifier(s: &str) -> bool {
+pub(crate) fn identifier(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
@@ -185,6 +190,22 @@ fn candidates(rows: &[Row], name: &str) -> (Vec<Candidate>, bool) {
         }
     }
     (links, false)
+}
+
+// Called only after the operator plan has pinned both paths and the commit.
+pub(crate) async fn confirm_pair(
+    root: &Path,
+    base: &str,
+    symbol: &str,
+    file: &str,
+    test: &str,
+) -> Result<()> {
+    let rows = search_at(root, symbol, base).await?;
+    let (links, truncated) = candidates(&rows, symbol);
+    if !truncated && matches!(links.as_slice(), [pair] if pair.file == file && pair.test == test) {
+        return Ok(());
+    }
+    Err("expected one candidate matching the approved paths".into())
 }
 
 fn lookup(root: &Path, term: &str) -> Result<(String, Vec<Row>)> {

@@ -22,6 +22,7 @@ if sys.platform.startswith("linux"):
         os.waitpid(child, 0)
         sys.exit(2)
     resource.setrlimit(resource.RLIMIT_AS, (256 << 20, 256 << 20))
+symbol = sys.argv.pop() if len(sys.argv) == 4 else None
 source, test = sys.argv[1:]
 
 
@@ -68,6 +69,19 @@ def reject(fd, reason):
 changed = int(sys.stdin.buffer.readline())
 baseline = sys.stdin.buffer.read()
 sys.stdin.close()
+if symbol:
+    functions = [node for node in ast.parse(baseline).body
+                 if isinstance(node, ast.FunctionDef) and node.name == symbol]
+    if len(functions) != 1:
+        reject(1, 'Expected one approved function.')
+    target = functions[0]
+    if changed:
+        owners = [node for node in ast.walk(target)
+                  if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                  and node.lineno <= changed <= node.end_lineno]
+        if owners != [target]:
+            reject(1, 'Edit outside the approved function.')
+    del functions, target
 if changed:
     try:
         validate(baseline, changed)
