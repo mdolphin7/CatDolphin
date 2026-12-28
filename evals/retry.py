@@ -33,7 +33,7 @@ HELD_OUT = (
 )
 
 
-def fixture(repo):
+def fixture(repo, cases=None):
     def write(path, text):
         target = repo/path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -41,15 +41,19 @@ def fixture(repo):
 
     git(repo, 'init', '-q', '--template=')
     tasks = []
-    for name, module, setting, guard, expr, x, oracle, goal in TRAIN + HELD_OUT:
+    for name, module, setting, guard, expr, x, oracle, goal in (TRAIN + HELD_OUT if cases is None else cases):
         source = module.replace('.', '/') + '.py'
         policy, wrapper = f'policy/{name}.py', f'chain/{name}.py'
         test, hidden = f'spec/test_{name}.py', f'independent/{name}.py'
         write(policy, setting + '\n')
-        write(source, f'from policy.{name} import {setting.split()[0]}\n'
-              'def unrelated(x):\n    return x - 1\n\n'
-              f'def {name}(x):\n    if {guard}:\n        return 0\n    return {expr}\n'
-              '\ndef other(x):\n    return x + 1\n')
+        header = f'from policy.{name} import {setting.split()[0]}\n'
+        if guard is None:
+            body = f'def {name}(x):\n    return {expr}\n'
+        else:
+            body = ('def unrelated(x):\n    return x - 1\n\n'
+                    f'def {name}(x):\n    if {guard}:\n        return 0\n    return {expr}\n'
+                    '\ndef other(x):\n    return x + 1\n')
+        write(source, header + body)
         write(test, f'from {module} import {name}\nimport unittest\nclass Tests(unittest.TestCase):\n'
               f'    def test_value(self):\n        self.assertEqual({name}({x}), {oracle(x)})\n')
         write(wrapper, f'from {module} import {name}\ndef total(x):\n    return {name}(x) * 7 + 3\n')
@@ -63,7 +67,7 @@ def fixture(repo):
     return dict(root=str(repo), base=git(repo, 'rev-parse', 'HEAD'), tasks=tasks)
 
 
-def measure(cli, frozen, names, cap, options):
+def measure(cli, frozen, names, cap, options, *, evidence=None):
     plan = json.loads(frozen)
     repo, base = Path(plan['root']), plan['base']
 
@@ -78,7 +82,7 @@ def measure(cli, frozen, names, cap, options):
     for name in names[1:]:
         command.extend(['--also', name])
     start = time.monotonic()
-    out = subprocess.run(command, input=frozen, capture_output=True, text=True, timeout=210)
+    out = subprocess.run(command, input=frozen, capture_output=True, text=True, timeout=45 * len(names) + 30)
     check()
     report = json.loads(out.stdout)
     history = json.loads(subprocess.check_output(cli + ['experience', '--repo', repo, '--retry-limits'], timeout=10))
@@ -114,10 +118,20 @@ def measure(cli, frozen, names, cap, options):
     if (len(passed) != history['succeeded'] or len(tasks) - len(passed) != history['failed']
             or any(sum(t['usage'][key] for t in tasks) != value for key, value in usage.items())):
         raise ValueError('inconsistent successes')
-    return dict(attempts=cap, passed=passed, costs=costs, complete=complete,
-                calls=usage['calls'], retries=history['retries'], invalid=usage['invalid_calls'],
-                unreported=usage['unreported_calls'], tokens=usage['input'] + usage['output'],
-                seconds=round(time.monotonic() - start, 3)), history['retry_limits']
+    summary = dict(attempts=cap, passed=passed, costs=costs, complete=complete,
+                   calls=usage['calls'], retries=history['retries'], invalid=usage['invalid_calls'],
+                   unreported=usage['unreported_calls'], tokens=usage['input'] + usage['output'],
+                   seconds=round(time.monotonic() - start, 3))
+    if evidence is not None:
+        evidence.update({t['name']: (t['attempt_outcomes'], t['receipt']) for t in tasks})
+        if ('--compact-repeats' in options) != ('compacted_retries' in report):
+            raise ValueError('unexpected compaction mode')
+        folded = report.get('compacted_retries', 0)
+        if type(folded) is not int or not 0 <= folded <= sum(
+                t['attempt_outcomes'][:-1].count('repeated') for t in tasks):
+            raise ValueError('inconsistent compaction count')
+        summary['compacted_retries'] = folded
+    return summary, history['retry_limits']
 
 
 def decide(control, limited):

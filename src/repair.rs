@@ -24,6 +24,9 @@ pub struct Repair {
     verify_pair: bool,
     #[arg(skip)]
     integration: Option<plan::Integration>,
+    /// Experimentally fold identical consecutive failed replies in a reviewed batch.
+    #[arg(long, requires = "also")]
+    compact_repeats: bool,
     /// Include this delivered batch in the project's recent repair statistics.
     #[arg(long, requires = "also")]
     record_experience: bool,
@@ -111,6 +114,7 @@ impl Receipt<'_> {
 struct Progress {
     pending: crate::model::Pending,
     outcomes: Vec<&'static str>,
+    compacted: u32,
     reason: &'static str,
 }
 
@@ -214,6 +218,7 @@ impl Repair {
         ];
         // At most four attempts, all against the same pinned source and suites.
         let mut failed = Vec::new();
+        let mut repeats = None;
         while session.has_steps() {
             progress.reason = "output_budget";
             if session.has_tokens() {
@@ -242,6 +247,24 @@ impl Repair {
                 .is_some_and(|(patch, ..)| failed.contains(patch))
             {
                 *outcome = "repeated";
+                // The host has confirmed the patch already failed. Only fold an exact
+                // repeat of the last reply, keeping its original diagnostic intact.
+                if self.compact_repeats
+                    && session.has_steps()
+                    && session.has_tokens()
+                    && let [.., reply, diagnostic] = messages.as_mut_slice()
+                    && reply["role"] == "assistant"
+                    && reply["content"] == text
+                    && let Some(reason) = diagnostic["content"].as_str()
+                {
+                    let (count, original) = repeats.get_or_insert_with(|| (1, reason.to_owned()));
+                    *count += 1;
+                    diagnostic["content"] = json!(format!(
+                        "{original} Same edit tried {count} times. Change the expression."
+                    ));
+                    progress.compacted += 1;
+                    continue;
+                }
                 feedback = "This patch already failed. Choose a different expression that works across the full input range.".into();
             } else if let Some((patch, expected, line)) = proposal {
                 let candidate = (patch.as_str(), expected.as_str(), line);
@@ -300,6 +323,7 @@ impl Repair {
             } else {
                 *outcome = "invalid_edit";
             }
+            repeats = None;
             messages.push(json!({"role":"assistant","content":text}));
             messages.push(json!({"role":"user","content":feedback}));
         }

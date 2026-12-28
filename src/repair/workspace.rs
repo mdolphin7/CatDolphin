@@ -526,6 +526,7 @@ mod tests {
             goal: "fix".into(),
             plan_stdin: false,
             also: Vec::new(),
+            compact_repeats: false,
             record_experience: false,
             verify_pair: false,
             integration: None,
