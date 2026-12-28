@@ -18,6 +18,8 @@ struct Row {
     excerpt: String,
     matched: bool,
     cited: bool,
+    #[serde(skip)]
+    simple_prefix: bool,
 }
 
 fn focus(question: &str) -> Option<&str> {
@@ -116,6 +118,8 @@ async fn search_at(root: &Path, term: &str, base: &str, remaining: &mut usize) -
     // Parse NUL-delimited fields before looking for line breaks in source text.
     let mut rest = raw.as_str();
     let prefix = format!("{base}:");
+    let mut previous = None;
+    let mut simple_prefix = false;
     while !rest.is_empty() {
         rest = rest.strip_prefix("--\n").unwrap_or(rest);
         let (name, fields) = rest.split_once('\0').ok_or("invalid Git path")?;
@@ -127,6 +131,12 @@ async fn search_at(root: &Path, term: &str, base: &str, remaining: &mut usize) -
             .split_once('\n')
             .ok_or("missing Git record boundary")?;
         rest = tail;
+        // Remember gaps before dropping blank context. A strict caller question
+        // cannot establish lexical context from a grep window mid-file.
+        let line: usize = number.parse()?;
+        simple_prefix = (line == 1 || (simple_prefix && previous == Some((path, line - 1))))
+            && !text.contains(['\'', '"', '\\']);
+        previous = Some((path, line));
         if path.split('/').any(|part| part.starts_with('.')) || text.trim().is_empty() {
             continue;
         }
@@ -138,7 +148,8 @@ async fn search_at(root: &Path, term: &str, base: &str, remaining: &mut usize) -
         }
         rows.push(Row {
             path: path.into(),
-            line: number.parse()?,
+            line,
+            simple_prefix,
             excerpt: text.trim_end_matches('\r').into(),
             matched: text.contains(term),
             cited: false,
@@ -352,6 +363,7 @@ mod tests {
             path: path.into(),
             line,
             excerpt: text.into(),
+            simple_prefix: true,
             matched: true,
             cited: false,
         }

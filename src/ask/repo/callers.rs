@@ -35,9 +35,9 @@ fn local_call(group: &[Row], index: usize, body: &Row, alias: &str) -> bool {
         && single_use(group, &import.path, import.line, alias)
 }
 
-fn single_use(rows: &[Row], file: &str, import: usize, name: &str) -> bool {
+fn single_use(rows: &[Row], file: &str, excluded: usize, name: &str) -> bool {
     rows.iter()
-        .filter(|r| r.path == file && r.line != import)
+        .filter(|r| r.path == file && r.line != excluded)
         .flat_map(|r| {
             r.excerpt
                 .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
@@ -107,7 +107,10 @@ impl Trace {
                 .iter()
                 .filter(|r| r.path.ends_with(".py") && r.excerpt.starts_with(&prefix));
             let def = defs.next()?;
-            if defs.next().is_some() || !def.excerpt.trim_end().ends_with("):") {
+            if defs.next().is_some()
+                || !single_use(rows, &def.path, 0, name)
+                || !def.excerpt.trim_end().ends_with("):")
+            {
                 return None;
             }
             let index = rows
@@ -115,7 +118,7 @@ impl Trace {
                 .position(|r| r.path == def.path && r.line == def.line + 1)?;
             let body = &rows[index].excerpt;
             let value = body.trim_start().strip_prefix("return ")?;
-            if !body.starts_with([' ', '\t']) || !simple_line(value) {
+            if !rows[index].simple_prefix || !body.starts_with([' ', '\t']) || !simple_line(value) {
                 return None;
             }
             if name == &first.callee {
@@ -126,7 +129,7 @@ impl Trace {
         let target = rows
             .iter()
             .position(|r| r.path == test.test && r.line == test.assertion_line)?;
-        if source == target || !simple_line(&rows[target].excerpt) {
+        if source == target || !rows[target].simple_prefix || !simple_line(&rows[target].excerpt) {
             return None;
         }
         Some([source, target])
@@ -283,6 +286,7 @@ mod tests {
                     excerpt: line.into(),
                     matched: line.contains("scale"),
                     cited: false,
+                    simple_prefix: true,
                 });
             }
         }
