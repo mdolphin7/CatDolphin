@@ -20,6 +20,8 @@ The viewer matches each reference against the preview, including its exact origi
 
 Use only synthetic UTF-8 JSON files up to 64 KiB each. The viewer rejects unsafe paths, bidirectional override characters and malformed line records. Files are read in the tab without uploads or persistent storage. **Clear** removes the displayed review. The exported files still exist on disk. The viewer cannot authenticate a commit, verify a model's claims, run tests or apply changes.
 
+For an independent check on simple assignments, choose [Compare changed literals](phase-41.md).
+
 ## Checks
 
 WebKit loaded three preview and answer pairs from the [offline interface comparison](phase-38.md). All 12 citations matched the selected previews. Tests at 1,230, 375 and 320 CSS pixels covered two-column and stacked layouts, citation focus, preview-only mode, mismatched commits, literal rendering of HTML-like input and clearing. The temporary loopback host received only the page and static asset requests. No additional inference or manual answer correction was needed.
