@@ -1,11 +1,14 @@
 """CLI tests with one synthetic project and an explicitly supplied plan."""
 import json
 import os
+import select
 import signal
 import socket
+import sqlite3
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 
 from evals.fixture import STALL, model_server
@@ -162,7 +165,8 @@ class PlanTest(unittest.TestCase):
             self.commit()
             yield dict(line=2, replacement='return x + 2')
         with model_server(edits()) as port:
-            out = self.invoke(self.plan, 'hour', port, ['--also', 'step'])
+            out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--record-experience'])
+        self.assertFalse(self.experience()['batches'])
         self.assertTrue(out.returncode and not out.stdout)
         self.assertIn('HEAD changed', out.stderr)
         status = json.loads(subprocess.check_output(self.cli+['status'], timeout=5))
@@ -174,7 +178,7 @@ class PlanTest(unittest.TestCase):
             listener.bind(('127.0.0.1', 0))
             listener.listen()
             listener.settimeout(10)
-            command = self.cli + ['repair', 'hour', '--also', 'step', '--repo', self.root,
+            command = self.cli + ['repair', 'hour', '--also', 'step', '--record-experience', '--repo', self.root,
                                   '--plan-stdin', '--model', 'fixture', '--port', str(listener.getsockname()[1])]
             with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True) as child:
@@ -197,6 +201,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual([t['state'] for t in report['tasks']], ['cancelled'])
         status = json.loads(subprocess.check_output(self.cli+['status'], timeout=5))
         self.assertEqual([r['state'] for r in status['runs']], ['cancelled', 'cancelled'])
+        self.assertFalse(self.experience()['batches'])
 
     def test_batch_timeout_preserves_usage_and_next_deadline(self):
         with model_server([STALL, dict(line=2, replacement='return x + 2')]) as port:
@@ -500,3 +505,152 @@ class PlanTest(unittest.TestCase):
                 self.assertTrue(out.returncode and not out.stdout)
                 self.assertEqual(len(requests), 1, out.stderr)
                 self.assertIn(f'"line":{line},', requests[0]['messages'][0]['content'])
+
+    def experience(self, *options):
+        return json.loads(subprocess.check_output(
+            self.cli + ['experience', '--repo', self.root, *options], timeout=5))
+
+    def test_experience_only_tracks_delivered_opted_in_batches(self):
+        self.assertNotEqual(self.invoke(self.plan, extra=['--record-experience']).returncode, 0)
+        hour = dict(line=2, replacement='return (x + 1) % 24')
+        step = dict(line=2, replacement='return x + 2')
+        args = ['--also', 'step']
+        with model_server([hour, step]) as port:
+            self.assertEqual(self.invoke(self.plan, 'hour', port, args).returncode, 0)
+        self.assertFalse(self.experience()['batches'])
+        args.append('--record-experience')
+        with model_server([{}, hour, {}, {}]) as port:
+            out = self.invoke(self.plan, 'hour', port, args)
+        self.assertNotEqual(out.returncode, 0)
+        report = json.loads(out.stdout)
+        history = self.experience()
+        self.assertEqual(history['batches'], [report['run_id']])
+        self.assertEqual(history['usage'], report['usage'])
+        self.assertEqual((history['succeeded'], history['failed'], history['retries']), (1, 1, 2))
+        self.assertEqual((history['recovered_after_retry'], history['failed_after_retry']), (1, 1))
+        with model_server([hour, step], report_usage=False) as port:
+            out = self.invoke(self.plan, 'hour', port, args)
+        self.assertNotEqual(out.returncode, 0)
+        history = self.experience()
+        self.assertEqual(history['batches'], [json.loads(out.stdout)['run_id'], report['run_id']])
+        self.assertEqual(history['usage']['calls'], 4)
+        self.assertEqual(history['usage']['unreported_calls'], 2)
+        self.assertEqual(history['failed'], 3)
+        self.assertTrue(self.experience('--clear')['deleted'])
+        self.assertFalse(self.experience()['batches'])
+        ledger = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+        self.assertEqual(ledger['totals']['calls'], 6)
+        self.assertEqual(ledger['totals']['unreported_calls'], 2)
+        self.assertEqual(ledger['active'], 0)
+
+    def test_interrupt_final_revision_check_excludes_experience(self):
+        config = self.root/'.git/config'
+        saved = config.read_bytes()
+
+        def replies():
+            yield dict(line=2, replacement='return (x + 1) % 24')
+            # The last invalid edit has no replay. The next Git read is the final guard.
+            config.unlink()
+            os.mkfifo(config)
+            yield {}
+
+        with model_server(replies()) as port:
+            command = self.cli + ['repair', 'hour', '--also', 'step', '--record-experience',
+                                  '--repo', self.root, '--plan-stdin', '--attempts', '1',
+                                  '--model', 'fixture', '--port', str(port)]
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as child:
+                try:
+                    child.stdin.write(json.dumps(self.plan))
+                    child.stdin.close()
+                    child.stdin = None
+                    deadline = time.monotonic() + 8
+                    while True:
+                        self.assertLess(time.monotonic(), deadline)
+                        if config.is_fifo():
+                            try:
+                                fd = os.open(config, os.O_WRONLY | os.O_NONBLOCK)
+                            except OSError:
+                                pass
+                            else:
+                                break
+                        time.sleep(0.01)
+                    with os.fdopen(fd, 'wb', buffering=0) as pipe:
+                        pipe.write(saved)
+                        config.unlink()
+                        config.write_bytes(saved)
+                        child.send_signal(signal.SIGINT)
+                    out, _ = child.communicate(timeout=8)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        self.assertTrue(child.returncode and not out)
+        self.assertFalse(self.experience()['batches'])
+        ledger = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+        self.assertEqual(ledger['runs'][0]['state'], 'cancelled')
+        self.assertEqual(ledger['active'], 0)
+        self.assertEqual(ledger['totals']['calls'], 2)
+
+    def test_cancel_during_delivery_or_history_lock_and_closed_stdout(self):
+        edits = [dict(line=2, replacement='return (x + 1) % 24'), dict(line=2, replacement='return x + 2')]
+        db = self.root.parent/'ledger'
+        with model_server(edits * 3) as port:
+            command = self.cli + ['repair', 'hour', '--also', 'step', '--record-experience',
+                                  '--repo', self.root, '--plan-stdin', '--model', 'fixture', '--port', str(port)]
+            for index, phase in enumerate(['delivery', 'closed', 'lock'], 1):
+                with self.subTest(phase=phase):
+                    reader, writer = os.pipe()
+                    try:
+                        if phase == 'closed':
+                            os.close(reader)
+                            reader = None
+                        else:
+                            os.set_blocking(writer, False)
+                            size = 0
+                            try:
+                                while True:
+                                    size += os.write(writer, b'x' * 4096)
+                            except BlockingIOError:
+                                os.set_blocking(writer, True)
+                        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=writer,
+                                              stderr=subprocess.PIPE, text=True) as child:
+                            child.stdin.write(json.dumps(self.plan))
+                            child.stdin.close()
+                            child.stdin = None
+                            if reader is not None:
+                                deadline = time.monotonic() + 10
+                                while True:
+                                    self.assertLess(time.monotonic(), deadline)
+                                    time.sleep(0.03)
+                                    status = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+                                    if len(status['runs']) == index * 3 and status['active'] == 1:
+                                        break
+                                time.sleep(0.15)
+                                lock = sqlite3.connect(db)
+                                try:
+                                    if phase == 'lock':
+                                        lock.execute('BEGIN IMMEDIATE')
+                                    else:
+                                        child.send_signal(signal.SIGINT)
+                                        time.sleep(0.1)
+                                    while size:
+                                        size -= len(os.read(reader, size))
+                                    if phase == 'lock':
+                                        self.assertTrue(select.select([reader], [], [], 4)[0])
+                                        self.assertTrue(os.read(reader, 4096))
+                                        time.sleep(0.1)
+                                        child.send_signal(signal.SIGINT)
+                                        time.sleep(0.1)
+                                finally:
+                                    lock.close()
+                            child.communicate(timeout=8)
+                    finally:
+                        os.close(writer)
+                        if reader is not None:
+                            os.close(reader)
+                    self.assertNotEqual(child.returncode, 0)
+                    ledger = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+                    self.assertEqual(ledger['runs'][-3]['state'], 'failed' if phase == 'closed' else 'cancelled')
+                    self.assertEqual(ledger['active'], 0)
+                    self.assertEqual(ledger['totals']['calls'], index * 2)
+                    self.assertFalse(self.experience()['batches'])

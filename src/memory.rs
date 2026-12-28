@@ -48,6 +48,15 @@ impl MemoryKey {
         Ok(key)
     }
 
+    pub(crate) fn repairs(project: &Path) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(project_path(project)?.as_bytes());
+        Ok(Self {
+            project: format!("repairs-v1:{digest:x}"),
+            name: "batches".into(),
+        })
+    }
+
     /// Return the approved target so callers need not reopen the original symlink.
     pub fn resolve_source(&self, file: &Path) -> Result<PathBuf> {
         let target = file
@@ -63,7 +72,9 @@ impl MemoryKey {
 impl Ledger {
     pub fn remember(&mut self, key: &MemoryKey, note: &str) -> Result<()> {
         check_text(note)?;
-        Self::write_note(self.notes_transaction()?, key, note)
+        let tx = self.notes_transaction()?;
+        Self::write_note(&tx, key, note)?;
+        Ok(tx.commit()?)
     }
 
     pub(crate) fn notes_transaction(&mut self) -> Result<rusqlite::Transaction<'_>> {
@@ -74,13 +85,16 @@ impl Ledger {
         Ok(tx)
     }
 
-    fn write_note(tx: rusqlite::Transaction<'_>, key: &MemoryKey, note: &str) -> Result<()> {
+    pub(crate) fn write_note(
+        tx: &rusqlite::Transaction<'_>,
+        key: &MemoryKey,
+        note: &str,
+    ) -> Result<()> {
         tx.execute(
             "INSERT INTO notes(project,name,note) VALUES(?,?,?)
                     ON CONFLICT(project,name) DO UPDATE SET note=excluded.note",
             params![key.project, key.name, note],
         )?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -99,7 +113,8 @@ impl Ledger {
         if let Some(id) = completed_run {
             Self::finish_in(&tx, id, super::Outcome::Succeeded, None)?;
         }
-        Self::write_note(tx, key, &updated)
+        Self::write_note(&tx, key, &updated)?;
+        Ok(tx.commit()?)
     }
 
     pub fn recall(&self, key: &MemoryKey) -> Result<Option<String>> {
@@ -109,7 +124,7 @@ impl Ledger {
         Self::read_note(&self.0, key)
     }
 
-    fn read_note(db: &rusqlite::Connection, key: &MemoryKey) -> Result<Option<String>> {
+    pub(crate) fn read_note(db: &rusqlite::Connection, key: &MemoryKey) -> Result<Option<String>> {
         let note: Option<String> = db
             .query_row(
                 "SELECT note FROM notes WHERE project=? AND name=?",

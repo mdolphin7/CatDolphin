@@ -429,6 +429,7 @@ mod tests {
             goal: "fix".into(),
             plan_stdin: false,
             also: Vec::new(),
+            record_experience: false,
             symbol: None,
             holdout_modules: Vec::new(),
             shared_modules: Vec::new(),
