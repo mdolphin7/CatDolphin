@@ -110,6 +110,28 @@ fn is_return(s: &str) -> bool {
         .is_some_and(|tail| !tail.starts_with(|c: char| c == '_' || c.is_alphanumeric()))
 }
 
+// Sorted, zero-based replacements. Merge touching contexts without exporting gaps.
+fn render_patch(path: &str, lines: &[&str], edits: &[(usize, &str)]) -> String {
+    let mut patch = format!("--- a/{path}\n+++ b/{path}\n");
+    for group in edits.chunk_by(|a, b| b.0 - a.0 <= 2 * PATCH_CONTEXT + 1) {
+        let start = group[0].0.saturating_sub(PATCH_CONTEXT);
+        let end = (group[group.len() - 1].0 + 1 + PATCH_CONTEXT).min(lines.len());
+        let span = start..end;
+        let n = span.start + 1;
+        let count = span.len();
+        patch.push_str(&format!("@@ -{n},{count} +{n},{count} @@\n"));
+        for i in span {
+            let old = lines[i];
+            if let Some((_, new)) = group.iter().find(|(index, _)| *index == i) {
+                patch.push_str(&format!("-{old}\n+{new}\n"));
+            } else {
+                patch.push_str(&format!(" {old}\n"));
+            }
+        }
+    }
+    patch
+}
+
 impl<'a> Project<'a> {
     pub async fn load(spec: &'a Repair) -> Result<Self> {
         if !spec.repo.join(".git").exists() {
@@ -274,22 +296,32 @@ impl<'a> Project<'a> {
         {
             return None;
         }
-        let path = &self.file;
-        let start = i.saturating_sub(PATCH_CONTEXT);
-        let end = (i + 1 + PATCH_CONTEXT).min(lines.len());
-        let n = start + 1;
-        let count = end - start;
-        let mut patch = format!("--- a/{path}\n+++ b/{path}\n@@ -{n},{count} +{n},{count} @@\n");
-        for (j, line) in lines[start..end].iter().enumerate() {
-            if start + j == i {
-                patch.push_str(&format!("-{old}\n+{new}\n"));
-            } else {
-                patch.push_str(&format!(" {line}\n"));
-            }
-        }
+        let patch = render_patch(&self.file, &lines, &[(i, &new)]);
         lines[i] = &new;
         Some((patch, lines.join("\n") + "\n", e.line))
     }
+    pub(super) async fn combined_patch(
+        &self,
+        expected: &str,
+        mut positions: [usize; 2],
+    ) -> Result<String> {
+        positions.sort_unstable();
+        let lines: Vec<_> = self.source.lines().collect();
+        let final_lines: Vec<_> = expected.lines().collect();
+        if positions[0] == 0
+            || positions[0] == positions[1]
+            || positions[1] > lines.len()
+            || lines.len() != final_lines.len()
+        {
+            return Err("invalid combined edit positions".into());
+        }
+        let edits = positions.map(|n| (n - 1, final_lines[n - 1]));
+        let patch = render_patch(&self.file, &lines, &edits);
+        // Replaying on the unmodified snapshot must reproduce the exact tested bytes.
+        self.stage(Some((&patch, expected, positions[0]))).await?;
+        Ok(patch)
+    }
+
     async fn stage(
         &self,
         candidate: Option<(&str, &str, usize)>,
@@ -421,6 +453,17 @@ fn sandbox(_root: &Path) -> Result<Command> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patch_merges_touching_hunks_but_omits_even_a_single_gap_line() {
+        let lines = ["one", "2", "3", "4", "gap", "6", "7", "8", "nine"];
+        let touching = render_patch("a.py", &lines, &[(0, "a"), (7, "b")]);
+        assert!(touching.contains("@@ -1,9 +1,9 @@\n-one\n+a\n"));
+        let separate = render_patch("a.py", &lines, &[(0, "a"), (8, "b")]);
+        assert!(!separate.contains("gap"));
+        assert!(separate.contains("@@ -1,4 +1,4 @@"));
+        assert!(separate.contains("@@ -6,4 +6,4 @@"));
+    }
 
     #[tokio::test]
     async fn replay_only_changes_the_selected_blob_in_a_fresh_directory() -> Result<()> {
