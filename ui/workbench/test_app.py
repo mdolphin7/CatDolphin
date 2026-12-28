@@ -68,7 +68,7 @@ class LocalTest(WorkbenchTest):
         self.request('/tasks',valid,403,Origin='http://example.invalid')
         self.request('/tasks',valid,403,Host='example.invalid')
         self.request('/tasks',valid,415,**{'Content-Type':'text/plain'})
-        self.request('/tasks',' '*2049,413)
+        self.request('/tasks', '', 413, **{'Content-Length': '2049'})
         self.request('/tasks',valid[:-1]+',"text":"reply 2"}',400)
         self.request('/tasks',valid[:-1]+',"project":"elsewhere"}',400)
         self.assertEqual(self.request('/runs'),[])
@@ -199,7 +199,8 @@ class QuestionTest(WorkbenchTest):
                      dict(valid, question='x\0'), dict(valid, question='猫'*1400),
                      *[dict(valid, files=v) for v in [[], [''], ['x']*5, 'abc', [None], ['x'*65537]]]]:
             self.request('/ask', json.dumps(data), 400)
-        self.request('/ask', ' '*524289, 413)
+        # The server rejects oversized headers before reading the body.
+        self.request('/ask', '', 413, **{'Content-Length': '524289'})
         self.assertEqual(self.server.session.remaining, 100)
 
     def test_cli_is_bounded_and_cleans_up(self):
