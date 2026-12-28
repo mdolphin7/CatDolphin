@@ -106,6 +106,12 @@ enum Command {
     Worker,
     /// Ask about selected files or a trusted Git snapshot with checked citations.
     Ask(ask::Ask),
+    /// Locate a literal and candidate Python tests at HEAD. JSON only, no model or ledger.
+    Locate {
+        literal: String,
+        #[arg(long)]
+        repo: PathBuf,
+    },
     /// Learn a setting from three explicit JSON source strings using a loopback model.
     Teach(ask::Teach),
     /// Reproduce a failing Python test at HEAD and emit a verified patch.
@@ -293,6 +299,9 @@ fn read_input(limit: u64, too_large: &'static str) -> CliResult<String> {
 }
 
 fn run(cli: Cli) -> CliResult<()> {
+    if let Command::Locate { repo, literal } = &cli.command {
+        return ask::locate(repo, literal);
+    }
     if matches!(cli.command, Command::Worker) {
         return dispatch::worker();
     }
@@ -321,7 +330,7 @@ fn run(cli: Cli) -> CliResult<()> {
     }
     let mut ledger = Ledger::open(path)?;
     let result = match cli.command {
-        Command::Worker => unreachable!("worker returns before ledger setup"),
+        Command::Worker | Command::Locate { .. } => unreachable!("handled before ledger setup"),
         Command::Teach(teach) => {
             let receipt = teach.execute(&mut ledger)?;
             output::publish(format!("{receipt}\n").into_bytes(), ())?;

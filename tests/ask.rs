@@ -2319,7 +2319,11 @@ fn repository_question_pins_committed_evidence_and_separates_context_from_citati
         "def page_count(n):\n    if n > 0:\n        return n // 25\n",
     )
     .unwrap();
-    fs::write(root.join("c.py"), "assert page_count(26) == 2").unwrap();
+    fs::write(
+        root.join("test_c.py"),
+        "from b import page_count\nassert page_count(26) == 2",
+    )
+    .unwrap();
     fs::write(root.join("note.txt"), "page_count excluded").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink("page_count", root.join("alias.py")).unwrap();
@@ -2337,6 +2341,29 @@ fn repository_question_pins_committed_evidence_and_separates_context_from_citati
     fs::write(root.join("b.py"), "page_count dirty").unwrap();
     fs::write(root.join("d.py"), "page_count untracked").unwrap();
     let db = dir.path().join("ledger");
+    let located = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .env("CATD_DB", &db)
+        .args(["locate", "page_count", "--repo", "."])
+        .output()
+        .unwrap();
+    assert!(located.status.success() && !db.exists());
+    let located: Value = serde_json::from_slice(&located.stdout).unwrap();
+    assert_eq!(located["base"], head);
+    assert_eq!(located["candidates_truncated"], false);
+    assert_eq!(
+        located["candidates"],
+        json!([{
+            "file":"b.py", "definition_line":1, "test":"test_c.py", "import_line":1,"assertion_line":2
+        }])
+    );
+    assert!(
+        located["retrieved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["cited"] == false)
+    );
     for (question, args) in [
         ("no identifiable term", vec![]),
         ("missing_symbol", vec![]),
@@ -2368,7 +2395,7 @@ fn repository_question_pins_committed_evidence_and_separates_context_from_citati
         let (port, server) = serve(
             vec![
                 reply(first),
-                reply(json!({"action":"answer","text":"floor division","lines":[4,5]})),
+                reply(json!({"action":"answer","text":"floor division","lines":[4,6]})),
             ],
             root.join("b.py"),
             None,
@@ -2408,7 +2435,8 @@ fn repository_question_pins_committed_evidence_and_separates_context_from_citati
                     .to_string()
                     .contains("b.py:3 |         return n // 25")
             );
-            assert_eq!(rows.len(), 5);
+            assert_eq!(rows.len(), 6);
+            assert_eq!(result["candidates"], located["candidates"]);
             assert_eq!(rows[0]["path"], "a caller.py");
             assert_eq!(rows[0]["cited"], false);
             assert_eq!(rows[0]["matched"], true);
@@ -2416,7 +2444,8 @@ fn repository_question_pins_committed_evidence_and_separates_context_from_citati
                 rows[3],
                 json!({"path":"b.py","line":3,"excerpt":"        return n // 25","matched":false,"cited":true})
             );
-            assert_eq!(rows[4]["cited"], true);
+            assert_eq!(rows[4]["cited"], false);
+            assert_eq!(rows[5]["cited"], true);
         } else {
             assert!(output.stdout.is_empty());
             assert!(String::from_utf8_lossy(&output.stderr).contains("citation was not observed"));
