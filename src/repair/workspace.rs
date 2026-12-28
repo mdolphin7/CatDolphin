@@ -18,6 +18,7 @@ pub(super) struct Project<'a> {
     pub test: String,
     pub source: String,
     pub tests: String,
+    modules: Vec<(String, String)>,
     pub candidate_checks: u32,
 }
 
@@ -160,6 +161,7 @@ impl<'a> Project<'a> {
             base,
             source,
             tests,
+            modules: Vec::new(),
             candidate_checks: 0,
         })
     }
@@ -177,7 +179,12 @@ impl<'a> Project<'a> {
         if tests == self.tests {
             return Err("holdout duplicates the visible tests".into());
         }
-        // Only the source and this suite enter its staging directory.
+        // Resolve dependencies once, only for this independent suite.
+        let mut modules = Vec::new();
+        for name in &self.spec.holdout_modules {
+            let text = read_blob(&self.spec.repo, &self.base, name).await?;
+            modules.push((name.clone(), text));
+        }
         let mut suite = Self {
             spec: self.spec,
             base: self.base.clone(),
@@ -185,6 +192,7 @@ impl<'a> Project<'a> {
             source: self.source.clone(),
             test: path.clone(),
             tests,
+            modules,
             candidate_checks: 0,
         };
         let original = suite.verify(None).await?;
@@ -256,7 +264,10 @@ impl<'a> Project<'a> {
     ) -> Result<(tempfile::TempDir, usize)> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
-        for (name, text) in [(&self.file, &self.source), (&self.test, &self.tests)] {
+        for (name, text) in [(&self.file, &self.source), (&self.test, &self.tests)]
+            .into_iter()
+            .chain(self.modules.iter().map(|(name, text)| (name, text)))
+        {
             let path = root.join(name);
             fs::create_dir_all(path.parent().ok_or("invalid path")?)?;
             fs::write(path, text)?;
@@ -269,6 +280,9 @@ impl<'a> Project<'a> {
             fs::remove_file(diff)?;
             if fs::read_to_string(root.join(&self.file))? != expected
                 || fs::read_to_string(root.join(&self.test))? != self.tests
+                || self.modules.iter().any(|(name, text)| {
+                    fs::read(root.join(name)).as_deref().ok() != Some(text.as_bytes())
+                })
             {
                 return Err("patch replay mismatch".into());
             }
@@ -283,6 +297,8 @@ impl<'a> Project<'a> {
         // Both runs consume and close it before importing any project code.
         let mut original = tempfile::tempfile()?;
         writeln!(original, "{line}")?;
+        let paths: Vec<_> = self.modules.iter().map(|(name, _)| name).collect();
+        writeln!(original, "{}", serde_json::to_string(&paths)?)?;
         original.write_all(self.source.as_bytes())?;
         original.rewind()?;
         let mut cmd = sandbox(&root)?;
@@ -379,6 +395,7 @@ mod tests {
             plan_stdin: false,
             also: Vec::new(),
             symbol: None,
+            holdout_modules: Vec::new(),
             repo: root.into(),
             file: None,
             test: None,
@@ -440,6 +457,7 @@ mod tests {
                 base: project.base.clone(),
                 source: project.source.clone(),
                 tests: project.tests.clone(),
+                modules: Vec::new(),
                 candidate_checks: 0,
             };
             let (diff, text, line) = nested

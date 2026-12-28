@@ -21,6 +21,8 @@ pub struct Repair {
     also: Vec<String>,
     #[arg(skip)]
     symbol: Option<String>,
+    #[arg(skip)]
+    holdout_modules: Vec<String>,
     /// Trusted Git repository root. Only committed files at HEAD are used.
     #[arg(long, default_value = ".")]
     repo: PathBuf,

@@ -271,3 +271,81 @@ class PlanTest(unittest.TestCase):
         out = subprocess.run(command, capture_output=True, timeout=15)
         self.assertTrue(out.returncode and not out.stdout)
         self.assertFalse((self.root.parent/'ledger').exists())
+
+    def test_downstream_modules_reject_overfit_and_stay_private(self):
+        # Both suites must remain isolated even during a batch retry.
+        for name in ['hour', 'step']:
+            test = self.root/f'test_{name}.py'
+            test.write_text('from pathlib import Path\nassert len(list(Path(".").rglob("*.py"))) == 2\n' + test.read_text())
+        path = self.root/'private_lib'
+        path.mkdir()
+        (path/'rate.py').write_text('from hour import next_hour\ndef quote(x):\n    return next_hour(x) * 7\n')
+        (path/'cart.py').write_text('from private_lib.rate import quote\ndef charge(x):\n    return quote(x) + 3\n')
+        (self.root/'private_hour.py').write_text(
+            'from private_lib.cart import charge\nimport unittest\nclass Downstream(unittest.TestCase):\n'
+            '    def test_private_marker(self):\n        self.assertEqual(charge(4), 38)\n')
+        self.plan['base'] = self.commit()
+        (path/'cart.py').write_text('dirty checkout\n')
+        first = self.plan['tasks'][0]
+        unapproved = self.invoke(self.plan)
+        self.assertTrue(unapproved.returncode and not unapproved.stdout)
+        self.assertIn('holdout baseline', unapproved.stderr)
+        first['holdout_modules'] = ['private_lib/rate.py', 'private_lib/cart.py']
+        edits = [dict(line=2, replacement='return 0'), dict(line=2, replacement='return (x + 1) % 24'),
+                 dict(line=2, replacement='return x + 2')]
+        requests = []
+        with model_server(edits, requests=requests) as port:
+            out = self.invoke(self.plan, 'hour', port, ['--also', 'step'])
+        self.assertEqual(out.returncode, 0, out.stderr)
+        report = json.loads(out.stdout)
+        task = report['tasks'][0]
+        self.assertEqual(task['attempt_outcomes'], ['independent_failed', 'verified'])
+        self.assertEqual(task['receipt']['holdout_checks'], 2)
+        self.assertEqual(report['usage']['calls'], 3)
+        self.assertEqual(report['succeeded'], 2)
+        self.assertEqual(len(requests), 3)
+        for marker in ['private_lib', 'charge(', 'quote(', 'private_marker', 'Downstream']:
+            self.assertNotIn(marker, json.dumps(requests) + out.stdout + out.stderr)
+        self.assertEqual((path/'cart.py').read_text(), 'dirty checkout\n')
+        self.assertEqual(git(self.root, 'status', '--porcelain'), 'M private_lib/cart.py')
+
+    def test_holdout_modules_validate_the_whole_plan_before_dispatch(self):
+        for paths in [['../x.py'], ['/x.py'], ['bad.name.py'], ['hour.py'], ['TEST_hour.py'],
+                      ['private_step.py'], ['src/step.py'], ['hour/__init__.py'], ['x.py', 'X.py'],
+                      ['x.py', 'src/x/__init__.py'], [f'm{i}.py' for i in range(5)]]:
+            self.plan['tasks'][1]['holdout_modules'] = paths
+            out = self.invoke(self.plan)
+            self.assertTrue(out.returncode and not out.stdout, paths)
+        self.assertFalse(json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))['runs'])
+
+    def test_only_loaded_regular_pinned_holdout_modules_are_accepted(self):
+        (self.root/'unused.py').write_text('value = 1\n')
+        (self.root/'large.py').write_text('#' * 16385)
+        (self.root/'link.py').symlink_to('unused.py')
+        (self.root/'tool.py').write_text('value = 1\n')
+        (self.root/'tool.py').chmod(0o755)
+        self.plan['base'] = self.commit()
+        (self.root/'untracked.py').write_text('value = 2\n')
+        for module in ['unused.py', 'large.py', 'link.py', 'tool.py', 'untracked.py']:
+            self.plan['tasks'][0]['holdout_modules'] = [module]
+            out = self.invoke(self.plan)
+            self.assertTrue(out.returncode and not out.stdout, module)
+        ledger = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+        self.assertEqual(ledger['totals']['calls'] + ledger['totals']['unreported_calls'], 0)
+        self.assertEqual(ledger['active'], 0)
+
+    def test_candidate_cannot_skip_a_dependency_loaded_at_baseline(self):
+        (self.root/'downstream.py').write_text('value = 1\n')
+        (self.root/'private_hour.py').write_text(
+            'from hour import next_hour\nimport unittest\n'
+            'if next_hour(23) == 24:\n    import downstream\n'
+            'class Checks(unittest.TestCase):\n    def test_value(self):\n'
+            '        self.assertEqual(next_hour(4), 5)\n')
+        self.plan['base'] = self.commit()
+        self.plan['tasks'][0]['holdout_modules'] = ['downstream.py']
+        with model_server([dict(line=2, replacement='return (x + 1) % 24')]) as port:
+            out = self.invoke(self.plan, port=port)
+        self.assertTrue(out.returncode and not out.stdout)
+        ledger = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+        self.assertEqual(ledger['totals']['calls'], 1)
+        self.assertEqual(ledger['runs'][0]['state'], 'failed')
