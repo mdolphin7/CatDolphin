@@ -108,6 +108,107 @@ async fn search(root: &Path, term: &str) -> Result<(String, Vec<Row>)> {
     Ok((base, rows))
 }
 
+#[derive(Serialize)]
+struct Candidate {
+    file: String,
+    definition_line: usize,
+    test: String,
+    import_line: usize,
+    assertion_line: usize,
+}
+
+fn identifier(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+// Only link visible lexical evidence. Never use a link as permission to execute a test.
+fn candidates(rows: &[Row], name: &str) -> (Vec<Candidate>, bool) {
+    let mut links = Vec::new();
+    if !identifier(name) {
+        return (links, false);
+    }
+    let definition = format!("def {name}(");
+    let suffix = format!(" import {name}");
+    let assertions = [
+        format!("assert {name}("),
+        format!("self.assertEqual({name}("),
+    ];
+    // Git groups hits by file. Only consider assertions after the import in that file.
+    for group in rows.chunk_by(|a, b| a.path == b.path) {
+        let test = &group[0].path;
+        let leaf = test.rsplit('/').next().unwrap_or_default();
+        if !leaf.ends_with(".py") || !(leaf.starts_with("test_") || leaf.ends_with("_test.py")) {
+            continue;
+        }
+        for import in group {
+            let Some(module) = import
+                .excerpt
+                .trim_end()
+                .strip_prefix("from ")
+                .and_then(|s| s.strip_suffix(&suffix))
+            else {
+                continue;
+            };
+            if !module.split('.').all(identifier) {
+                continue;
+            }
+            let Some(call) = group.iter().find(|row| {
+                row.line > import.line
+                    && assertions
+                        .iter()
+                        .any(|start| row.excerpt.trim_start().starts_with(start))
+            }) else {
+                continue;
+            };
+            let stem = module.replace('.', "/");
+            let paths = [
+                format!("{stem}.py"),
+                format!("src/{stem}.py"),
+                format!("{stem}/__init__.py"),
+                format!("src/{stem}/__init__.py"),
+            ];
+            for row in rows.iter().filter(|r| {
+                r.path != *test && paths.contains(&r.path) && r.excerpt.starts_with(&definition)
+            }) {
+                if links.len() == 32 {
+                    return (links, true);
+                }
+                links.push(Candidate {
+                    file: row.path.clone(),
+                    definition_line: row.line,
+                    test: test.clone(),
+                    import_line: import.line,
+                    assertion_line: call.line,
+                });
+            }
+        }
+    }
+    (links, false)
+}
+
+fn lookup(root: &Path, term: &str) -> Result<(String, Vec<Row>)> {
+    if term.trim().is_empty() || term.len() > 256 || term.chars().any(char::is_control) {
+        return Err("invalid search focus".into());
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(10), search(root, term))
+            .await
+            .map_err(|_| "repository search timed out")?
+    })
+}
+
+pub(crate) fn locate(root: &Path, term: &str) -> Result<()> {
+    let (base, rows) = lookup(root, term)?;
+    let (links, truncated) = candidates(&rows, term);
+    crate::publish_json(&json!({
+        "base":base, "retrieved":rows, "candidates":links, "candidates_truncated":truncated,
+    }))
+}
+
 pub(super) fn ask(
     root: &Path,
     literal: Option<&str>,
@@ -117,18 +218,8 @@ pub(super) fn ask(
     let term = literal
         .or_else(|| focus(&query.question))
         .ok_or("supply --focus with a symbol or error")?;
-    if term.trim().is_empty() || term.len() > 256 || term.chars().any(char::is_control) {
-        return Err("invalid search focus".into());
-    }
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let (base, mut rows) = rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(10), search(root, term))
-            .await
-            .map_err(|_| "repository search timed out")?
-    })?;
-    drop(rt);
+    let (base, mut rows) = lookup(root, term)?;
+    let (links, truncated) = candidates(&rows, term);
     let context = rows
         .iter()
         .map(|r| format!("{}:{} | {}", r.path, r.line, r.excerpt))
@@ -150,7 +241,7 @@ pub(super) fn ask(
             crate::publish_json(&json!({
                 "run_id": id, "base": base, "steps": answer.steps,
                 "text": answer.text, "unreported_calls": answer.unreported_calls,
-                "retrieved": rows,
+                "retrieved": rows, "candidates":links, "candidates_truncated":truncated,
             }))?;
             Ok(Some(()))
         });
@@ -159,7 +250,92 @@ pub(super) fn ask(
 
 #[cfg(test)]
 mod tests {
-    use super::focus;
+    use super::{Row, candidates, focus};
+
+    fn row(path: &str, line: usize, text: &str) -> Row {
+        Row {
+            path: path.into(),
+            line,
+            excerpt: text.into(),
+            matched: true,
+            cited: false,
+        }
+    }
+
+    #[test]
+    fn pairs_require_a_direct_import_and_a_later_assertion_in_the_same_test() {
+        let mut rows = vec![
+            row("old/calc.py", 1, "def bill_total(x):"),
+            row("src/pkg/calc.py", 5, "def bill_total(x):"),
+            row("src/pkg/calc.py", 6, "    def bill_total(x):"),
+            row("pkg/calc.py", 1, "def bill_total_extra(x):"),
+            row("tests/test_old.py", 3, "    assert bill_total(7) == 10"),
+            row("tests/test_old.py", 4, "from pkg.calc import bill_total"),
+            row("tests/calc_test.py", 1, "from pkg.calc import bill_total"),
+            row("tests/calc_test.py", 2, "    # assert bill_total(7) == 10"),
+            row(
+                "tests/calc_test.py",
+                3,
+                "    assert bill_total_extra(7) == 10",
+            ),
+        ];
+        assert!(candidates(&rows, "bill_total").0.is_empty());
+        rows.push(row(
+            "tests/calc_test.py",
+            4,
+            "    self.assertEqual(bill_total(7), 10)",
+        ));
+        let (pairs, truncated) = candidates(&rows, "bill_total");
+        assert!(!truncated);
+        assert_eq!(pairs.len(), 1);
+        let pair = &pairs[0];
+        assert_eq!(pair.file, "src/pkg/calc.py");
+        assert_eq!(pair.test, "tests/calc_test.py");
+        assert_eq!(
+            (pair.definition_line, pair.import_line, pair.assertion_line),
+            (5, 1, 4)
+        );
+        rows.push(row("pkg/calc.py", 7, "def bill_total(x):"));
+        assert_eq!(candidates(&rows, "bill_total").0.len(), 2);
+        assert!(candidates(&rows, "bill_total(").0.is_empty());
+    }
+
+    #[test]
+    fn package_initializers_and_modules_remain_distinct_candidates() {
+        let mut rows = vec![
+            row("test_calc.py", 1, "from pkg.calc import bill_total"),
+            row("test_calc.py", 2, "assert bill_total(1) == 1"),
+        ];
+        let paths = [
+            "pkg/calc/__init__.py",
+            "src/pkg/calc/__init__.py",
+            "pkg/calc.py",
+            "src/pkg/calc.py",
+        ];
+        for path in paths {
+            rows.push(row(path, 3, "def bill_total(x):"));
+        }
+        let (pairs, truncated) = candidates(&rows, "bill_total");
+        assert!(!truncated);
+        assert_eq!(
+            pairs.iter().map(|p| p.file.as_str()).collect::<Vec<_>>(),
+            paths
+        );
+    }
+
+    #[test]
+    fn ambiguous_candidates_are_bounded_and_explicit() {
+        let mut rows = vec![row("lib.py", 1, "def convert(x):")];
+        for i in 0..33 {
+            let path = format!("test_{i}.py");
+            rows.push(row(&path, 1, "from lib import convert"));
+            rows.push(row(&path, 2, "assert convert(1) == 2"));
+        }
+        let (pairs, truncated) = candidates(&rows, "convert");
+        assert_eq!(pairs.len(), 32);
+        assert!(truncated);
+        assert!(!candidates(&rows[..65], "convert").1);
+    }
 
     #[test]
     fn infer_private_names_without_truncating_the_identifier() {

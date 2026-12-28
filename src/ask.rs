@@ -1,5 +1,6 @@
 //! Bounded local Q&A. The model sees numbered excerpts and cannot choose paths.
 mod repo;
+pub(crate) use repo::locate;
 mod snapshot;
 mod source;
 use crate::{CliResult as Result, finish_run, model::Session};
