@@ -1075,7 +1075,9 @@ inc(42)
 class Case(unittest.TestCase):
     @classmethod
     def setUpClass(cls): inc(43)
-    def test_inc(self): self.assertEqual(inc(2),3)
+    def test_inc(self):
+        with self.subTest(value=2):
+            self.assertEqual(inc(2),3)
     def test_isolation(self):
         with self.assertRaises(OSError):
             with open('probe', 'xb'):

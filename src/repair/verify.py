@@ -103,14 +103,22 @@ def names(suite):
 class Result(unittest.TestResult):
     failed_line = None
 
-    def addFailure(self, test_case, err):
+    def locate(self, err):
         if not self.failures:
             frame = err[2]
             while frame:
                 if os.path.realpath(frame.tb_frame.f_code.co_filename) == os.path.realpath(test):
                     self.failed_line = frame.tb_lineno
                 frame = frame.tb_next
+
+    def addFailure(self, test_case, err):
+        self.locate(err)
         super().addFailure(test_case, err)
+
+    def addSubTest(self, test_case, subtest, err):
+        if err is not None and issubclass(err[0], test_case.failureException):
+            self.locate(err)
+        super().addSubTest(test_case, subtest, err)
 
 
 ids = sorted(names(suite))
