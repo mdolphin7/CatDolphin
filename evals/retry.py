@@ -67,7 +67,7 @@ def fixture(repo, cases=None):
     return dict(root=str(repo), base=git(repo, 'rev-parse', 'HEAD'), tasks=tasks)
 
 
-def measure(cli, frozen, names, cap, options, *, evidence=None):
+def measure(cli, frozen, names, cap, options, *, evidence=None, trace=None):
     plan = json.loads(frozen)
     repo, base = Path(plan['root']), plan['base']
 
@@ -133,6 +133,9 @@ def measure(cli, frozen, names, cap, options, *, evidence=None):
                 t['attempt_outcomes'][:-1].count('repeated') for t in tasks):
             raise ValueError('inconsistent compaction count')
         summary['compacted_retries'] = folded
+    if trace is not None:
+        for task in tasks:
+            trace[task['name']] = {key: task[key] for key in ('run_id', 'elapsed_ms', 'attempt_outcomes', 'usage')}
     return summary, history['retry_limits']
 
 
