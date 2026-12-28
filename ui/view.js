@@ -101,6 +101,7 @@ function drawRecovery(batch) {
       ' · Repeated proposals: ' + repeated + ' · Recovered after a repeat: ' + recoveredAfterRepeat));
   if (!groups.length) return;
   panel.append(element('small', 'Grouped by first unsuccessful attempt. Tokens cover the entire task. ' +
+    'A successful final retry counts as a recovery. Limit counts include only tasks that failed when their budget ran out. ' +
     'Skipped tasks and pair verification are excluded.'));
   const labels = {invalid_edit:'Invalid edit', rejected:'Rejected edit', visible_failed:'Visible checks failed',
     independent_failed:'Independent checks failed', incomplete:'Incomplete attempt',
@@ -112,7 +113,8 @@ function drawRecovery(batch) {
     card.append(element('strong', labels[row.first]),
       element('span', row.recovered + ' / ' + row.tasks + ' recovered', 'amount'),
       element('small', 'Repeated proposals: ' + row.repeats),
-      element('small', row.attemptLimit + ' hit attempt limit · ' + row.outputLimit + ' hit output limit'),
+      element('small', 'Failed at attempt limit: ' + row.attemptLimit),
+      element('small', 'Failed at output limit: ' + row.outputLimit),
       element('small', 'Other failures: ' + row.other + ' · Cancelled: ' + row.cancelled),
       element('small', usage + (row.missing ? ' · Missing reports: ' + row.missing : '')));
     cards.append(card);

@@ -287,7 +287,7 @@ test('partial usage displays both reported tokens and missing reports even at ze
   }
 });
 
-test('counts a fourth-call recovery once and keeps repeat and budget counts separate', () => {
+test('counts a fourth-call recovery once and keeps repeat and budget counts separate', async () => {
   const data = report();
   const [a, b] = data.tasks;
   a.attempt_outcomes = ['independent_failed', 'repeated', 'repeated', 'verified'];
@@ -302,6 +302,14 @@ test('counts a fourth-call recovery once and keeps repeat and budget counts sepa
   assert.deepEqual(read(), {immediate:0, recovered:1, repeated:3, recoveredAfterRepeat:1,
     groups:[{first:'independent_failed', tasks:2, recovered:1, repeats:3, attemptLimit:1,
       outputLimit:0, cancelled:0, other:0, calls:6, tokens:94, missing:0}]});
+  const nodes = viewer();
+  const bytes = Buffer.from(JSON.stringify(data));
+  await nodes.file.onchange({target:{files:[{size:bytes.length, arrayBuffer:async () => bytes}]}});
+  const summary = nodes.recovery.textContent;
+  assert.ok(summary.includes('A successful final retry counts as a recovery.'));
+  assert.ok(summary.includes('1 / 2 recovered'));
+  assert.ok(summary.includes('Failed at attempt limit: 1'));
+  assert.ok(summary.includes('Failed at output limit: 0'));
   b.failure_reason = 'output_budget';
   assert.equal(read().groups[0].outputLimit, 1);
   assert.equal(read().groups[0].attemptLimit, 0);

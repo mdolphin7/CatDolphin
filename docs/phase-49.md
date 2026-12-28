@@ -6,7 +6,7 @@ Open the [Run explorer](../ui/index.html), select **Open local report** and choo
 
 The summary separates tasks verified on their first attempt from tasks verified later. A repeated proposal is an attempt whose patch the host recognized as a previous failure. A task with two repeats followed by verification counts as two repeated proposals, one recovery and one recovery after a repeat.
 
-Each remaining card groups tasks by their first unsuccessful attempt. A task that stopped before an attempt goes into a separate group. A card shows how many recovered and how many stopped at the attempt limit, at the output limit, by cancellation or for another reason. Skipped tasks never started. They appear only in the batch totals. Individual recovery does not establish that a pair passed integration.
+Each remaining card groups tasks by their first unsuccessful attempt. A task that stopped before an attempt goes into a separate group. A card shows how many recovered and how many stopped at the attempt limit, at the output limit, by cancellation or for another reason. The limit counts include only tasks that failed when their budget ran out. A task verified on its final retry counts as a recovery. Skipped tasks never started. They appear only in the batch totals. Individual recovery does not establish that a pair passed integration.
 
 Token counts cover all attempts of the tasks in that group. They include cached input once. Missing usage stays visible. A missing report cannot establish zero cost or the cost of a specific retry.
 
