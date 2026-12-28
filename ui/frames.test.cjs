@@ -140,7 +140,7 @@ test('checks attempt order, verification counts, usage gaps and import bounds', 
   assert.throws(() => parseImport((JSON.stringify(frame()) + '\n').repeat(61)));
 });
 
-function viewer(fetch) {
+function viewer(fetch, planned) {
   const fs = require('node:fs');
   const vm = require('node:vm');
   const read = file => fs.readFileSync(require('node:path').join(__dirname, file), 'utf8');
@@ -157,7 +157,7 @@ function viewer(fetch) {
   const nodes = Object.fromEntries([...read('index.html').matchAll(/id="([a-z]+)"/g)].map(m => [m[1], new Element()]));
   const document = {getElementById:id => nodes[id], createElement:() => new Element()};
   if (fetch) {
-    document.body = {dataset:{watch:'session'}, classList:{add(){}, remove(){}}};
+    document.body = {dataset:{watch:'session', planned}, classList:{add(){}, remove(){}}};
     document.querySelector = () => new Element();
   }
   const ctx = vm.createContext({document, TextEncoder, TextDecoder, fetch, AbortController,
@@ -391,4 +391,77 @@ test('unchanged edits are neither candidate checks nor repeats and legacy invali
   first.attempt_outcomes = ['unchanged', 'verified'];
   first.receipt.candidate_checks = 2;
   assert.throws(() => parseImport(JSON.stringify(data)));
+});
+
+function watched(root, ...children) {
+  const data = frame(1 + children.length);
+  const states = [root, ...children];
+  data.ledger.runs.forEach((row, i) => {
+    row.state = states[i];
+    if (i) row.parent = 1;
+  });
+  data.ledger.active = states.filter(s => s === 'running').length;
+  data.ledger.active_children = children.filter(s => s === 'running').length;
+  return data;
+}
+
+test('only the terminal count distinguishes a task gap from waiting for the parent', async () => {
+  for (const end of ['succeeded', 'failed', 'cancelled']) {
+    const responses = [watched('running', 'succeeded'), watched('running', 'succeeded', 'running'),
+      watched('running', 'succeeded', 'succeeded'), watched(end, 'succeeded', 'succeeded')];
+    const seen = [];
+    const nodes = viewer(async () => {
+      if (responses.length < 4) seen.push(nodes.phase.textContent);
+      const frame = responses.shift();
+      return {ok:true, json:async () => ({state:responses.length ? 'live' : 'finished', frame})};
+    }, '2');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(seen, ['1 / 2 repairs finished · Batch running', '1 / 2 repairs finished · Batch running',
+      '2 / 2 repairs finished · Awaiting final batch result']);
+    assert.equal(nodes.progress.hidden, false);
+    assert.equal(nodes.phase.textContent, '2 / 2 repairs finished · Batch ' + end);
+    assert.equal(nodes.completed.value, 2);
+    assert.equal(nodes.completed.max, 2);
+    assert.match(nodes.outcomes.textContent, /2 passed · 0 failed/);
+  }
+});
+
+test('stale or disconnected watchers hide progress and piped counts never authorize it', async () => {
+  const frame = watched('running', 'failed', 'succeeded');
+  for (const state of ['stale', 'invalid', 'ended', 'offline']) {
+    let first = true;
+    const nodes = viewer(async () => {
+      if (first) {
+        first = false;
+        return {ok:true, json:async () => ({state:'live', frame})};
+      }
+      if (state === 'offline') throw new Error('offline');
+      return {ok:true, json:async () => ({state, frame})};
+    }, '2');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(nodes.progress.hidden, true);
+    assert.match(nodes.error.textContent, /current status|final result/);
+  }
+  for (const planned of [undefined, '1', '9', '8']) {
+    const data = watched('succeeded', 'succeeded', 'succeeded');
+    data.planned = 2;
+    const nodes = viewer(async () => ({ok:true, json:async () => ({state:'finished', frame:data})}), planned);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.notEqual(nodes.progress.hidden, false);
+    assert.equal(nodes.title.textContent, planned ? 'Disconnected' : 'Batch succeeded');
+  }
+});
+
+test('planned progress counts finished repairs separately from cancellations and unstarted work', async () => {
+  const data = watched('cancelled', 'succeeded', 'failed', 'cancelled');
+  const fetch = async () => ({ok:true, json:async () => ({state:'finished', frame:data})});
+  const nodes = viewer(fetch, '8');
+  const excess = viewer(fetch, '2');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(nodes.completed.value, 2);
+  assert.equal(nodes.completed.max, 8);
+  assert.equal(nodes.phase.textContent, '2 / 8 repairs finished · Batch cancelled');
+  assert.equal(nodes.outcomes.textContent, '1 passed · 1 failed · 1 cancelled · 5 not started');
+  assert.equal(excess.progress.hidden, true);
+  assert.equal(excess.title.textContent, 'Disconnected');
 });

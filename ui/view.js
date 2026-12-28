@@ -218,11 +218,31 @@ function demo() {
   load([first, second].map((ledger, i) => validate({ledger, more_reviews:false,
     project_reviews:i ? [{seq:4, event_id:'Example lookup', attempt:2}] : []})), 'Example · Synthetic data');
 }
+// Only the terminal wrapper knows the planned count. A gap between children
+// does not imply that the parent is about to finish.
+function showProgress([root, ...children], planned) {
+  check(children.length <= planned && children.every(r => r.parent === root.id));
+  const countState = state => children.filter(r => r.state === state).length;
+  const passed = countState('succeeded'), failed = countState('failed');
+  const done = passed + failed;
+  check(root.state !== 'succeeded' || passed === planned);
+  const pending = root.state === 'running' && done === planned;
+  const status = pending ? 'Awaiting final batch result' : 'Batch ' + root.state;
+  byId('phase').textContent = done + ' / ' + planned + ' repairs finished · ' + status;
+  byId('completed').max = planned;
+  byId('completed').value = done;
+  byId('outcomes').textContent = passed + ' passed · ' + failed + ' failed · ' +
+    countState('cancelled') + ' cancelled · ' + (planned - children.length) + ' not started';
+  byId('progress').hidden = false;
+}
+
 async function follow() {
   const title = byId('title');
   title.textContent = 'Waiting for repair batch';
-  let last;
+  let last, finished = false;
+  const planned = document.body.dataset.planned;
   try {
+    check(planned === undefined || /^[2-8]$/.test(planned));
     for (let poll = 0; poll < 600; poll++) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4000);
@@ -244,6 +264,7 @@ async function follow() {
         if (!stopped) check(root && (root.state === 'running') === (state === 'live'));
         const key = JSON.stringify(frame);
         if (root && last !== key) {
+          if (planned && !stopped) showProgress(frame.ledger.runs, Number(planned));
           last = key;
           snapshots = [frame];
           byId('viewer').hidden = false;
@@ -260,7 +281,10 @@ async function follow() {
         check(frame);
         const caption = state === 'live' ? 'Live repair batch' : 'Batch ' + frame.ledger.runs[0].state;
         if (title.textContent !== caption) title.textContent = caption;
-        if (state === 'finished') return;
+        if (state === 'finished') {
+          finished = true;
+          return;
+        }
       }
       await new Promise(resolve => setTimeout(resolve, 500));
     }
@@ -269,6 +293,7 @@ async function follow() {
     title.textContent = 'Disconnected';
     byId('error').textContent = 'No current status. Any visible counts are from the last snapshot.';
   } finally {
+    if (!finished) byId('progress').hidden = true;
     document.body.classList.remove('following');
   }
 }

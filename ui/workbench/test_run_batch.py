@@ -130,7 +130,10 @@ class WatchedBatch(unittest.TestCase):
                             finally:
                                 conn.close()
 
-                        key = re.search(b'data-watch="([a-f0-9]+)"', get('/', {}))[1].decode()
+                        page = get('/', {})
+                        self.assertIn(b'data-planned="2"', page)
+                        self.assertNotIn(b'billing_ticks', page)
+                        key = re.search(b'data-watch="([a-f0-9]+)"', page)[1].decode()
                         deadline = time.monotonic() + 22
                         sent = False
                         while True:
