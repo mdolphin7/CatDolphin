@@ -1,0 +1,97 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {parseTrace, describe, readTrace, bindTrace} = require('./callers.js');
+
+function sample() {
+  const retrieved = [];
+  function file(path, lines) {
+    lines.forEach((excerpt, i) => retrieved.push({path, line:i+1, excerpt,
+      matched:excerpt.includes('scale'), cited:false}));
+  }
+  file('src/lib.py', ['def scale(x):', '    return x * 2']);
+  file('cart.py', ['from lib import scale as fee', 'def total(x):', '    return fee(x) + 1']);
+  file('tests/test_cart.py', ['from cart import total', 'assert total(2) == 5']);
+  file('lib_test.py', ['from lib import scale', '    self.assertEqual(scale(2), 4)']);
+  const edge = {callee:'scale', file:'src/lib.py', definition_line:1, alias:'fee',
+    caller:'total', caller_file:'cart.py', import_line:1, call_line:3};
+  const direct = {file:'src/lib.py', definition_line:1, test:'lib_test.py', import_line:1, assertion_line:2};
+  const downstream = {...direct, file:'cart.py', test:'tests/test_cart.py'};
+  downstream.definition_line = 2;
+  return {base:'a'.repeat(40), retrieved, candidates:[direct], candidates_truncated:false,
+    caller_trace:{edges:[edge], tests:[downstream], truncated:false}};
+}
+
+function answered() {
+  const data = sample();
+  data.retrieved[6].cited = true;
+  return {...data, text:'<b>Reported</b>', run_id:1, steps:2, unreported_calls:1};
+}
+
+test('binds references to source rows and preserves only reported citations', () => {
+  const data = parseTrace(answered());
+  assert.deepEqual(data.links.map(link => link.kind), ['Caller', 'Direct test', 'Downstream test']);
+  assert.deepEqual(data.links.map(link => link.refs.map(r => r.id)), [[1,3,4,5],[1,8,9],[4,6,7]]);
+  assert.deepEqual(data.citations.map(r => r.id), [7]);
+  assert.equal(data.links[2].to, data.citations[0]);
+  assert.equal(data.text, '<b>Reported</b>');
+  const empty = sample();
+  empty.candidates = [];
+  empty.caller_trace = {edges:[], tests:[], truncated:true};
+  assert.equal(parseTrace(empty).links.length, 0);
+  assert.ok(parseTrace(empty).truncated);
+});
+
+test('rejects inconsistent source bindings and unsupported or unsafe imports', () => {
+  for (const change of [d => d.base = 'bad', d => d.retrieved[0].path = '../lib.py',
+    d => d.retrieved[2].excerpt = 'from other import scale as fee', d => d.retrieved[3].excerpt = 'def total(fee):',
+    d => d.retrieved[4].excerpt = '    return other(x)', d => d.retrieved[5].excerpt = 'from lib import total',
+    d => d.retrieved[6].excerpt = 'assert unrelated(2)', d => d.retrieved[0].matched = false,
+    d => d.retrieved[0].line = 0, d => d.retrieved.push(d.retrieved[0]), d => d.retrieved[1].excerpt = 'a\nb',
+    d => d.caller_trace.edges[0].alias = 'cost', d => d.caller_trace.edges[0].call_line = '3',
+    d => d.caller_trace.edges[0].caller = 'wrong', d => d.caller_trace.edges[0].callee = 'wrong',
+    d => d.caller_trace.edges.pop(), d => d.caller_trace.tests.push(d.candidates[0]),
+    d => d.candidates.push(d.candidates[0]), d => d.candidates = Array(33).fill(d.candidates[0]),
+    d => d.candidates[0].assertion_line = 1, d => d.retrieved[6].cited = true]) {
+    const data = sample();
+    change(data);
+    assert.throws(() => parseTrace(data));
+  }
+  for (const change of [d => d.text = '\u202ebad', d => d.retrieved[6].cited = false,
+    d => d.steps = 13, d => d.unreported_calls = 3, d => d.run_id = -1, d => delete d.text]) {
+    const data = answered();
+    change(data);
+    assert.throws(() => parseTrace(data));
+  }
+});
+
+test('marks ambiguous targets and cycles without expanding repeated paths', () => {
+  const data = sample();
+  const edge = data.caller_trace.edges[0];
+  data.retrieved.push({...data.retrieved[0], path:'lib.py'});
+  data.caller_trace.edges.push({...edge, file:'lib.py'});
+  const links = parseTrace(data).links;
+  assert.deepEqual(describe(links).map(l => l.ambiguous), [true,true,false,false]);
+  const [a] = links;
+  const back = {...a, from:a.to, to:a.from};
+  assert.deepEqual(describe([a,back,links[2]]).map(l => l.cycle), [true,true,false]);
+});
+
+test('bounds decoding and discards stale or cleared file reads', async () => {
+  await assert.rejects(readTrace({size:1, arrayBuffer:async () => Buffer.from([255])}));
+  let opened = false;
+  await assert.rejects(readTrace({size:524289, arrayBuffer:async () => { opened = true; }}));
+  assert.equal(opened, false);
+  const nodes = {file:{}, clear:{}, error:{}, status:{}, trace:{replaceChildren() { this.empty = true; }}};
+  bindTrace({getElementById:id => nodes[id]});
+  let release;
+  nodes.file.files = [{size:1, arrayBuffer:() => new Promise(resolve => { release = resolve; })}];
+  const pending = nodes.file.onchange();
+  nodes.file.files = [{}, {}];
+  await nodes.file.onchange();
+  assert.match(nodes.error.textContent, /Cannot display/);
+  nodes.clear.onclick();
+  release(Buffer.from('!'));
+  await pending;
+  assert.equal(nodes.error.textContent, '');
+  assert.ok(nodes.clear.disabled && nodes.trace.empty);
+});
