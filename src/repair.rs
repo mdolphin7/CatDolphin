@@ -238,13 +238,15 @@ impl Repair {
                 progress.reason = "missing_usage";
                 return Err("approved repair requires complete usage".into());
             }
-            let edit = serde_json::from_str::<Edit>(&text).ok();
+            let edit = serde_json::from_str::<Edit>(&text).map_err(|_| "invalid_edit");
             let mut feedback =
                 "Invalid or unchanged edit. Replace an existing return line with a different expression. Check every assertion.".to_owned();
             let proposal = edit.and_then(|e| project.proposal(e));
-            if proposal
+            if let Err(reason) = proposal {
+                *outcome = reason;
+            } else if proposal
                 .as_ref()
-                .is_some_and(|(patch, ..)| failed.contains(patch))
+                .is_ok_and(|(patch, ..)| failed.contains(patch))
             {
                 *outcome = "repeated";
                 // The host has confirmed the patch already failed. Only fold an exact
@@ -266,7 +268,7 @@ impl Repair {
                     continue;
                 }
                 feedback = "This patch already failed. Choose a different expression that works across the full input range.".into();
-            } else if let Some((patch, expected, line)) = proposal {
+            } else if let Ok((patch, expected, line)) = proposal {
                 let candidate = (patch.as_str(), expected.as_str(), line);
                 progress.reason = "verification";
                 let check = project.verify(Some(candidate)).await?;
@@ -320,8 +322,6 @@ impl Repair {
                     }
                 }
                 failed.push(patch);
-            } else {
-                *outcome = "invalid_edit";
             }
             repeats = None;
             messages.push(json!({"role":"assistant","content":text}));

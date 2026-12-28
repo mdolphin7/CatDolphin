@@ -139,7 +139,7 @@ function repairFrame(report) {
   const root = {id:report.run_id, label:'Repair batch', state, parent:null,
     usage:Object.fromEntries(counters.map(k => [k, 0]))};
   const names = new Set();
-  const attempts = ['invalid_edit', 'rejected', 'repeated', 'visible_failed', 'independent_failed',
+  const attempts = ['invalid_edit', 'unchanged', 'rejected', 'repeated', 'visible_failed', 'independent_failed',
     'verified', 'missing_usage', 'incomplete'];
   const failures = ['selection', 'baseline', 'model', 'verification', 'timeout', 'output_budget',
     'missing_usage', 'attempt_budget'];

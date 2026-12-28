@@ -98,7 +98,7 @@ impl Replay<'_> {
                 line: self.line,
                 replacement: replacement.trim_start().into(),
             })
-            .ok_or_else(|| "cannot replay pair".into())
+            .map_err(|_| "cannot replay pair".into())
     }
 }
 

@@ -12,7 +12,8 @@ Each task has an attempt_outcomes array with zero to four entries. For example, 
 
 | Outcome | Meaning |
 | --- | --- |
-| invalid_edit | The reply did not propose a usable change. |
+| invalid_edit | The reply failed the initial edit checks. Older reports include unchanged lines here. |
+| unchanged | The [normalized return line](phase-50.md) matched the original. |
 | rejected | The sandbox rejected the candidate. |
 | repeated | The same patch already failed in this task. |
 | visible_failed | The candidate failed visible tests. |

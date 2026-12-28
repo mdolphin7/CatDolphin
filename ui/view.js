@@ -103,7 +103,7 @@ function drawRecovery(batch) {
   panel.append(element('small', 'Grouped by first unsuccessful attempt. Tokens cover the entire task. ' +
     'A successful final retry counts as a recovery. Limit counts include only tasks that failed when their budget ran out. ' +
     'Skipped tasks and pair verification are excluded.'));
-  const labels = {invalid_edit:'Invalid edit', rejected:'Rejected edit', visible_failed:'Visible checks failed',
+  const labels = {invalid_edit:'Invalid edit', unchanged:'Unchanged return line', rejected:'Rejected edit', visible_failed:'Visible checks failed',
     independent_failed:'Independent checks failed', incomplete:'Incomplete attempt',
     missing_usage:'Missing usage', no_attempt:'No model attempt'};
   const cards = element('div', undefined, 'recovery-groups');

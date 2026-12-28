@@ -294,23 +294,25 @@ impl<'a> Project<'a> {
             _ => 2,
         }
     }
-    pub fn proposal(&self, e: Edit) -> Option<(String, String, usize)> {
+    pub fn proposal(&self, e: Edit) -> std::result::Result<(String, String, usize), &'static str> {
         let mut lines: Vec<_> = self.source.lines().collect();
-        let i = e.line.checked_sub(1)?;
-        let old = *lines.get(i)?;
+        let i = e.line.checked_sub(1).ok_or("invalid_edit")?;
+        let old = *lines.get(i).ok_or("invalid_edit")?;
         let indent = &old[..old.len() - old.trim_start().len()];
         let new = format!("{indent}{}", e.replacement.trim_start());
         if !is_return(old)
             || !is_return(&new)
-            || old == new
             || new.len() > 512
             || e.replacement.chars().any(char::is_control)
         {
-            return None;
+            return Err("invalid_edit");
+        }
+        if old == new {
+            return Err("unchanged");
         }
         let patch = render_patch(&self.file, &lines, &[(i, &new)]);
         lines[i] = &new;
-        Some((patch, lines.join("\n") + "\n", e.line))
+        Ok((patch, lines.join("\n") + "\n", e.line))
     }
     pub(super) async fn combined_patch(
         &self,
@@ -589,6 +591,17 @@ mod tests {
             project.source = source.into();
             assert_eq!(project.unscoped_example_line(), expected);
         }
+        let oversized = format!("return {}", "x".repeat(506));
+        project.source = format!("{oversized}\n");
+        assert_eq!(
+            project
+                .proposal(Edit {
+                    line: 1,
+                    replacement: oversized
+                })
+                .unwrap_err(),
+            "invalid_edit"
+        );
         project.source = original;
         project.ensure_current().await?;
         let edit = |line, replacement: &str| {
@@ -601,11 +614,15 @@ mod tests {
             (0, "return x"),
             (3, "return x"),
             (1, "return x"),
-            (2, "return x - 1"),
+            (2, "\treturn x - 1"),
+            (2, "return x - 1\n"),
             (2, "pass"),
             (2, "return x\npass"),
         ] {
-            assert!(edit(line, value).is_none());
+            assert_eq!(edit(line, value).unwrap_err(), "invalid_edit");
+        }
+        for value in ["return x - 1", "  return x - 1", "    return x - 1"] {
+            assert_eq!(edit(2, value).unwrap_err(), "unchanged");
         }
         let (patch, expected, n) = edit(2, "return x + 1").unwrap();
         for dir in ["baseline.txt", "change.patch"] {

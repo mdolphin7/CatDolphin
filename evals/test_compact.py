@@ -30,7 +30,7 @@ class CompactTest(unittest.TestCase):
         # The constant passes the visible assertion but fails the independent suite.
         turns = [edit('2')] * 3 + [edit('(x + DAY - 1) // DAY')]
         turns += [edit('x'), edit('x + 1'), edit('x'), edit('x - FREE if x > FREE else 0')]
-        turns += [{}, {}, edit('x * 4 if x * 4 < CAP else CAP')]
+        turns += [{}, edit('x * 4'), edit('x * 4 if x * 4 < CAP else CAP')]
         turns += [edit('0'), dict(line=8, replacement=' return 0'), edit('LIMIT - x')]
         requests = []
         with tempfile.TemporaryDirectory() as tmp, patch.object(retry, 'CLI', os.environ['CATD_REPAIR_BINARY']), \
@@ -42,6 +42,8 @@ class CompactTest(unittest.TestCase):
         self.assertEqual(report['paired_tokens_saved'], 0)
         control, candidate = report['batches'].values()
         self.assertEqual((control['compacted_retries'], candidate['compacted_retries']), (0, 2))
+        for batch in (control, candidate):
+            self.assertEqual((batch['invalid_edit'], batch['unchanged'], batch['repeated']), (1, 1, 4))
         self.assertEqual(len(candidate['passed']), 4)
         self.assertEqual(len(requests), 28)
         self.assertEqual(len(requests[3]['messages']), 8)
