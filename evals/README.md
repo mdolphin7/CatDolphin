@@ -44,3 +44,5 @@ To compare bounded hints learned from a verified recovery, see the [offline tran
 Try the [one-use repair pilot](../docs/phase-23.md) to test eligible hints on four additional synthetic tasks.
 
 To check a lower attempt limit on separate synthetic tasks, see [retry evaluation](../docs/phase-33.md).
+
+Compare the same retries with and without [duplicate reply compaction](../docs/phase-48.md).

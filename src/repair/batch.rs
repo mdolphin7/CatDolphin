@@ -168,6 +168,7 @@ async fn run(
     let mut results = Vec::new();
     let mut cancelled = false;
     let mut failed = 0;
+    let mut compacted = 0;
     for (name, spec) in tasks {
         let start = Instant::now();
         let id = ledger.start("repair", Some(parent))?;
@@ -207,6 +208,7 @@ async fn run(
         }
         ledger.finish(id, outcome)?;
         ids.push(id);
+        compacted += progress.compacted;
         results.push((
             name,
             start.elapsed().as_millis(),
@@ -302,6 +304,9 @@ async fn run(
         "patch_overlaps":patch_overlaps,
         "skipped":tasks.len()-ids.len(),"retries":retries,"usage":status.totals,
     });
+    if spec.compact_repeats {
+        report["compacted_retries"] = json!(compacted);
+    }
     if spec.verify_pair {
         report["integration"] = json!(integration);
     }
