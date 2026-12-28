@@ -1,5 +1,6 @@
-"""Run one reviewed synthetic batch from stdin with a read-only loopback viewer."""
+"""Run a fixed trial or a reviewed synthetic batch from stdin with a read-only loopback viewer."""
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -17,19 +18,33 @@ from watch import sanitize, serve
 
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('tasks', nargs='+', help='Two to eight distinct reviewed names, in order')
+    parser.add_argument('--trial', action='store_true', help='Run the built-in synthetic repair pair only')
+    parser.add_argument('tasks', nargs='*', help='Two to eight distinct reviewed names, in order')
     parser.add_argument('--verify-pair', action='store_true', help='Verify exactly two reviewed repairs together')
-    parser.add_argument('--repo', type=Path, required=True)
+    parser.add_argument('--repo', type=Path)
     parser.add_argument('--model', required=True)
     parser.add_argument('--port', type=int, required=True)
-    parser.add_argument('--attempts', type=int, choices=range(1, 5), required=True)
-    parser.add_argument('--max-output-tokens', type=int, required=True)
-    parser.add_argument('--timeout-secs', type=int, required=True, help='Seconds per task, up to 240 in total')
+    parser.add_argument('--attempts', type=int, choices=range(1, 5))
+    parser.add_argument('--max-output-tokens', type=int)
+    parser.add_argument('--timeout-secs', type=int, help='Seconds per task, up to 240 in total')
     parser.add_argument('--delay', type=int, default=5, help='Seconds before starting (0–10)')
     parser.add_argument('--linger', type=int, default=30, help='Seconds to keep the result visible (0–180)')
     args = parser.parse_args()
-    if os.name != 'posix' or sys.stdin.isatty() or not CLI.is_file():
-        parser.error('Use macOS or Linux with a release build and a reviewed JSON plan on stdin')
+    if args.trial and (not args.model.strip() or not args.model.isprintable() or len(args.model.encode()) > 256):
+        parser.error('Expected a local model alias of up to 256 bytes')
+    if os.name != 'posix' or not CLI.is_file():
+        parser.error('Use macOS or Linux with a release build')
+    options = (args.repo, args.attempts, args.max_output_tokens, args.timeout_secs)
+    if args.trial:
+        if args.tasks or args.verify_pair or any(value is not None for value in options):
+            parser.error('The trial fixes its own project, pair and budgets')
+        # Resolve the bundled generator from this checkout, never from the trial project.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from evals.watch_trial import TASKS
+        args.tasks, args.verify_pair = TASKS, True
+        args.attempts, args.max_output_tokens, args.timeout_secs = 4, 1024, 45
+    elif sys.stdin.isatty() or any(value is None for value in options):
+        parser.error('Supply --repo, --attempts, --max-output-tokens, --timeout-secs and a reviewed plan on stdin')
     if (not 2 <= len(args.tasks) <= 8 or len(set(args.tasks)) != len(args.tasks)
             or any(not re.fullmatch('[A-Za-z_][A-Za-z_0-9]{0,127}', name) for name in args.tasks)):
         parser.error('Expected two to eight distinct task names')
@@ -54,7 +69,12 @@ def stop(child):
         child.wait(timeout=3)
 
 
-def run(args, server, root, interrupted):
+def run(args, server, root, interrupted, plan):
+    if args.trial:
+        from evals.watch_trial import trial
+        args.repo = root.resolve()/'repo'
+        plan.write(json.dumps(trial(args.repo)).encode())
+        plan.seek(0)
     cli = [CLI, '--json', '--db', root/'ledger']
     command = cli + ['repair', args.tasks[0], '--plan-stdin', '--repo', args.repo.resolve(),
                      '--model=' + args.model, '--port', str(args.port), '--attempts', str(args.attempts),
@@ -87,7 +107,7 @@ def run(args, server, root, interrupted):
         return 130
     # Only the repair CLI inherits the plan and the bounded report output.
     deadline = monotonic() + args.timeout_secs * len(args.tasks) + 20
-    with subprocess.Popen(command, env={}, start_new_session=True) as child:
+    with subprocess.Popen(command, stdin=plan, env={}, start_new_session=True) as child:
         try:
             while child.poll() is None:
                 if interrupted() or monotonic() >= deadline:
@@ -124,7 +144,8 @@ def main():
         worker.start()
         try:
             try:
-                code = run(args, server, Path(folder), lambda: cancelled)
+                with (tempfile.TemporaryFile(dir=folder) if args.trial else nullcontext()) as plan:
+                    code = run(args, server, Path(folder), lambda: cancelled, plan)
             except (OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError):
                 server.snapshot = ('invalid', server.snapshot[1], monotonic())
                 print('Batch or observation failed. No confirmed final state.', file=sys.stderr)

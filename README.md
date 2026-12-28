@@ -23,6 +23,16 @@ cargo build --release --locked
 export PATH="$PWD/target/release:$PATH"
 ```
 
+## Try a live repair
+
+With an existing trusted offline model and a working [sandbox](docs/repair.md), replace the alias and port below. The [trial](docs/phase-54.md) creates a disposable project, repairs two functions and checks them together.
+
+~~~bash
+python3 -EsB ui/workbench/run_batch.py --trial --model candidate --port 18153
+~~~
+
+Open the printed loopback URL for progress and token counts. The JSON result stays in the terminal. Your checkout is unchanged.
+
 ## Start the local task workbench
 
 After building the release binary, run the [workbench](docs/phase-13.md) from a trusted checkout with Python 3.9 or newer.
