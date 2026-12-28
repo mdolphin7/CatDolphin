@@ -262,7 +262,28 @@ test('pair failure overrides two individual successes without retaining patches'
     const f = read();
     assert.equal(f.ledger.runs[0].state, status === 'passed' ? 'succeeded' : 'failed');
     assert.equal(f.batch.integration, status);
+    assert.equal(f.batch.recovery.recovered, 2);
     assert.doesNotMatch(JSON.stringify(f), /private|patch/);
+  }
+});
+
+test('partial usage displays both reported tokens and missing reports even at zero', async () => {
+  const nodes = viewer();
+  for (const input of [12, 0]) {
+    const data = report();
+    const [a, b] = data.tasks;
+    a.attempt_outcomes = ['rejected', 'verified'];
+    b.attempt_outcomes = ['visible_failed', 'missing_usage'];
+    b.retries = 1;
+    data.retries = 2;
+    Object.assign(b.usage, {calls:1, input});
+    data.usage.calls++;
+    data.usage.input += input;
+    const bytes = Buffer.from(JSON.stringify(data));
+    await nodes.file.onchange({target:{files:[{size:bytes.length, arrayBuffer:async () => bytes}]}});
+    const card = nodes.recovery.children.at(-1).children[1];
+    assert.match(card.textContent, /Visible checks failed/);
+    assert.ok(card.textContent.includes(input + ' reported tokens · Missing reports: 1'));
   }
 });
 
