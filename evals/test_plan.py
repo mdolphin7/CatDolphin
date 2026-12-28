@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-from evals.fixture import model_server
+from evals.fixture import STALL, model_server
 from project import git
 
 
@@ -193,3 +193,22 @@ class PlanTest(unittest.TestCase):
         self.assertEqual([t['state'] for t in report['tasks']], ['cancelled'])
         status = json.loads(subprocess.check_output(self.cli+['status'], timeout=5))
         self.assertEqual([r['state'] for r in status['runs']], ['cancelled', 'cancelled'])
+
+    def test_batch_timeout_preserves_usage_and_next_deadline(self):
+        with model_server([STALL, dict(line=2, replacement='return x + 2')]) as port:
+            out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--timeout-secs', '2'])
+        self.assertNotEqual(out.returncode, 0)
+        report = json.loads(out.stdout)
+        first, second = report['tasks']
+        self.assertEqual(first['failure_reason'], 'timeout')
+        self.assertIsNone(first['receipt'])
+        self.assertEqual(first['usage']['unreported_calls'], 1)
+        self.assertEqual(second['state'], 'succeeded')
+        self.assertEqual(second['receipt']['holdout_tests'], 1)
+        self.assertEqual(report['usage']['calls'], 1)
+        self.assertEqual(report['usage']['unreported_calls'], 1)
+        self.assertEqual(report['retries'], 0)
+        ledger = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+        self.assertEqual(ledger['active'], 0)
+        self.assertEqual(ledger['totals'], report['usage'])
+        self.assertEqual([r['state'] for r in ledger['runs']], ['failed', 'failed', 'succeeded'])

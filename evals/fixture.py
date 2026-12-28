@@ -5,6 +5,9 @@ import json
 import threading
 
 
+STALL = object()
+
+
 @contextmanager
 def model_server(actions, *, report_usage=True):
     actions = iter(actions)
@@ -13,7 +16,15 @@ def model_server(actions, *, report_usage=True):
         def do_POST(self):
             self.connection.settimeout(5)
             self.rfile.read(int(self.headers['Content-Length']))
-            edit = json.dumps(next(actions))
+            action = next(actions)
+            if action is STALL:
+                # Wait for client cancellation, bounded by the socket timeout.
+                try:
+                    self.rfile.read(1)
+                except ConnectionResetError:
+                    pass
+                return
+            edit = json.dumps(action)
             reply = json.dumps(dict(choices=[dict(message=dict(content=edit))],
                                     usage=dict(prompt_tokens=7, completion_tokens=3) if report_usage else None)).encode()
             self.send_response(200)
