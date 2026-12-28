@@ -12,11 +12,12 @@ use std::{
 const BATCH: &str = r#"[{"kind":"progress_summary","id":"a","values":[21,67]},
     {"kind":"progress_question","id":"b","values":[15]}]"#;
 
-fn invoke(root: &Path, input: &str) -> Option<Value> {
+fn spawn(root: &Path, input: &str, args: &[&str]) -> std::process::Child {
     let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
         .current_dir(root)
         .env("CATD_DB", "ledger")
         .args(["batch", "--project", "."])
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -28,7 +29,11 @@ fn invoke(root: &Path, input: &str) -> Option<Value> {
         .unwrap()
         .write_all(input.as_bytes())
         .unwrap();
-    let out = child.wait_with_output().unwrap();
+    child
+}
+
+fn invoke(root: &Path, input: &str) -> Option<Value> {
+    let out = spawn(root, input, &[]).wait_with_output().unwrap();
     if !out.status.success() {
         assert!(out.stdout.is_empty());
         return None;
@@ -164,4 +169,87 @@ fn input_limits_are_inclusive() {
     assert!(db.events(0, 1).unwrap().is_empty());
     assert_eq!(db.batch(root, &encode(&events)).unwrap().len(), 8);
     assert_eq!(db.status().unwrap().runs.len(), 8);
+}
+
+#[test]
+fn streamed_receipts_match_default_and_recheck_policy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut db = Ledger::open(root.join("ledger")).unwrap();
+    db.set_policy(root, Report, 2).unwrap();
+    let stream = |ms: &str, data: &str| {
+        spawn(root, data, &["--stream-ms", ms])
+            .wait_with_output()
+            .unwrap()
+    };
+    for ms in ["0", "5001"] {
+        assert!(!stream(ms, "").status.success());
+    }
+    let invalid = stream("1", &BATCH.replace("[15]", "[]"));
+    assert!(!invalid.status.success() && invalid.stdout.is_empty());
+    assert!(db.events(0, 1).unwrap().is_empty());
+    let result = stream("1", BATCH);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let receipts: Vec<Value> = String::from_utf8(result.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(invoke(root, BATCH).unwrap(), json!(receipts));
+    let mut peer = Ledger::open(root.join("ledger")).unwrap();
+    let mut steps = db.batch_steps(root, BATCH).unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(
+        serde_json::to_value(steps.next().unwrap().unwrap()).unwrap(),
+        receipts[0]
+    );
+    peer.set_policy(root, Reply, 1).unwrap();
+    assert_eq!(
+        serde_json::to_value(steps.next().unwrap().unwrap()).unwrap()["status"],
+        "policy_changed"
+    );
+    assert_eq!(peer.events(0, 10).unwrap().len(), 4);
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupt_between_receipts_skips_pending_work_and_preserves_peer() {
+    use std::io::{BufRead, BufReader};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut db = Ledger::open(root.join("ledger")).unwrap();
+    db.set_policy(root, Report, 2).unwrap();
+    db.set_policy(root, Reply, 1).unwrap();
+    let mut child = spawn(root, BATCH, &["--stream-ms", "5000"]);
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let first: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(first["id"], "a");
+    assert!(db.decision(root, "a").unwrap().is_some());
+    let peer = db.draft(root, Reply, "peer", &[3]).unwrap();
+    assert_eq!(peer.run_id, 2);
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("batch interrupted"));
+    assert!(lines.next().is_none());
+    assert!(db.decision(root, "b").unwrap().is_none());
+    let retry = invoke(root, BATCH).unwrap();
+    assert_eq!(retry[0], first);
+    assert_eq!(retry[1]["run_id"], 3);
+    let state = db.status().unwrap();
+    assert_eq!(
+        (state.runs.len(), state.active, state.totals.calls),
+        (3, 0, 0)
+    );
 }

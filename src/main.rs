@@ -130,6 +130,9 @@ enum Command {
     Batch {
         #[arg(long)]
         project: PathBuf,
+        /// Emit individual JSON receipts with this many milliseconds between events.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=5000))]
+        stream_ms: Option<u64>,
     },
     /// Prepare a local draft from a JSON array of synthetic progress percentages on stdin.
     Draft {
@@ -250,6 +253,14 @@ fn display(s: &Status) {
         );
     }
 }
+
+fn publish_json(value: &impl serde::Serialize) -> Result<(), Box<dyn std::error::Error>> {
+    let mut bytes = serde_json::to_vec(value)?;
+    bytes.push(b'\n');
+    output::publish(bytes, ())?;
+    Ok(())
+}
+
 fn bounded_input(limit: u64) -> Result<String, Box<dyn std::error::Error>> {
     use std::io::Read;
     let mut text = String::new();
@@ -365,11 +376,36 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 SkillAction::Forget => serde_json::json!({"deleted":skill.forget(&mut ledger)?}),
             }
         }
-        Command::Batch { project } => {
-            let receipts = ledger.batch(&project, &bounded_input(8192)?)?;
-            let mut bytes = serde_json::to_vec(&receipts)?;
-            bytes.push(b'\n');
-            output::publish(bytes, ())?;
+        Command::Batch { project, stream_ms } => {
+            let input = bounded_input(8192)?;
+            if let Some(ms) = stream_ms {
+                let mut steps = ledger.batch_steps(&project, &input)?;
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                let interrupt = tokio::signal::ctrl_c();
+                tokio::pin!(interrupt);
+                // Advancing the iterator commits work, so wait before calling next().
+                for i in 0..steps.len() {
+                    let delay = std::time::Duration::from_millis(if i == 0 { 0 } else { ms });
+                    let signal = runtime.block_on(async {
+                        tokio::select! {
+                            biased;
+                            sig = &mut interrupt => Some(sig),
+                            _ = tokio::time::sleep(delay) => None,
+                        }
+                    });
+                    if let Some(result) = signal {
+                        result?;
+                        return Err("batch interrupted".into());
+                    }
+                    if let Some(step) = steps.next() {
+                        publish_json(&step?)?;
+                    }
+                }
+            } else {
+                publish_json(&ledger.batch(&project, &input)?)?;
+            }
             return Ok(());
         }
         Command::Draft {
@@ -380,10 +416,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let values: Vec<u8> = serde_json::from_str(&bounded_input(1024)?)
                 .map_err(|_| "expected a JSON array of integer percentages")?;
             let draft = ledger.draft(&project, workflow, &request, &values)?;
-            let mut bytes = serde_json::to_vec(&draft)?;
-            bytes.push(b'\n');
-            output::publish(bytes, ())?;
-            return Ok(());
+            return publish_json(&draft);
         }
         Command::Decision { project, request } => serde_json::to_value(
             ledger

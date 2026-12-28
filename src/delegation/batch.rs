@@ -73,16 +73,24 @@ impl Ledger {
     /// Validate all input before dispatch. Decisions commit individually so that
     /// retries can resume after a storage failure without duplicating earlier runs.
     pub fn batch(&mut self, project: &Path, input: &str) -> Result<Vec<Receipt>> {
+        self.batch_steps(project, input)?.collect()
+    }
+
+    /// Validate and bind the project now, then commit one decision per next().
+    /// Dropping the iterator skips remaining events. Stop on the first storage error.
+    pub fn batch_steps<'a>(
+        &'a mut self,
+        project: &Path,
+        input: &str,
+    ) -> Result<impl ExactSizeIterator<Item = Result<Receipt>> + use<'a>> {
         let events = parse(input)?;
         let project = project_path(project)?;
-        let mut receipts = Vec::with_capacity(events.len());
-        for event in events {
+        Ok(events.into_iter().map(move |event| {
             let result = self.draft_in(&project, event.kind, &event.id, &event.values)?;
-            receipts.push(Receipt {
+            Ok(Receipt {
                 id: event.id,
                 result,
-            });
-        }
-        Ok(receipts)
+            })
+        }))
     }
 }
