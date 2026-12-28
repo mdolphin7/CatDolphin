@@ -4,6 +4,7 @@ mod changes;
 use super::{Query, Result, Source, finish_run};
 use crate::process::capture;
 use catdolphin::Ledger;
+pub(super) use changes::ask_changes;
 pub(crate) use changes::changes;
 use serde::Serialize;
 use serde_json::json;

@@ -252,3 +252,59 @@ fn refuses_an_encoded_receipt_over_budget() {
     assert!(!out.status.success() && out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains("preview too large"));
 }
+
+#[test]
+fn change_questions_require_two_explicit_pins() {
+    let dir = repo();
+    let r = dir.path();
+    fs::write(r.join("app.py"), "first\n").unwrap();
+    let base = commit(r);
+    fs::write(r.join("app.py"), "second\n").unwrap();
+    let head = commit(r);
+    let ask = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(r)
+            .env("CATD_DB", r.join("ledger"))
+            .args([
+                "ask",
+                "what changed?",
+                "--repo",
+                ".",
+                "--model",
+                "fixture",
+                "--port",
+                "1",
+            ])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    for args in [
+        vec!["--changes-since", &base],
+        vec!["--expect-head", &head],
+        vec![
+            "--changes-since",
+            &base,
+            "--expect-head",
+            &head,
+            "--callers",
+        ],
+        vec![
+            "--changes-since",
+            &base,
+            "--expect-head",
+            &head,
+            "--focus",
+            "second",
+        ],
+    ] {
+        let out = ask(&args);
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(!r.join("ledger").exists());
+    }
+    let stale = ask(&["--changes-since", &base, "--expect-head", &base]);
+    assert!(!stale.status.success() && stale.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("HEAD differs"));
+    let db = catdolphin::Ledger::open(r.join("ledger")).unwrap();
+    assert!(db.status().unwrap().runs.is_empty());
+}
