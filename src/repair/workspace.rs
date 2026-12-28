@@ -100,6 +100,14 @@ async fn read_blob(root: &Path, base: &str, path: &str) -> Result<String> {
     Ok(text)
 }
 
+// Python also accepts return(x), return-x and a bare return.
+// The verifier checks the actual AST before importing the candidate.
+fn is_return(s: &str) -> bool {
+    s.trim_start()
+        .strip_prefix("return")
+        .is_some_and(|tail| !tail.starts_with(|c: char| c == '_' || c.is_alphanumeric()))
+}
+
 impl<'a> Project<'a> {
     pub async fn load(spec: &'a Repair) -> Result<Self> {
         if !spec.repo.join(".git").exists() {
@@ -154,7 +162,7 @@ impl<'a> Project<'a> {
         if !source.ends_with('\n') || source.lines().count() > 300 {
             return Err("expected up to 300 LF-terminated source lines".into());
         }
-        Ok(Self {
+        let mut project = Self {
             spec,
             file,
             test,
@@ -163,7 +171,16 @@ impl<'a> Project<'a> {
             tests,
             modules: Vec::new(),
             candidate_checks: 0,
-        })
+        };
+        project.add_modules(&spec.shared_modules).await?;
+        Ok(project)
+    }
+    async fn add_modules(&mut self, paths: &[String]) -> Result<()> {
+        for name in paths {
+            let text = read_blob(&self.spec.repo, &self.base, name).await?;
+            self.modules.push((name.clone(), text));
+        }
+        Ok(())
     }
     pub async fn holdout(&self) -> Result<Option<(Self, Check)>> {
         let Some(path) = &self.spec.holdout else {
@@ -179,12 +196,6 @@ impl<'a> Project<'a> {
         if tests == self.tests {
             return Err("holdout duplicates the visible tests".into());
         }
-        // Resolve dependencies once, only for this independent suite.
-        let mut modules = Vec::new();
-        for name in &self.spec.holdout_modules {
-            let text = read_blob(&self.spec.repo, &self.base, name).await?;
-            modules.push((name.clone(), text));
-        }
         let mut suite = Self {
             spec: self.spec,
             base: self.base.clone(),
@@ -192,9 +203,10 @@ impl<'a> Project<'a> {
             source: self.source.clone(),
             test: path.clone(),
             tests,
-            modules,
+            modules: self.modules.clone(),
             candidate_checks: 0,
         };
+        suite.add_modules(&self.spec.holdout_modules).await?;
         let original = suite.verify(None).await?;
         if original.rejected || original.errors != 0 {
             return Err("invalid holdout baseline".into());
@@ -221,19 +233,24 @@ impl<'a> Project<'a> {
     pub async fn ensure_current(&self) -> Result<()> {
         check_head(&self.spec.repo, &self.base).await
     }
+    // A schema example is a hint only. Never redirect a submitted edit.
+    pub fn example_line(&self) -> usize {
+        let mut lines = self
+            .source
+            .lines()
+            .enumerate()
+            .filter(|(_, s)| is_return(s));
+        match (lines.next(), lines.next()) {
+            (Some((i, _)), None) => i + 1,
+            _ => 2,
+        }
+    }
     pub fn proposal(&self, e: Edit) -> Option<(String, String, usize)> {
         let mut lines: Vec<_> = self.source.lines().collect();
         let i = e.line.checked_sub(1)?;
         let old = *lines.get(i)?;
         let indent = &old[..old.len() - old.trim_start().len()];
         let new = format!("{indent}{}", e.replacement.trim_start());
-        // Python also accepts return(x), return-x and a bare return.
-        // The verifier checks the actual AST before importing the candidate.
-        let is_return = |s: &str| {
-            s.trim_start()
-                .strip_prefix("return")
-                .is_some_and(|tail| !tail.starts_with(|c: char| c == '_' || c.is_alphanumeric()))
-        };
         if !is_return(old)
             || !is_return(&new)
             || old == new
@@ -396,6 +413,7 @@ mod tests {
             also: Vec::new(),
             symbol: None,
             holdout_modules: Vec::new(),
+            shared_modules: Vec::new(),
             repo: root.into(),
             file: None,
             test: None,
@@ -430,7 +448,20 @@ mod tests {
         git(root, &["add", "."]).await?;
         git(root, &commit).await?;
         fs::write(root.join(file), "uncommitted")?;
-        let project = Project::load(&spec).await?;
+        let mut project = Project::load(&spec).await?;
+        let original = project.source.clone();
+        for (source, expected) in [
+            ("return_value = 1\n", 2),
+            ("# imported policy\ndef inc(x):\n    return(x)\n", 3),
+            (
+                "def inc(x):\n    if x:\n        return-x\n    return 1\n",
+                2,
+            ),
+        ] {
+            project.source = source.into();
+            assert_eq!(project.example_line(), expected);
+        }
+        project.source = original;
         project.ensure_current().await?;
         let edit = |line, replacement: &str| {
             project.proposal(Edit {
