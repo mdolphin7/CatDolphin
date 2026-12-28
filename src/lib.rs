@@ -2,7 +2,7 @@
 pub mod delegation;
 mod experience;
 mod memory;
-pub use experience::{RepairHistory, RepairSummary};
+pub use experience::{RepairHistory, RepairSummary, RetryLimit};
 pub mod queue;
 pub mod skill;
 pub mod worker;

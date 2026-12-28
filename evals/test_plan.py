@@ -654,3 +654,31 @@ class PlanTest(unittest.TestCase):
                     self.assertEqual(ledger['active'], 0)
                     self.assertEqual(ledger['totals']['calls'], index * 2)
                     self.assertFalse(self.experience()['batches'])
+
+    def test_retry_limits_preserve_a_fourth_attempt_success(self):
+        edits = [{}, dict(line=2, replacement='return x + 3'), dict(line=2, replacement='return 0'),
+                 dict(line=2, replacement='return (x + 1) % 24'), dict(line=2, replacement='return x + 2')]
+        with model_server(edits) as port:
+            out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--attempts', '4', '--record-experience'])
+        self.assertEqual(out.returncode, 0, out.stderr)
+        before = self.experience()
+        self.assertNotIn('retry_limits', before)
+        report = self.experience('--retry-limits')
+        limits = report.pop('retry_limits')
+        self.assertEqual(report, before)
+        self.assertEqual([row['attempts'] for row in limits], [1, 2, 3, 4])
+        self.assertEqual([row['reached'] for row in limits], [2, 1, 1, 1])
+        self.assertEqual([row['verified_here'] for row in limits], [1, 0, 0, 1])
+        self.assertEqual([row['lost_successes'] for row in limits], [1, 1, 1, 0])
+        self.assertEqual([row['skipped_calls'] for row in limits], [3, 2, 1, 0])
+        for row in limits:
+            usage = row['skipped_usage']
+            self.assertEqual(usage['input'] + usage['output'], 10 * row['skipped_calls'])
+            self.assertEqual(usage['unpriced_calls'], row['skipped_calls'])
+            self.assertEqual(row['skipped_reported_tokens'], 10 * row['skipped_calls'])
+        denied = subprocess.run(self.cli + ['experience', '--repo', self.root, '--retry-limits', '--clear'],
+                                capture_output=True, timeout=5)
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertEqual(self.experience(), before)
+        self.assertTrue(self.experience('--clear')['deleted'])
+        self.assertEqual(self.experience('--retry-limits')['retry_limits'], [])

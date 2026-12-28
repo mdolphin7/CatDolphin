@@ -542,3 +542,107 @@ fn experience_distinguishes_missing_usage_from_no_call() {
         (1, 1, 1, 1)
     );
 }
+
+#[test]
+fn retry_limits_follow_each_child_across_interleaving_restart_and_gaps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("db");
+    let history = catdolphin::RepairHistory::new(tmp.path()).unwrap();
+    let mut db = Ledger::open(&path).unwrap();
+    let parent = db.start("repair_batch", None).unwrap();
+    let a = db.start("repair", Some(parent)).unwrap();
+    let b = db.start("repair", Some(parent)).unwrap();
+    let c = db.start("repair", Some(parent)).unwrap();
+    let d = db.start("repair", Some(parent)).unwrap();
+    db.record(a, sample("z")).unwrap();
+    db.record(b, sample("1")).unwrap();
+    db.record(c, sample("1")).unwrap();
+    let mut last = sample("a");
+    last.input = 120;
+    last.cached = 80;
+    db.record(a, last).unwrap();
+    db.record_invalid(b, "2".into(), "fixture".into()).unwrap();
+    db.finish(a, Outcome::Succeeded).unwrap();
+    db.finish_with_usage_gaps(b, Outcome::Failed, Some(1))
+        .unwrap();
+    db.finish_with_usage_gaps(c, Outcome::Failed, Some(1))
+        .unwrap();
+    db.finish(d, Outcome::Failed).unwrap();
+    history.finish(&mut db, parent, 4, Outcome::Failed).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let unrelated = verified_batch(&mut db);
+    catdolphin::RepairHistory::new(other.path())
+        .unwrap()
+        .finish(&mut db, unrelated, 2, Outcome::Succeeded)
+        .unwrap();
+    drop(db);
+    let db = Ledger::open(&path).unwrap();
+    let events = db.events(0, 100).unwrap().len();
+    let limits = history.retry_limits(&db).unwrap().retry_limits.unwrap();
+    assert_eq!(limits.len(), 2);
+    let first = &limits[0];
+    assert_eq!(
+        (
+            first.reached,
+            first.verified_here,
+            first.lost_successes,
+            first.skipped_calls
+        ),
+        (3, 0, 1, 3)
+    );
+    assert_eq!(first.skipped_reported_tokens, 140);
+    let u = &first.skipped_usage;
+    assert_eq!(
+        (
+            u.calls,
+            u.unreported_calls,
+            u.invalid_calls,
+            u.unpriced_calls
+        ),
+        (1, 2, 1, 0)
+    );
+    assert_eq!(
+        (u.input, u.cached, u.output, u.known_cost_microusd),
+        (120, 80, 20, 125)
+    );
+    assert_eq!(
+        (
+            limits[1].reached,
+            limits[1].verified_here,
+            limits[1].skipped_calls
+        ),
+        (3, 1, 0)
+    );
+    assert_eq!(db.events(0, 100).unwrap().len(), events);
+}
+
+#[test]
+fn retry_replay_counts_reported_gaps_once_and_refuses_ambiguous_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = Ledger::open(tmp.path().join("db")).unwrap();
+    let history = catdolphin::RepairHistory::new(tmp.path()).unwrap();
+    for gaps in [1, 3] {
+        let parent = db.start("repair_batch", None).unwrap();
+        let child = db.start("repair", Some(parent)).unwrap();
+        db.record(child, sample("first")).unwrap();
+        db.record_missing(child, "next".into(), "fixture".into())
+            .unwrap();
+        db.finish_with_usage_gaps(child, Outcome::Failed, Some(gaps))
+            .unwrap();
+        let sibling = db.start("repair", Some(parent)).unwrap();
+        db.finish(sibling, Outcome::Failed).unwrap();
+        history.finish(&mut db, parent, 2, Outcome::Failed).unwrap();
+        if gaps == 1 {
+            let rows = history.retry_limits(&db).unwrap().retry_limits.unwrap();
+            assert_eq!(rows.len(), 2);
+            let first = &rows[0];
+            assert_eq!(first.skipped_calls, 1);
+            assert_eq!(first.skipped_usage.unreported_calls, 1);
+            assert_eq!(first.skipped_usage.invalid_calls, 0);
+            assert_eq!(first.skipped_reported_tokens, 0);
+        } else {
+            assert!(history.retry_limits(&db).is_err());
+            assert_eq!(history.summary(&db).unwrap().failed, 4);
+        }
+    }
+}
