@@ -168,6 +168,8 @@ struct Candidate {
     test: String,
     import_line: usize,
     assertion_line: usize,
+    #[serde(skip)]
+    ambiguous_module: bool,
 }
 
 pub(crate) fn identifier(s: &str) -> bool {
@@ -243,6 +245,10 @@ fn candidates_in(rows: &[Row], name: &str, file: Option<&str>) -> (Vec<Candidate
                     test: test.clone(),
                     import_line: import.line,
                     assertion_line: call.line,
+                    ambiguous_module: file.is_some()
+                        && rows
+                            .iter()
+                            .any(|r| r.path != row.path && paths.contains(&r.path)),
                 });
             }
         }

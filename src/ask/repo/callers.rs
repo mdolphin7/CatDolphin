@@ -8,6 +8,8 @@ pub(super) struct Trace {
     edges: Vec<Edge>,
     tests: Vec<Candidate>,
     truncated: bool,
+    #[serde(skip)]
+    ambiguous_module: bool,
 }
 
 #[derive(Serialize)]
@@ -76,7 +78,7 @@ impl Trace {
         let first = self.edges.first()?;
         let mut node = (&first.file, first.definition_line, &first.callee);
         let mut seen = HashSet::new();
-        if self.truncated {
+        if self.truncated || self.ambiguous_module || test.ambiguous_module {
             return None;
         }
         for edge in &self.edges {
@@ -114,10 +116,17 @@ impl Trace {
         }
         let mut source = None;
         for name in seen {
-            let prefix = format!("def {name}(");
-            let mut defs = rows
-                .iter()
-                .filter(|r| r.path.ends_with(".py") && r.excerpt.starts_with(&prefix));
+            let mut defs = rows.iter().filter(|r| {
+                if !r.path.ends_with(".py") {
+                    return false;
+                }
+                let mut words = r
+                    .excerpt
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .filter(|s| !s.is_empty())
+                    .skip_while(|s| *s == "async");
+                words.next() == Some("def") && words.next() == Some(name.as_str())
+            });
             let def = defs.next()?;
             if defs.next().is_some()
                 || !single_use(rows, &def.path, 0, name)
@@ -210,6 +219,9 @@ impl Trace {
                         && paths.contains(&r.path)
                         && r.excerpt.starts_with(&definition)
                 }) {
+                    self.ambiguous_module |= rows
+                        .iter()
+                        .any(|r| r.path != target.path && paths.contains(&r.path));
                     for &(caller, call_line) in &linked {
                         if self.edges.len() == 32 {
                             self.truncated = true;

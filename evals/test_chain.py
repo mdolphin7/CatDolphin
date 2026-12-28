@@ -105,6 +105,23 @@ class ChainCitations(unittest.TestCase):
         self.assertFalse(requests)
         self.assertEqual(self.totals()['calls'], 0)
 
+    def test_ambiguous_module_with_noncanonical_definition(self):
+        requests = []
+        (self.root/'src').mkdir()
+        with model_server([], requests=requests) as port:
+            for definition in ['def scale (x):', 'def\t scale(x):', 'async def scale(x):']:
+                self.commit(**{'src/base.py': definition + '\n    return x * 100\n'})
+                out = self.ask(port, '--callers', STRICT)
+                self.assertIn('expected one complete', out.stderr)
+                self.assertEqual(out.stdout, '')
+            (self.root/'src/base.py').unlink()
+            self.commit(**{'src/fee.py': 'price = lambda x: 100\n'})
+            out = self.ask(port, '--callers', STRICT)
+            self.assertIn('expected one complete', out.stderr)
+            self.assertEqual(out.stdout, '')
+        self.assertFalse(requests)
+        self.assertEqual(self.totals()['calls'], 0)
+
     def test_wildcard_can_replace_a_link_even_after_the_wrapper(self):
         requests = []
         with model_server([], requests=requests) as port:
