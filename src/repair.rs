@@ -20,6 +20,9 @@ pub struct Repair {
     /// Relative path to a trusted, self-contained unittest file.
     #[arg(long, requires = "file")]
     test: Option<String>,
+    /// Additional trusted unittest file withheld from the model. Requires --file and --test.
+    #[arg(long, requires_all = ["file", "test"])]
+    holdout: Option<String>,
     /// Model on a trusted loopback chat completions server.
     #[arg(long)]
     model: String,
@@ -50,6 +53,8 @@ struct Receipt {
     attempts: u32,
     tests: u32,
     baseline_failures: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    holdout_tests: Option<u32>,
     patch: String,
 }
 
@@ -63,6 +68,9 @@ impl Receipt {
             "Verified against {}: {} failure(s) before, {} tests passed after, {} attempt(s)\n",
             self.base, self.baseline_failures, self.tests, self.attempts
         ));
+        if let Some(count) = self.holdout_tests {
+            crate::output::warn(format!("Independent tests passed: {count}\n"));
+        }
         Ok(())
     }
 }
@@ -99,6 +107,7 @@ impl Repair {
 
     async fn solve(&self, ledger: &mut Ledger, id: i64) -> Result<Receipt> {
         let project = Project::load(self).await?;
+        let holdout = project.holdout().await?;
         let baseline = project.verify(None).await?;
         if baseline.rejected {
             return Err(format!("baseline rejected: {}", baseline.failure).into());
@@ -141,14 +150,24 @@ impl Repair {
             let mut feedback =
                 "Invalid or unchanged edit. Replace an existing return line with a different expression. Check every assertion.".to_owned();
             if let Some((patch, expected, line)) = edit.and_then(|e| project.proposal(e)) {
-                let check = project.verify(Some((&patch, &expected, line))).await?;
+                let candidate = (patch.as_str(), expected.as_str(), line);
+                let check = project.verify(Some(candidate)).await?;
                 if check.rejected {
                     feedback = format!("{} {feedback}", check.failure);
                 } else {
                     if check.tests != baseline.tests || check.suite != baseline.suite {
                         return Err("test suite changed".into());
                     }
-                    if check.passed && check.failures == 0 && check.errors == 0 {
+                    if !check.passed || check.failures != 0 || check.errors != 0 {
+                        feedback = format!(
+                            "Tests still fail: {}. Revise the original source. Try a different expression that satisfies all assertions.",
+                            check.diagnostic(&project.tests)
+                        );
+                    } else if let Some((suite, original)) = &holdout
+                        && !suite.accepts(original, candidate).await?
+                    {
+                        feedback = "Independent assertions failed. Revise the general rule without special-casing examples.".into();
+                    } else {
                         project.ensure_current().await?;
                         return Ok(Receipt {
                             run_id: id,
@@ -158,13 +177,10 @@ impl Repair {
                             attempts: step,
                             tests: check.tests,
                             baseline_failures: baseline.failures,
+                            holdout_tests: holdout.as_ref().map(|(_, original)| original.tests),
                             patch,
                         });
                     }
-                    feedback = format!(
-                        "Tests still fail: {}. Revise the original source. Try a different expression that satisfies all assertions.",
-                        check.diagnostic(&project.tests)
-                    );
                 }
             }
             messages.push(json!({"role":"assistant","content":text}));
