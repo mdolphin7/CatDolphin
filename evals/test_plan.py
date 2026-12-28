@@ -189,6 +189,80 @@ class PlanTest(unittest.TestCase):
             self.assertNotEqual(self.invoke(plan, extra=args).returncode, 0)
         self.assertFalse(json.loads(subprocess.check_output(self.cli+['status'], timeout=5))['runs'])
 
+    def test_cross_file_dependencies_require_separate_authorization(self):
+        self.cross_file_fixture()
+        args = ['--also', 'step', '--verify-pair']
+        pair = self.plan['integration']
+        for task in self.plan['tasks']:
+            task['shared_modules'] = ['policy.py']
+        self.plan['tasks'][0]['holdout_modules'] = ['caller.py']
+        for shared in [[], ['Policy.py'], ['src/policy.py'], ['policy.py', 'policy.py']]:
+            out = self.invoke(dict(self.plan, integration=dict(pair, shared_modules=shared)), extra=args)
+            self.assertNotEqual(out.returncode, 0)
+        pair['shared_modules'] = ['policy.py']
+        for private in [['x.py', 'src/X.py'], ['src/caller.py'], ['policy/__init__.py'],
+                        ['checks/combined.py'], ['PRIVATE_STEP.py'], ['src/HOUR.py'], ['test_hour.py'],
+                        ['a.py','b.py','c.py','d.py'], ['../other.py'], ['a.txt']]:
+            out = self.invoke(dict(self.plan, integration=dict(pair, private_modules=private)), extra=args)
+            self.assertNotEqual(out.returncode, 0, private)
+        self.assertFalse(json.loads(subprocess.check_output(self.cli+['status'], timeout=5))['runs'])
+
+    def test_cross_file_shared_and_private_dependencies_are_pinned_and_isolated(self):
+        edits = self.cross_file_fixture()
+        shared = ['policy.py', 'limits.py']
+        (self.root/'limits.py').write_text('HOURS = 24\n')
+        (self.root/'policy.py').write_text('from limits import HOURS\n# policy_marker\n')
+        edits[0]['replacement'] = 'return (x + 1) % HOURS'
+        for i, task in enumerate(self.plan['tasks']):
+            task['shared_modules'] = shared if i else shared[::-1]
+            task['holdout_modules'] = [f'caller_{i}.py']
+            source = self.root/task['file']
+            source.write_text(source.read_text() + 'from policy import HOURS\n')
+            (self.root/f'caller_{i}.py').write_text('from pathlib import Path\n'
+                'assert len(list(Path(".").rglob("*.py"))) == 5\n')
+            hidden = self.root/task['holdout']
+            hidden.write_text(f'import caller_{i}\n' + hidden.read_text())
+            visible = self.root/task['test']
+            visible.write_text('from pathlib import Path\nassert len(list(Path(".").rglob("*.py"))) == 4\n' + visible.read_text())
+        pair = self.plan['integration']
+        pair.update(shared_modules=shared[::-1], private_modules=['workflow.py','fees.py'])
+        (self.root/'fees.py').write_text('import step\ndef cost(): return step.add_two(1)\n')
+        (self.root/'workflow.py').write_text('import hour, fees\ndef quote(): return hour.next_hour(23) + fees.cost()\n')
+        suite = self.root/pair['test']
+        suite.write_text(suite.read_text().replace('hour, step', 'workflow').replace('== 3', '== 7')
+                         .replace('hour.next_hour(23) + step.add_two(1)', 'workflow.quote()'))
+        self.plan['base'] = self.commit()
+        for name in ['limits.py', 'workflow.py']:
+            (self.root/name).write_text('dirty checkout')
+        requests = []
+        with model_server(edits, requests=requests) as port:
+            out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--verify-pair'])
+        self.assertEqual(out.returncode, 0, out.stderr)
+        report = json.loads(out.stdout)
+        self.assertEqual(report['integration'], 'passed')
+        self.assertEqual(report['combined_patch'], ''.join(t['receipt']['patch'] for t in report['tasks']))
+        self.assertEqual(len(requests), 2)
+        for marker in ['workflow', 'quote(', 'fees', 'caller_', 'policy_marker', 'dirty checkout']:
+            self.assertNotIn(marker, json.dumps(requests) + out.stdout + out.stderr)
+        for name in ['limits.py', 'workflow.py']:
+            self.assertEqual((self.root/name).read_text(), 'dirty checkout')
+
+    def test_cross_file_integration_requires_modules_on_both_runs(self):
+        edits = self.cross_file_fixture(extra='if hour.next_hour(23) != 0:\n    import wrapper\n')
+        suite = self.root/'checks/combined.py'
+        suite.write_text(suite.read_text().replace('== 3', '== 4'))
+        (self.root/'wrapper.py').write_text('x = 1\n')
+        self.plan['base'] = self.commit()
+        for module in ['missing.py', 'wrapper.py']:
+            self.plan['integration']['private_modules'] = [module]
+            with model_server(edits) as port:
+                out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--verify-pair'])
+            self.assertNotEqual(out.returncode, 0)
+            report = json.loads(out.stdout)
+            self.assertEqual(report['succeeded'], 2)
+            self.assertEqual(report['integration'], 'error')
+            self.assertNotIn('combined_patch', report)
+
     def test_cross_file_replays_both_patches_privately_in_either_order(self):
         edits = self.cross_file_fixture()
         for path in ['hour.py', 'step.py', 'checks/combined.py']:
