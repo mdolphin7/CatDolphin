@@ -1160,38 +1160,8 @@ class Case(unittest.TestCase):
     let status = Ledger::open(db).unwrap().status().unwrap();
     assert_eq!(status.runs[0].state, "failed");
     assert_eq!(status.totals.calls, 0);
-    // Local development may lack a sandbox. CI must exercise the real runner.
-    if std::env::var_os("GITHUB_ACTIONS").is_none() {
-        #[cfg(target_os = "macos")]
-        if !std::path::Path::new(
-            "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework",
-        )
-        .exists()
-        {
-            return;
-        }
-        #[cfg(target_os = "linux")]
-        if !Command::new("/usr/bin/bwrap")
-            .args([
-                "--unshare-all",
-                "--ro-bind",
-                "/usr",
-                "/usr",
-                "--ro-bind-try",
-                "/lib",
-                "/lib",
-                "--ro-bind-try",
-                "/lib64",
-                "/lib64",
-                "--",
-                "/usr/bin/python3",
-                "-V",
-            ])
-            .output()
-            .is_ok_and(|o| o.status.success())
-        {
-            return;
-        }
+    if !sandbox_available() {
+        return;
     }
     // A verified patch must reach stdout before the run can succeed.
     for json in [true, false] {
@@ -2457,4 +2427,223 @@ fn repository_question_pins_committed_evidence_and_separates_context_from_citati
         fs::read_to_string(root.join("b.py")).unwrap(),
         "page_count dirty"
     );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn sandbox_available() -> bool {
+    // Local development may lack a sandbox. CI must exercise the real runner.
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        #[cfg(target_os = "macos")]
+        if !std::path::Path::new(
+            "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework",
+        )
+        .exists()
+        {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        if !Command::new("/usr/bin/bwrap")
+            .args([
+                "--unshare-all",
+                "--ro-bind",
+                "/usr",
+                "/usr",
+                "--ro-bind-try",
+                "/lib",
+                "/lib",
+                "--ro-bind-try",
+                "/lib64",
+                "/lib64",
+                "--",
+                "/usr/bin/python3",
+                "-V",
+            ])
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn independent_tests_block_overfitting_without_exposing_the_suite() {
+    if !sandbox_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = "def next_hour(x):\n    return x + 1\n";
+    let visible = "import unittest, os
+from clock import next_hour
+class Visible(unittest.TestCase):
+    def test_wrap(self):
+        self.assertEqual(len(os.listdir('.')),2)
+        self.assertEqual(next_hour(23),0)
+";
+    let private = "import unittest, os
+from clock import next_hour
+class PrivateMarker(unittest.TestCase):
+    def test_midday(self):
+        self.assertEqual(len(os.listdir('.')),2)
+        self.assertEqual(next_hour(12),13,'diagnostic-marker')
+    def test_zero(self): self.assertEqual(next_hour(0),1)
+";
+    let drift = "import unittest
+from clock import next_hour
+class Dynamic(unittest.TestCase):
+    def test_wrap(self): self.assertEqual(next_hour(23),0)
+    if next_hour(23) == 0:
+        def test_extra(self): pass
+";
+    for (path, text) in [
+        ("clock.py", source),
+        ("visible.py", visible),
+        ("copy.py", visible),
+        ("secret.py", private),
+        ("drift.py", drift),
+        ("broken.py", "raise ValueError('hidden-import-error')\n"),
+    ] {
+        fs::write(root.join(path), text).unwrap();
+    }
+    for args in [
+        vec!["init", "-q", "--template="],
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "clock",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    fs::write(root.join("secret.py"), "uncommitted").unwrap();
+    let run = |db: &str, holdout: &str, port: u16, tokens: u32| {
+        Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", root.join(db))
+            .args([
+                "--json",
+                "repair",
+                "fix rollover",
+                "--file",
+                "clock.py",
+                "--test",
+                "visible.py",
+                "--holdout",
+                holdout,
+                "--model",
+                "fixture",
+                "--port",
+                &port.to_string(),
+                "--max-output-tokens",
+                &tokens.to_string(),
+            ])
+            .output()
+            .unwrap()
+    };
+    for bad in [
+        "clock.py",
+        "visible.py",
+        "copy.py",
+        "../secret.py",
+        "absent.py",
+        "broken.py",
+    ] {
+        let out = run("invalid", bad, 1, 8);
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("hidden-import-error"));
+    }
+    assert_eq!(
+        Ledger::open(root.join("invalid"))
+            .unwrap()
+            .status()
+            .unwrap()
+            .totals
+            .calls,
+        0
+    );
+    let (port, server) = serve(
+        vec![reply(json!({"line":2,"replacement":"return (x + 1) % 24"}))],
+        root.join("clock.py"),
+        None,
+    );
+    let out = run("drift", "drift.py", port, 8);
+    assert_eq!(server.join().unwrap().len(), 1);
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("suite changed"));
+    for (db, tokens) in [("exhausted", 4), ("recovered", 8)] {
+        let mut replies = vec![reply(
+            json!({"line":2,"replacement":"return x if x != 23 else 0"}),
+        )];
+        if tokens == 8 {
+            replies.push(reply(json!({"line":2,"replacement":"return (x + 1) % 24"})));
+        }
+        let (port, server) = serve(replies, root.join("clock.py"), None);
+        let out = run(db, "secret.py", port, tokens);
+        let requests = server.join().unwrap();
+        for request in &requests {
+            for marker in [
+                "PrivateMarker",
+                "secret.py",
+                "diagnostic-marker",
+                "next_hour(12)",
+                "12 != 13",
+            ] {
+                assert!(!request.to_string().contains(marker));
+            }
+        }
+        let status = Ledger::open(root.join(db)).unwrap().status().unwrap();
+        assert_eq!(status.totals.output, u64::from(tokens));
+        assert_eq!(status.active, 0);
+        if tokens == 4 {
+            assert!(!out.status.success() && out.stdout.is_empty());
+            assert_eq!(status.runs[0].state, "failed");
+            assert!(String::from_utf8_lossy(&out.stderr).contains("budget exhausted"));
+        } else {
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(requests[1]["max_tokens"], 4);
+            assert!(
+                requests[1]
+                    .to_string()
+                    .contains("Independent assertions failed")
+            );
+            let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(receipt["tests"], 1);
+            assert_eq!(receipt["holdout_tests"], 2);
+            assert_eq!(receipt["attempts"], 2);
+            assert!(
+                receipt["patch"]
+                    .as_str()
+                    .unwrap()
+                    .contains("+    return (x + 1) % 24")
+            );
+        }
+        assert_eq!(fs::read_to_string(root.join("clock.py")).unwrap(), source);
+        assert_eq!(
+            fs::read_to_string(root.join("secret.py")).unwrap(),
+            "uncommitted"
+        );
+    }
 }

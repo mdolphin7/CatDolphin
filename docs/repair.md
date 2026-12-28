@@ -26,3 +26,5 @@ The runner uses macOS sandbox-exec with Command Line Tools Python or Linux /usr/
 In a disposable clone of [PyPA sampleproject](https://github.com/pypa/sampleproject/tree/621e4974ca25ce531773def586ba3ed8e736b3fc), change the plus sign in src/sample/simple.py to a minus and commit locally. Keep the upstream test unchanged. Run the command above with Qwen2.5-1.5B-Instruct Q4_K_M served by llama.cpp b13678 at temperature zero. The macOS release build reproduced the failure, selected both files automatically and restored the original bytes in one call (203 input tokens including 49 cached, 14 output). The patch passed the original test in a separate clone and additional inputs of -100, -1, 0, 1, 100 and 10^20. This is one seeded regression. CI needs no live model.
 
 See the [offline repair benchmark](phase-16.md) for the development and transfer suites.
+
+Optional independent validation is available with [repair --holdout](phase-18.md). Only the source and visible test are included in model prompts.

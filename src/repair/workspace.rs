@@ -143,6 +143,48 @@ impl<'a> Project<'a> {
             tests,
         })
     }
+    pub async fn holdout(&self) -> Result<Option<(Self, Check)>> {
+        let Some(path) = &self.spec.holdout else {
+            return Ok(None);
+        };
+        if !valid_path(path)
+            || path.eq_ignore_ascii_case(&self.file)
+            || path.eq_ignore_ascii_case(&self.test)
+        {
+            return Err("expected a distinct repository-relative holdout file".into());
+        }
+        let tests = read_blob(&self.spec.repo, &self.base, path).await?;
+        if tests == self.tests {
+            return Err("holdout duplicates the visible tests".into());
+        }
+        // Only the source and this suite enter its staging directory.
+        let suite = Self {
+            spec: self.spec,
+            base: self.base.clone(),
+            file: self.file.clone(),
+            source: self.source.clone(),
+            test: path.clone(),
+            tests,
+        };
+        let original = suite.verify(None).await?;
+        if original.rejected || original.errors != 0 {
+            return Err("invalid holdout baseline".into());
+        }
+        Ok(Some((suite, original)))
+    }
+
+    pub async fn accepts(&self, original: &Check, candidate: (&str, &str, usize)) -> Result<bool> {
+        let check = self.verify(Some(candidate)).await?;
+        if check.rejected
+            || check.errors != 0
+            || check.tests != original.tests
+            || check.suite != original.suite
+        {
+            return Err("independent verification failed or suite changed".into());
+        }
+        Ok(check.passed && check.failures == 0)
+    }
+
     pub async fn ensure_current(&self) -> Result<()> {
         if git(&self.spec.repo, &["rev-parse", "--verify", "HEAD^{commit}"])
             .await?
@@ -313,6 +355,7 @@ mod tests {
             repo: root.into(),
             file: None,
             test: None,
+            holdout: None,
             model: "fixture".into(),
             port: 1.try_into()?,
             attempts: 2,
