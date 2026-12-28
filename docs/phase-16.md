@@ -31,3 +31,11 @@ Single paired runs on macOS with Qwen3-4B-Instruct-2507, llama.cpp b13678, tempe
 | Transfer | Updated | 5/6 | 9 | 3 | 2 | 2,339 | 4.616 |
 
 All calls reported usage. Neither run needed manual corrections. Total tokens and elapsed time rose slightly. The updated model exhausted the budget for cap_100 and scale. These small, single-expression fixtures cannot establish repository-level coding ability.
+
+## Try the sandbox repair in a browser
+
+Start the [question workbench](phase-15c.md) with a trusted offline model on a Mac or Linux machine with Git and a supported [test sandbox](repair.md). Select **试修分页错误** without choosing any files. The demo calculates how many pages are needed for ten items per page. The original expression drops a partial page, so eleven items produce one page instead of two.
+
+The browser sends an empty JSON object. The workbench creates its own temporary Git repository with a fixed Python module and a single test covering five inputs. Only this fixture goes to the repair command. The demo ignores the question and selected files, accepts no code or paths from the browser and shares the workbench concurrency and request limits. It permits two model attempts within 45 seconds and 1,024 completion tokens. A successful result shows the patch, test counts, elapsed time and reported usage. A failure publishes no patch. The demo removes the temporary repository on normal completion and never writes the change back to a user project.
+
+In one local browser trial, the initial test failed and the second attempt passed the same test in the sandbox. The page showed 1.4 seconds, 550 input tokens and 54 output tokens. Switching to the cross-file question example cleared the patch and displayed the correct citation with separate usage. No manual correction was needed. This fixed demonstration covers one return expression. It does not establish general repair capability or correctness on untested inputs.

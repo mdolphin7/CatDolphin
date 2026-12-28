@@ -1,5 +1,6 @@
 import http.client
 import json
+import os
 import socket
 import tempfile
 import threading
@@ -43,6 +44,7 @@ class WorkbenchTest(unittest.TestCase):
 class LocalTest(WorkbenchTest):
     def test_question_mode_is_opt_in(self):
         self.request('/ask', '{}', 404)
+        self.request('/repair-demo', '{}', 404)
         self.request('/ask.js', expected=404)
 
     def test_dispatch(self):
@@ -228,3 +230,33 @@ class QuestionTest(WorkbenchTest):
             self.assertEqual(response['usage']['input'], 14)
             self.assertEqual(response['usage']['output'], 6)
             self.assertEqual(list(session.root.iterdir()), [])
+
+    def test_demo_uses_only_the_fixed_fixture_and_shared_limits(self):
+        session = self.server.session
+        for payload in [{'files':['x']}, {'repo':'.'}, {'question':'q'}, None, []]:
+            self.request('/repair-demo', json.dumps(payload), 400)
+        self.request('/repair-demo', '{}', 403, Origin='http://example.invalid')
+        with session.admission:
+            self.request('/repair-demo', '{}', 409)
+        self.assertEqual(session.remaining, 100)
+        with patch('app.repair_demo', side_effect=OSError):
+            self.request('/repair-demo', '{}', 503)
+        self.assertEqual(session.remaining, 99)
+        self.assertEqual(list(session.root.iterdir()), [])
+
+    @unittest.skipUnless(os.getenv('GITHUB_ACTIONS') or os.getenv('CATD_TEST_SANDBOX'),
+                         'requires a working repair sandbox')
+    def test_repair_demo_retries_in_the_real_sandbox(self):
+        from evals.fixture import model_server
+        session = self.server.session
+        actions = [dict(line=2, replacement='return x // 10 + 1'),
+                   dict(line=2, replacement='return (x + 9) // 10')]
+        with model_server(actions) as port:
+            session.port = port
+            result = json.loads(self.request('/repair-demo', '{}'))
+        self.assertEqual(result['baseline_failures'], 1)
+        self.assertEqual(result['tests'], 1)
+        self.assertEqual(result['attempts'], 2)
+        self.assertEqual(result['usage']['calls'], 2)
+        self.assertIn('+    return (x + 9) // 10', result['patch'])
+        self.assertEqual(list(session.root.iterdir()), [])

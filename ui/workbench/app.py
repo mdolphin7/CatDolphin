@@ -78,6 +78,22 @@ class Session:
         return self.invoke('dashboard')['ledger']['runs']
 
 
+def repair_demo(root):
+    # Only these fixed inputs enter the throwaway repository.
+    if os.name != 'posix':
+        raise OSError('unsupported repair sandbox')
+    (root/'sample.py').write_bytes(b'def calculate(x):\n    return x // 10\n')
+    checks = ''.join(f'        self.assertEqual(calculate({x}), {y})\n'
+                     for x, y in [(0, 0), (1, 1), (10, 1), (11, 2), (109, 11)])
+    (root/'test_sample.py').write_bytes(('import unittest\nfrom sample import calculate\n'
+        'class Case(unittest.TestCase):\n    def test_values(self):\n' + checks).encode())
+    for args in [['init', '-q', '--template='], ['add', 'sample.py', 'test_sample.py'],
+                 ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'demo']]:
+        subprocess.run(['git', *args], cwd=root, capture_output=True, check=True, timeout=3,
+                       env={'PATH':'/usr/bin:/bin', 'GIT_CONFIG_GLOBAL':'/dev/null', 'GIT_CONFIG_NOSYSTEM':'1'})
+    return ['repair', '--repo', '.', '--file', 'sample.py', '--test', 'test_sample.py']
+
+
 class Questions:
     def __init__(self, root, model, port):
         self.root = root
@@ -86,7 +102,8 @@ class Questions:
         self.admission = Lock()
         self.remaining = 100
 
-    def ask(self, data):
+    @staticmethod
+    def validate(data):
         if not isinstance(data, dict) or set(data) != {'question', 'files'}:
             raise ValueError
         question, files = data['question'], data['files']
@@ -95,6 +112,15 @@ class Questions:
                 or not 1 <= len(files) <= 4 or any(not isinstance(text, str) or not text
                     or '\0' in text or len(text.encode()) > 65536 for text in files)):
             raise ValueError
+        return question, files
+
+    def submit(self, data, *, demo):
+        if demo:
+            if data != {}:
+                raise ValueError
+            question, files = 'Fix the failing test.', []
+        else:
+            question, files = self.validate(data)
         if not self.admission.acquire(blocking=False):
             raise BlockingIOError
         try:
@@ -103,8 +129,9 @@ class Questions:
             self.remaining -= 1
             with tempfile.TemporaryDirectory(dir=self.root) as tmp:
                 cli = [CLI, '--db', Path(tmp)/'ledger', '--json']
-                args = ['ask', '--model=' + self.model, '--port', str(self.port),
-                        '--timeout-secs', '45', '--max-output-tokens', '1024']
+                args = repair_demo(Path(tmp)) if demo else ['ask']
+                args.extend(['--model=' + self.model, '--port', str(self.port),
+                             '--timeout-secs', '45', '--max-output-tokens', '1024'])
                 if len(files) > 1:
                     args.append('--across')
                 for i, text in enumerate(files):
@@ -183,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.local() or self.headers.get_all('Origin') != ['http://' + self.server.host]:
             return self.respond(403)
-        paths = ('/ask',) if self.server.questions else ('/tasks', '/validate')
+        paths = ('/ask', '/repair-demo') if self.server.questions else ('/tasks', '/validate')
         if self.path not in paths:
             return self.respond(404)
         if self.headers.get_all('Content-Type') != ['application/json'] or 'Transfer-Encoding' in self.headers:
@@ -199,7 +226,7 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(raw.decode('utf8'), object_pairs_hook=unique)
             if self.server.questions:
                 try:
-                    answer = self.server.session.ask(data)
+                    answer = self.server.session.submit(data, demo=self.path == '/repair-demo')
                 except BlockingIOError:
                     return self.respond(409)
                 return self.respond(200, json.dumps(answer).encode())

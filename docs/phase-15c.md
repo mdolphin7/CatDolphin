@@ -27,3 +27,5 @@ One request can run at a time, with at most 100 admitted requests per process. T
 ## Local check
 
 A browser trial with offline Qwen3-4B-Instruct-2507 returned Italy for both English and Chinese versions of the built-in question. Each result cited destinations.txt line 1. Two calls per question reported 314 and 317 input tokens respectively, with 24 output tokens each. Editing the question cleared the previous result. These are small synthetic examples.
+
+With a supported sandbox, choose **试修分页错误** to [try a fixed repair](phase-16.md#try-the-sandbox-repair-in-a-browser) without submitting your question or selected files.

@@ -8,7 +8,7 @@
   <script defer src="/ask.js"></script>
 </head>
 <body>
-  <header><strong>◈ CatDolphin</strong><span>本地模型 · 只读问答</span></header>
+  <header><strong>◈ CatDolphin</strong><span>本地模型 · 文件问答与修复演示</span></header>
   <main>
     <section>
       <small>01 / 文件问答</small>
@@ -20,9 +20,11 @@
         <textarea id="question" aria-label="问题" placeholder="输入问题，或试试下方的跨文件示例" maxlength="4096" required></textarea>
         <div class="row"><button type="button" id="example">载入跨文件示例</button><button id="send">提问 ↗</button></div>
       </form>
+      <div class="examples"><button type="button" id="repair">试修分页错误</button><span>每页 10 条，为什么第 11 条会丢失？</span></div>
+      <span>沙箱演示只使用内置代码和测试，不读取所选文件，不写回补丁。</span>
       <p id="status" role="status"></p>
       <article id="result" hidden aria-live="polite"><small id="usage"></small><p id="answer"></p></article>
-      <footer>提交后，所选内容会传给本机工作台，问题和摘录会发送到启动时指定的模型。只使用可信的离线模型。每次提问独立执行。</footer>
+      <footer>点击「提问」后，所选内容会传给本机工作台，问题和摘录会发送到启动时指定的模型。只使用可信的离线模型。每次提问独立执行。</footer>
     </section>
     <aside><small>02 / 证据</small><h2>引用原文</h2><ol id="citations"></ol><footer>引用可帮助核对答案。请检查原文是否足以支持结论。</footer></aside>
   </main>

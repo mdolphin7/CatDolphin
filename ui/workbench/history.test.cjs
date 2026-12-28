@@ -182,3 +182,23 @@ test('file questions keep names in the browser and clear stale evidence', async(
   assert.equal(calls.length,2);
   assert.equal(nodes.send.disabled,false);
 });
+
+test('repair demo submits no selected files and displays only the returned patch', async()=>{
+  const nodes = {}, calls = [];
+  const document = {getElementById:id=>nodes[id]??=new Element(), createElement:()=>new Element()};
+  const fetch = async (url, options) => {
+    calls.push([url, JSON.parse(options.body)]);
+    return {ok:true,json:async()=>({patch:'<diff>', attempts:2, tests:1, baseline_failures:1,
+      usage:{calls:2,input:30,output:6}})};
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('./ask.js'),'utf8'),
+    {document,fetch,performance,AbortSignal,TextDecoder,File:require('node:buffer').File});
+  nodes.example.onclick();
+  await nodes.repair.onclick();
+  assert.deepEqual(calls,[['/repair-demo',{}]]);
+  assert.equal(nodes.answer.textContent,'<diff>');
+  assert.match(nodes.usage.textContent,/2 次调用/);
+  assert.match(nodes.status.textContent,/复验通过 1 项/);
+  assert.equal(nodes.citations.children.length,0);
+  assert.equal(nodes.send.disabled,false);
+});
