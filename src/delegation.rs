@@ -1,5 +1,7 @@
 //! Owner-selected limits for synthetic local drafts.
+mod batch;
 use crate::{Error, Ledger, OptionalExtension, Result, memory::project_path, params, version};
+pub use batch::{BatchResult, Receipt};
 use serde::Serialize;
 use std::path::Path;
 
@@ -141,26 +143,41 @@ impl Ledger {
         request: &str,
         values: &[u8],
     ) -> Result<Draft> {
+        crate::check_text(request)?;
+        validate_values(values)?;
+        match self.draft_in(&project_path(project)?, workflow, request, values)? {
+            BatchResult::Drafted(draft) => Ok(draft),
+            BatchResult::Denied { .. } => Err(Error::Invalid("draft denied by policy")),
+            BatchResult::Conflict => Err(Error::Invalid("conflicting draft request")),
+            BatchResult::PolicyChanged => {
+                Err(Error::Invalid("draft policy changed, use a new request ID"))
+            }
+        }
+    }
+
+    // Callers validate the request and percentages before entering the transaction.
+    fn draft_in(
+        &mut self,
+        project: &str,
+        workflow: Workflow,
+        request: &str,
+        values: &[u8],
+    ) -> Result<BatchResult> {
         use crate::Outcome;
         use sha2::{Digest, Sha256};
-        crate::check_text(request)?;
-        if !(1..=100).contains(&values.len()) || values.iter().any(|v| *v > 100) {
-            return Err(Error::Invalid("expected 1–100 percentages in 0–100"));
-        }
-        let project = project_path(project)?;
         let digest = Sha256::digest(values);
         let tx = self.0.transaction_with_behavior(crate::Immediate)?;
-        let policy = current(&tx, &project, workflow)?;
+        let policy = current(&tx, project, workflow)?;
         let allowed = values.len() <= usize::from(policy.limit);
-        let run_id = if let Some(old) = lookup(&tx, &project, request)? {
+        let run_id = if let Some(old) = lookup(&tx, project, request)? {
             if old.workflow != workflow.name() || old.digest != digest[..] {
-                return Err(Error::Invalid("conflicting draft request"));
+                return Ok(BatchResult::Conflict);
             }
             if old.revision != policy.revision {
-                return Err(Error::Invalid("draft policy changed, use a new request ID"));
+                return Ok(BatchResult::PolicyChanged);
             }
             if !old.allowed {
-                return Err(Error::Invalid("draft denied by policy"));
+                return Ok(BatchResult::Denied { run_id: old.run_id });
             }
             old.run_id
         } else {
@@ -192,11 +209,18 @@ impl Ledger {
         };
         let text = allowed.then(|| workflow.render(values));
         tx.commit()?;
-        Ok(Draft {
-            run_id,
-            text: text.ok_or(Error::Invalid("draft denied by policy"))?,
+        Ok(match text {
+            Some(text) => BatchResult::Drafted(Draft { run_id, text }),
+            None => BatchResult::Denied { run_id },
         })
     }
+}
+
+fn validate_values(values: &[u8]) -> Result<()> {
+    if !(1..=100).contains(&values.len()) || values.iter().any(|v| *v > 100) {
+        return Err(Error::Invalid("expected 1–100 percentages in 0–100"));
+    }
+    Ok(())
 }
 
 impl Workflow {

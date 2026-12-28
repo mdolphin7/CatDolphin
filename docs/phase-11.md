@@ -34,3 +34,7 @@ Select **Open JSONL** and choose the printed path. The last frame should show on
 Keep exports private. They include run labels from the entire ledger and review IDs from the selected project. Use one ledger and project per export. The viewer checks structure and totals, but cannot verify provenance. It accepts UTF-8 JSON Lines up to 16 MiB, 60 snapshots and 500 runs per snapshot. Counts must fit JavaScript safe integers. Deep trees above 12 levels of indentation use a list with parent IDs. No task control or approval actions are available.
 
 Run node --test ui/frames.test.cjs with Node.js 22 or later to check the parser. Viewing needs no Node.js installation.
+
+## Acceptance
+
+Browser acceptance was confirmed for e3eff6e. The merged version at ad6fa41 passed 109 Rust tests, 19 Python checks, four Node tests and the local release build on macOS with 96.75% Rust line coverage. Linux and Windows CI passed. Hosted macOS was cancelled for capacity. The viewer replays exported snapshots only.
