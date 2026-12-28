@@ -14,6 +14,7 @@ button:disabled { opacity:.45; cursor:default }
 button:enabled:hover { border-color:#294cca }
 :focus-visible,.open:focus-within { outline:3px solid #cb6900; outline-offset:2px }
 #error { color:#a12e36 }
+.timeline[hidden] { display:none }
 .timeline { margin:18px 0; flex-wrap:nowrap }
 #slider { flex:1; min-width:40px; accent-color:#294cca }
 #metrics,.workspace,aside { display:grid; gap:16px; align-items:start }
@@ -55,3 +56,12 @@ footer { margin-top:20px }
 .amount { display:block; color:#2447b7; font-size:16px; font-weight:700; margin-top:5px }
 #details .amount { font-size:22px }
 #metrics article:nth-child(3) { background:#e5edff; border-color:#c1d1fa }
+
+/* A batch has one root and a single level of named tasks. */
+@media(max-width:560px) {
+  #map.batch .branch { display:block; width:auto }
+  #map.batch .node { width:100% }
+  #map.batch .group { margin:0 0 0 22px }
+  #map.batch .group:before { display:none }
+  #map.batch .group>.branch:first-child:after { top:0 }
+}
