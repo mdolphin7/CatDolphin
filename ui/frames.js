@@ -97,7 +97,13 @@ function repairFrame(report) {
   check(tasks.length + skipped >= 2 && tasks.length + skipped <= 8 && cancelled <= 1);
   check(!skipped || cancelled === 1);
   const usage = u => Object.fromEntries(counters.map(k => [k, u[k]]));
-  const state = cancelled ? 'cancelled' : failed ? 'failed' : 'succeeded';
+  const {integration} = report;
+  if (integration !== undefined) {
+    check(tasks.length + skipped === 2);
+    check(succeeded === 2 ? ['passed','failed','error','timeout'].includes(integration) : integration === 'skipped');
+  }
+  const pairFailed = integration !== undefined && integration !== 'passed';
+  const state = cancelled ? 'cancelled' : failed || pairFailed ? 'failed' : 'succeeded';
   const root = {id:report.run_id, label:'Repair batch', state, parent:null,
     usage:Object.fromEntries(counters.map(k => [k, 0]))};
   const names = new Set();
@@ -148,7 +154,7 @@ function repairFrame(report) {
   const ledger = {runs, active:0, active_children:0, totals:usage(report.usage),
     runs_without_usage:runs.filter(r => r.usage.calls === 0).length};
   return validate({ledger, project_reviews:[], more_reviews:false,
-    batch:{base, succeeded, failed, cancelled, skipped, elapsed, retries}}, true);
+    batch:{base, succeeded, failed, cancelled, skipped, elapsed, retries, integration}}, true);
 }
 
 function parseImport(text) {

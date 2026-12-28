@@ -19,6 +19,9 @@ pub struct Repair {
     /// Run another reviewed task in order. Repeat up to seven times. Emits a JSON report.
     #[arg(long, requires = "plan_stdin")]
     also: Vec<String>,
+    /// Test two selected repairs together in one module, including both independent suites.
+    #[arg(long, requires = "also", conflicts_with = "record_experience")]
+    verify_pair: bool,
     /// Include this delivered batch in the project's recent repair statistics.
     #[arg(long, requires = "also")]
     record_experience: bool,
@@ -65,7 +68,9 @@ struct Edit {
 }
 
 #[derive(Serialize)]
-struct Receipt {
+struct Receipt<'a> {
+    #[serde(skip)]
+    replay: Option<Box<batch::Replay<'a>>>,
     run_id: i64,
     base: String,
     file: String,
@@ -82,7 +87,7 @@ struct Receipt {
     patch: String,
 }
 
-impl Receipt {
+impl Receipt<'_> {
     fn publish(self, as_json: bool) -> Result<()> {
         if as_json {
             return crate::publish_json(&self);
@@ -131,7 +136,7 @@ impl Repair {
         let id = ledger.start("repair", None)?;
         let deadline = Duration::from_secs(self.timeout_secs);
         let mut progress = Progress::default();
-        let result: Result<Option<Receipt>> = rt.block_on(async {
+        let result: Result<Option<Receipt<'_>>> = rt.block_on(async {
             tokio::select! {
                 biased;
                 signal = tokio::signal::ctrl_c() => signal.map(|_| None).map_err(Into::into),
@@ -153,7 +158,7 @@ impl Repair {
         ledger: &mut Ledger,
         id: i64,
         progress: &mut Progress,
-    ) -> Result<Receipt> {
+    ) -> Result<Receipt<'_>> {
         progress.reason = "selection";
         let mut project = Project::load(self).await?;
         if let Some(symbol) = &self.symbol {
@@ -263,9 +268,9 @@ impl Repair {
                         *outcome = "verified";
                         return Ok(Receipt {
                             run_id: id,
-                            base: project.base,
-                            file: project.file,
-                            test: project.test,
+                            base: project.base.clone(),
+                            file: project.file.clone(),
+                            test: project.test.clone(),
                             attempts: step,
                             candidate_checks: project.candidate_checks,
                             holdout_checks: holdout
@@ -274,6 +279,16 @@ impl Repair {
                             tests: check.tests,
                             baseline_failures: baseline.failures,
                             holdout_tests: holdout.as_ref().map(|(_, original)| original.tests),
+                            replay: if self.verify_pair {
+                                Some(Box::new(batch::Replay {
+                                    visible: (project, baseline),
+                                    hidden: holdout.ok_or("missing independent suite")?,
+                                    expected,
+                                    line,
+                                }))
+                            } else {
+                                None
+                            },
                             changed_line: line,
                             patch,
                         });

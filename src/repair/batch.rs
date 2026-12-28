@@ -1,11 +1,27 @@
 //! Sequential reviewed tasks. Only the parent owns delivery of the combined report.
-use super::{Repair, Result, workspace};
+use super::{
+    Edit, Repair, Result,
+    workspace::{self, Check, Project},
+};
 use catdolphin::{Ledger, Outcome};
 use serde_json::json;
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
 pub(super) fn execute(ledger: &mut Ledger, tasks: Vec<(String, Repair)>) -> Result<()> {
+    if tasks[0].1.verify_pair {
+        let [(_, a), (_, b)] = tasks.as_slice() else {
+            return Err("pair verification requires exactly two reviewed tasks".into());
+        };
+        if a.file != b.file
+            || a.symbol == b.symbol
+            || [a, b]
+                .iter()
+                .any(|t| !t.shared_modules.is_empty() || !t.holdout_modules.is_empty())
+        {
+            return Err("expected distinct functions in one file without extra modules".into());
+        }
+    }
     // A single runtime worker keeps Ctrl-C observable during blocking SQLite writes.
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -46,9 +62,57 @@ pub(super) fn execute(ledger: &mut Ledger, tasks: Vec<(String, Repair)>) -> Resu
     }
     match result? {
         Outcome::Succeeded => Ok(()),
+        Outcome::Failed if spec.verify_pair => Err("repair pair did not pass".into()),
         Outcome::Failed => Err("one or more repairs failed".into()),
         Outcome::Cancelled => Err("repair batch interrupted".into()),
     }
+}
+
+// Keep the exact individually verified source and suite identities in memory only.
+pub(super) struct Replay<'a> {
+    pub visible: (Project<'a>, Check),
+    pub hidden: (Project<'a>, Check),
+    pub expected: String,
+    pub line: usize,
+}
+
+impl Replay<'_> {
+    // Regenerate context on top of the other individually verified snapshot.
+    fn rebase(&mut self, other: &str) -> Result<(String, String, usize)> {
+        let replacement = self
+            .expected
+            .lines()
+            .nth(self.line - 1)
+            .ok_or("missing verified line")?;
+        self.visible.0.source = other.into();
+        self.hidden.0.source = other.into();
+        self.visible
+            .0
+            .proposal(Edit {
+                line: self.line,
+                replacement: replacement.trim_start().into(),
+            })
+            .ok_or_else(|| "cannot replay pair".into())
+    }
+}
+
+async fn verify_pair([mut a, mut b]: [Box<Replay<'_>>; 2]) -> Result<bool> {
+    if a.line == b.line || a.visible.0.source != b.visible.0.source {
+        return Err("inconsistent pair snapshots".into());
+    }
+    let first = a.rebase(&b.expected)?;
+    let second = b.rebase(&a.expected)?;
+    if first.1 != second.1 {
+        return Err("pair order mismatch".into());
+    }
+    for (task, (patch, expected, line)) in [(a, first), (b, second)] {
+        for (mut suite, original) in [task.visible, task.hidden] {
+            if !suite.accepts(&original, (&patch, &expected, line)).await? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 // Each verified patch replaces one line. Shared unchanged context alone is harmless.
@@ -145,7 +209,10 @@ async fn run(
     let patch_overlaps = overlaps(&edits);
     let mut retries = 0;
     let mut items = Vec::new();
-    for (run, (name, elapsed, receipt, reason, outcomes)) in status.runs.into_iter().zip(results) {
+    let mut replays = Vec::new();
+    for (run, (name, elapsed, mut receipt, reason, outcomes)) in
+        status.runs.into_iter().zip(results)
+    {
         let u = &run.usage;
         if let Some(ref patch) = receipt
             && (u.unreported_calls != 0 || u.calls != u64::from(patch.attempts))
@@ -156,6 +223,9 @@ async fn run(
         if calls != outcomes.len() as u64 {
             return Err("inconsistent batch attempt count".into());
         }
+        if let Some(replay) = receipt.as_mut().and_then(|r| r.replay.take()) {
+            replays.push(replay);
+        }
         let extra = calls.saturating_sub(1);
         retries += extra;
         items.push(
@@ -165,6 +235,25 @@ async fn run(
     }
     let spec = &tasks[0].1;
     let base = spec.expect_head.as_deref().ok_or("missing plan revision")?;
+    let mut integration = "skipped";
+    if spec.verify_pair && failed == 0 && !cancelled {
+        let pair = replays.try_into().map_err(|_| "missing pair snapshots")?;
+        let remaining =
+            Duration::from_secs(2 * spec.timeout_secs).saturating_sub(started.elapsed());
+        integration = tokio::select! {
+            biased;
+            signal = &mut interrupt => {
+                signal??;
+                return Ok(Outcome::Cancelled);
+            }
+            result = timeout(remaining, verify_pair(pair)) => match result {
+                Ok(Ok(true)) => "passed",
+                Ok(Ok(false)) => "failed",
+                Ok(Err(_)) => "error",
+                Err(_) => "timeout",
+            }
+        };
+    }
     // Earlier receipts may have gone stale while a later task ran.
     tokio::select! {
         biased;
@@ -177,12 +266,15 @@ async fn run(
         }
     }
     let succeeded = ids.len() - failed - usize::from(cancelled);
-    let report = json!({
+    let mut report = json!({
         "run_id":parent,"base":base,"tasks":items,"elapsed_ms":started.elapsed().as_millis(),
         "succeeded":succeeded,"failed":failed,"cancelled":usize::from(cancelled),
         "patch_overlaps":patch_overlaps,
         "skipped":tasks.len()-ids.len(),"retries":retries,"usage":status.totals,
     });
+    if spec.verify_pair {
+        report["integration"] = json!(integration);
+    }
     // A bounded write can complete after Ctrl-C. Never admit that report.
     let delivered = crate::publish_json(&report);
     if !cancelled && interrupt.is_finished() {
@@ -192,7 +284,7 @@ async fn run(
     delivered?;
     Ok(if cancelled {
         Outcome::Cancelled
-    } else if failed != 0 {
+    } else if failed != 0 || (spec.verify_pair && integration != "passed") {
         Outcome::Failed
     } else {
         Outcome::Succeeded

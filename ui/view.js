@@ -116,6 +116,7 @@ function draw(index) {
     byId('coverage').textContent = coverage;
     panel.replaceChildren(element('small', 'Commit reported by the file'), element('p', batch.base),
       element('p', 'Local import only. Results have not been reverified. Patches are hidden.'));
+    if (batch.integration) panel.append(element('strong', 'Pair verification · ' + batch.integration));
     return;
   }
   byId('metrics').replaceChildren(
