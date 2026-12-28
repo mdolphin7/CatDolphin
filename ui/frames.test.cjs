@@ -219,3 +219,21 @@ test('live mode polls the fixed session, then stops without showing example data
     else assert.match(nodes.error.textContent, /current status|final result/);
   }
 });
+
+test('a stopped stream still shows the last validated counts on first load and between polls', async () => {
+  for (const state of ['ended', 'stale', 'invalid']) {
+    const data = frame(2);
+    const usage = {...data.ledger.totals, calls:1, input:33, output:12, unpriced_calls:1};
+    data.ledger.runs[1].usage = usage;
+    data.ledger.totals = usage;
+    data.ledger.runs_without_usage = 1;
+    const responses = [{state, frame:data}];
+    if (state === 'stale') responses.unshift({state:'live', frame:frame(2)});
+    const nodes = viewer(async () => ({ok:true, json:async () => responses.shift()}));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(nodes.viewer.hidden, false);
+    assert.match(nodes.title.textContent, /Updates stopped/);
+    assert.match(nodes.error.textContent, /current status|final result/);
+    assert.match(nodes.details.textContent, /45 tokens/);
+  }
+});

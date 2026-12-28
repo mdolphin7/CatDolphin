@@ -202,26 +202,30 @@ async function follow() {
         clearTimeout(timer);
       }
       const {state, frame} = data;
-      if (state === 'invalid' || state === 'ended' || state === 'stale') {
-        title.textContent = 'Updates stopped';
-        byId('error').textContent = state === 'invalid' ? 'Invalid stream. No current status.' :
-          'No final result. Any visible counts are from the last snapshot.';
-        return;
-      }
-      check(['waiting','live','finished'].includes(state));
-      if (state !== 'waiting') {
+      const stopped = ['invalid', 'ended', 'stale'].includes(state);
+      check(stopped || ['waiting', 'live', 'finished'].includes(state));
+      if (frame != null && state !== 'waiting') {
         validate(frame);
         const root = frame.ledger.runs[0];
-        check(root && (root.state === 'running') === (state === 'live'));
-        const caption = state === 'live' ? 'Live repair batch' : 'Batch ' + root.state;
-        if (title.textContent !== caption) title.textContent = caption;
+        if (!stopped) check(root && (root.state === 'running') === (state === 'live'));
         const key = JSON.stringify(frame);
-        if (last !== key) {
+        if (root && last !== key) {
           last = key;
           snapshots = [frame];
           byId('viewer').hidden = false;
           draw(0);
         }
+      }
+      if (stopped) {
+        title.textContent = 'Updates stopped';
+        byId('error').textContent = state === 'invalid' ? 'Invalid stream. No current status.' :
+          'No final result. Any visible counts are from the last snapshot.';
+        return;
+      }
+      if (state !== 'waiting') {
+        check(frame);
+        const caption = state === 'live' ? 'Live repair batch' : 'Batch ' + frame.ledger.runs[0].state;
+        if (title.textContent !== caption) title.textContent = caption;
         if (state === 'finished') return;
       }
       await new Promise(resolve => setTimeout(resolve, 500));
