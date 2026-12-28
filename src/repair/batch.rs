@@ -1,5 +1,5 @@
 //! Sequential reviewed tasks. Only the parent owns delivery of the combined report.
-use super::{Repair, Result, finish_run, workspace};
+use super::{Repair, Result, workspace};
 use catdolphin::{Ledger, Outcome};
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -9,12 +9,37 @@ pub(super) fn execute(ledger: &mut Ledger, tasks: Vec<(String, Repair)>) -> Resu
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    let spec = &tasks[0].1;
+    let history = spec
+        .record_experience
+        .then(|| catdolphin::RepairHistory::new(&spec.repo))
+        .transpose()?;
+    if let Some(history) = &history {
+        history.summary(ledger)?;
+    }
     let parent = ledger.start("repair_batch", None)?;
     let result = rt.block_on(run(ledger, parent, &tasks));
-    finish_run(ledger, parent, result)?.ok_or_else(|| "repair batch interrupted".into())
+    // Only a delivered, uninterrupted report can enter history.
+    let outcome = result.as_ref().copied().unwrap_or(Outcome::Failed);
+    if let Some(history) = history
+        && result.is_ok()
+        && outcome != Outcome::Cancelled
+    {
+        if let Err(error) = history.finish(ledger, parent, tasks.len(), outcome) {
+            ledger.finish(parent, Outcome::Failed)?;
+            return Err(error.into());
+        }
+    } else {
+        ledger.finish(parent, outcome)?;
+    }
+    match result? {
+        Outcome::Succeeded => Ok(()),
+        Outcome::Failed => Err("one or more repairs failed".into()),
+        Outcome::Cancelled => Err("repair batch interrupted".into()),
+    }
 }
 
-async fn run(ledger: &mut Ledger, parent: i64, tasks: &[(String, Repair)]) -> Result<Option<()>> {
+async fn run(ledger: &mut Ledger, parent: i64, tasks: &[(String, Repair)]) -> Result<Outcome> {
     let started = Instant::now();
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
@@ -113,11 +138,11 @@ async fn run(ledger: &mut Ledger, parent: i64, tasks: &[(String, Repair)]) -> Re
         "succeeded":succeeded,"failed":failed,"cancelled":usize::from(cancelled),
         "skipped":tasks.len()-ids.len(),"retries":retries,"usage":status.totals,
     }))?;
-    if cancelled {
-        return Ok(None);
-    }
-    if failed != 0 {
-        return Err("one or more repairs failed".into());
-    }
-    Ok(Some(()))
+    Ok(if cancelled {
+        Outcome::Cancelled
+    } else if failed != 0 {
+        Outcome::Failed
+    } else {
+        Outcome::Succeeded
+    })
 }

@@ -162,7 +162,8 @@ class PlanTest(unittest.TestCase):
             self.commit()
             yield dict(line=2, replacement='return x + 2')
         with model_server(edits()) as port:
-            out = self.invoke(self.plan, 'hour', port, ['--also', 'step'])
+            out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--record-experience'])
+        self.assertFalse(self.experience()['batches'])
         self.assertTrue(out.returncode and not out.stdout)
         self.assertIn('HEAD changed', out.stderr)
         status = json.loads(subprocess.check_output(self.cli+['status'], timeout=5))
@@ -174,7 +175,7 @@ class PlanTest(unittest.TestCase):
             listener.bind(('127.0.0.1', 0))
             listener.listen()
             listener.settimeout(10)
-            command = self.cli + ['repair', 'hour', '--also', 'step', '--repo', self.root,
+            command = self.cli + ['repair', 'hour', '--also', 'step', '--record-experience', '--repo', self.root,
                                   '--plan-stdin', '--model', 'fixture', '--port', str(listener.getsockname()[1])]
             with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True) as child:
@@ -197,6 +198,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual([t['state'] for t in report['tasks']], ['cancelled'])
         status = json.loads(subprocess.check_output(self.cli+['status'], timeout=5))
         self.assertEqual([r['state'] for r in status['runs']], ['cancelled', 'cancelled'])
+        self.assertFalse(self.experience()['batches'])
 
     def test_batch_timeout_preserves_usage_and_next_deadline(self):
         with model_server([STALL, dict(line=2, replacement='return x + 2')]) as port:
@@ -500,3 +502,40 @@ class PlanTest(unittest.TestCase):
                 self.assertTrue(out.returncode and not out.stdout)
                 self.assertEqual(len(requests), 1, out.stderr)
                 self.assertIn(f'"line":{line},', requests[0]['messages'][0]['content'])
+
+    def experience(self, *options):
+        return json.loads(subprocess.check_output(
+            self.cli + ['experience', '--repo', self.root, *options], timeout=5))
+
+    def test_experience_only_tracks_delivered_opted_in_batches(self):
+        self.assertNotEqual(self.invoke(self.plan, extra=['--record-experience']).returncode, 0)
+        hour = dict(line=2, replacement='return (x + 1) % 24')
+        step = dict(line=2, replacement='return x + 2')
+        args = ['--also', 'step']
+        with model_server([hour, step]) as port:
+            self.assertEqual(self.invoke(self.plan, 'hour', port, args).returncode, 0)
+        self.assertFalse(self.experience()['batches'])
+        args.append('--record-experience')
+        with model_server([{}, hour, {}, {}]) as port:
+            out = self.invoke(self.plan, 'hour', port, args)
+        self.assertNotEqual(out.returncode, 0)
+        report = json.loads(out.stdout)
+        history = self.experience()
+        self.assertEqual(history['batches'], [report['run_id']])
+        self.assertEqual(history['usage'], report['usage'])
+        self.assertEqual((history['succeeded'], history['failed'], history['retries']), (1, 1, 2))
+        self.assertEqual((history['recovered_after_retry'], history['failed_after_retry']), (1, 1))
+        with model_server([hour, step], report_usage=False) as port:
+            out = self.invoke(self.plan, 'hour', port, args)
+        self.assertNotEqual(out.returncode, 0)
+        history = self.experience()
+        self.assertEqual(history['batches'], [json.loads(out.stdout)['run_id'], report['run_id']])
+        self.assertEqual(history['usage']['calls'], 4)
+        self.assertEqual(history['usage']['unreported_calls'], 2)
+        self.assertEqual(history['failed'], 3)
+        self.assertTrue(self.experience('--clear')['deleted'])
+        self.assertFalse(self.experience()['batches'])
+        ledger = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+        self.assertEqual(ledger['totals']['calls'], 6)
+        self.assertEqual(ledger['totals']['unreported_calls'], 2)
+        self.assertEqual(ledger['active'], 0)

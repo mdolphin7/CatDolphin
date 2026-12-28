@@ -1,6 +1,8 @@
 //! Durable, single-user accounting for local and delegated agent runs.
 pub mod delegation;
+mod experience;
 mod memory;
+pub use experience::{RepairHistory, RepairSummary};
 pub mod queue;
 pub mod skill;
 pub mod worker;
@@ -445,7 +447,7 @@ impl Ledger {
     }
 
     pub fn status(&self) -> Result<Status> {
-        self.snapshot(None, None)
+        Self::snapshot(&self.0, None, None)
     }
 
     /// Include run events through seq. Zero selects the empty history.
@@ -453,7 +455,7 @@ impl Ledger {
         if seq < 0 {
             return Err(Error::Invalid("event sequence must be nonnegative"));
         }
-        self.snapshot(Some(seq), None)
+        Self::snapshot(&self.0, Some(seq), None)
     }
 
     /// Aggregate only the selected runs, once per existing ID, in ascending ID order.
@@ -461,10 +463,10 @@ impl Ledger {
         if ids.len() > 32 {
             return Err(Error::Invalid("expected at most 32 run IDs"));
         }
-        self.snapshot(None, Some(serde_json::to_string(ids)?))
+        Self::snapshot(&self.0, None, Some(serde_json::to_string(ids)?))
     }
 
-    fn snapshot(&self, seq: Option<i64>, ids: Option<String>) -> Result<Status> {
+    fn snapshot(db: &Connection, seq: Option<i64>, ids: Option<String>) -> Result<Status> {
         // Live status also includes legacy runs without a start event.
         // Labels and parents are immutable. Only a finish event ends a run.
         // Use an indexed ID lookup for a batch, even on a long-lived ledger.
@@ -473,7 +475,7 @@ impl Ledger {
         } else {
             "?2 IS NULL"
         };
-        let mut stmt = self.0.prepare(&format!(
+        let mut stmt = db.prepare(&format!(
             "SELECT r.id,r.label,r.parent,
             CASE WHEN ?1 IS NULL THEN r.state ELSE COALESCE(MAX(payload ->> 'outcome'),'running') END,
             COUNT(payload ->> 'input'),

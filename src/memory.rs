@@ -48,6 +48,15 @@ impl MemoryKey {
         Ok(key)
     }
 
+    pub(crate) fn repairs(project: &Path) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(project_path(project)?.as_bytes());
+        Ok(Self {
+            project: format!("repairs-v1:{digest:x}"),
+            name: "batches".into(),
+        })
+    }
+
     /// Return the approved target so callers need not reopen the original symlink.
     pub fn resolve_source(&self, file: &Path) -> Result<PathBuf> {
         let target = file
@@ -74,7 +83,11 @@ impl Ledger {
         Ok(tx)
     }
 
-    fn write_note(tx: rusqlite::Transaction<'_>, key: &MemoryKey, note: &str) -> Result<()> {
+    pub(crate) fn write_note(
+        tx: rusqlite::Transaction<'_>,
+        key: &MemoryKey,
+        note: &str,
+    ) -> Result<()> {
         tx.execute(
             "INSERT INTO notes(project,name,note) VALUES(?,?,?)
                     ON CONFLICT(project,name) DO UPDATE SET note=excluded.note",
@@ -109,7 +122,7 @@ impl Ledger {
         Self::read_note(&self.0, key)
     }
 
-    fn read_note(db: &rusqlite::Connection, key: &MemoryKey) -> Result<Option<String>> {
+    pub(crate) fn read_note(db: &rusqlite::Connection, key: &MemoryKey) -> Result<Option<String>> {
         let note: Option<String> = db
             .query_row(
                 "SELECT note FROM notes WHERE project=? AND name=?",

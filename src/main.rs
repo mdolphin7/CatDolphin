@@ -119,6 +119,13 @@ enum Command {
     Teach(ask::Teach),
     /// Reproduce a failing Python test at HEAD and emit a verified patch.
     Repair(repair::Repair),
+    /// Inspect recent opted-in repair batches for one project, or clear their references.
+    Experience {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long)]
+        clear: bool,
+    },
     /// Put a note from stdin, get its value or forget it in one project.
     Memory {
         action: MemoryAction,
@@ -345,6 +352,14 @@ fn run(cli: Cli) -> CliResult<()> {
             return Ok(());
         }
         Command::Repair(repair) => return repair.execute(&mut ledger, cli.json),
+        Command::Experience { repo, clear } => {
+            let history = catdolphin::RepairHistory::new(&repo)?;
+            if clear {
+                serde_json::json!({"deleted":history.clear(&mut ledger)?})
+            } else {
+                serde_json::to_value(history.summary(&ledger)?)?
+            }
+        }
         Command::Ask(ask) => return ask.execute(&mut ledger, cli.json),
         Command::Memory {
             action,

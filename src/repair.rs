@@ -19,6 +19,9 @@ pub struct Repair {
     /// Run another reviewed task in order. Repeat up to seven times. Emits a JSON report.
     #[arg(long, requires = "plan_stdin")]
     also: Vec<String>,
+    /// Include this delivered batch in the project's recent repair statistics.
+    #[arg(long, requires = "also")]
+    record_experience: bool,
     #[arg(skip)]
     symbol: Option<String>,
     #[arg(skip)]

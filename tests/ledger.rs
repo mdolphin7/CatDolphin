@@ -358,3 +358,182 @@ fn selected_runs_count_failures_and_gaps_once_across_restart() {
     assert!(db.status_for_runs(&[]).unwrap().runs.is_empty());
     assert!(db.status_for_runs(&[a; 33]).is_err());
 }
+
+fn verified_batch(db: &mut Ledger) -> i64 {
+    let id = db.start("repair_batch", None).unwrap();
+    for _ in 0..2 {
+        let child = db.start("repair", Some(id)).unwrap();
+        db.record(child, sample("1")).unwrap();
+        db.finish(child, Outcome::Succeeded).unwrap();
+    }
+    id
+}
+
+#[test]
+fn repair_experience_is_bounded_isolated_and_survives_restart() {
+    use catdolphin::{MemoryKey, RepairHistory};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("db");
+    let other = tempfile::tempdir().unwrap();
+    let history = RepairHistory::new(tmp.path()).unwrap();
+    let second = RepairHistory::new(other.path()).unwrap();
+    let mut db = Ledger::open(&path).unwrap();
+    let version = ledger_version(&path);
+    assert!(history.summary(&db).unwrap().batches.is_empty());
+    assert!(!history.clear(&mut db).unwrap());
+    assert_eq!(ledger_version(&path), version);
+    let mut ids = vec![];
+    for _ in 0..5 {
+        let id = verified_batch(&mut db);
+        history.finish(&mut db, id, 2, Outcome::Succeeded).unwrap();
+        ids.insert(0, id);
+    }
+    let sql = Connection::open(&path).unwrap();
+    let (scope, value): (String, String) = sql
+        .query_row("SELECT project,note FROM notes", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert!(scope.starts_with("repairs-v1:"));
+    assert!(!scope.contains(tmp.path().to_str().unwrap()));
+    assert!(value.len() <= 256 && !value.contains("fixture"));
+    let key = MemoryKey::new(tmp.path(), "batches").unwrap();
+    db.remember(&key, "separate").unwrap();
+    drop(db);
+    let mut db = Ledger::open(&path).unwrap();
+    let summary = history.summary(&db).unwrap();
+    assert_eq!(summary.batches, ids[..4]);
+    assert_eq!(summary.succeeded, 8);
+    let totals = summary.usage;
+    assert_eq!(
+        (
+            totals.calls,
+            totals.input,
+            totals.cached,
+            totals.output,
+            totals.known_cost_microusd
+        ),
+        (8, 800, 480, 160, 1000)
+    );
+    assert!(second.summary(&db).unwrap().batches.is_empty());
+    let id = verified_batch(&mut db);
+    second.finish(&mut db, id, 2, Outcome::Succeeded).unwrap();
+    sql.execute(
+        "UPDATE notes SET note=? WHERE project<>? AND project LIKE 'repairs-v1:%'",
+        [&value, &scope],
+    )
+    .unwrap();
+    assert!(second.summary(&db).is_err());
+    assert!(second.clear(&mut db).unwrap());
+    assert_eq!(history.summary(&db).unwrap().succeeded, 8);
+    assert!(history.clear(&mut db).unwrap());
+    assert_eq!(db.recall(&key).unwrap().as_deref(), Some("separate"));
+    assert_eq!(db.status().unwrap().totals.calls, 12);
+}
+
+#[test]
+fn failed_experience_update_rolls_back_finish_and_does_not_double_count() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("db");
+    let mut db = Ledger::open(&path).unwrap();
+    let history = catdolphin::RepairHistory::new(tmp.path()).unwrap();
+    let id = verified_batch(&mut db);
+    let version = ledger_version(&path);
+    assert!(history.finish(&mut db, id, 2, Outcome::Failed).is_err());
+    assert!(history.finish(&mut db, id, 3, Outcome::Succeeded).is_err());
+    assert_eq!(ledger_version(&path), version);
+    assert_eq!(db.status().unwrap().active, 1);
+    history.finish(&mut db, id, 2, Outcome::Succeeded).unwrap();
+    assert!(history.finish(&mut db, id, 2, Outcome::Succeeded).is_err());
+    let sql = Connection::open(&path).unwrap();
+    sql.execute_batch(
+        "CREATE TRIGGER blocked BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+    )
+    .unwrap();
+    let next = verified_batch(&mut db);
+    let events = db.events(0, 100).unwrap().len();
+    assert!(
+        history
+            .finish(&mut db, next, 2, Outcome::Succeeded)
+            .is_err()
+    );
+    assert_eq!(db.events(0, 100).unwrap().len(), events);
+    assert_eq!(db.status().unwrap().active, 1);
+    assert_eq!(history.summary(&db).unwrap().usage.calls, 2);
+    sql.execute_batch("DROP TRIGGER blocked").unwrap();
+    history
+        .finish(&mut db, next, 2, Outcome::Succeeded)
+        .unwrap();
+    assert_eq!(history.summary(&db).unwrap().batches, [next, id]);
+    sql.execute("UPDATE runs SET label='other' WHERE parent=?", [id])
+        .unwrap();
+    assert!(history.summary(&db).is_err());
+}
+
+#[test]
+fn simultaneous_experience_updates_keep_both_batches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("db");
+    let mut db = Ledger::open(&path).unwrap();
+    let mut expected = [verified_batch(&mut db), verified_batch(&mut db)];
+    let barrier = Arc::new(Barrier::new(2));
+    let writers = expected.map(|id| {
+        let path = path.clone();
+        let barrier = barrier.clone();
+        thread::spawn(move || {
+            let history = catdolphin::RepairHistory::new(path.parent().unwrap()).unwrap();
+            barrier.wait();
+            let mut db = Ledger::open(&path).unwrap();
+            history.finish(&mut db, id, 2, Outcome::Succeeded).unwrap();
+        })
+    });
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    let history = catdolphin::RepairHistory::new(tmp.path()).unwrap();
+    let mut summary = history.summary(&db).unwrap();
+    summary.batches.sort();
+    expected.sort();
+    assert_eq!(summary.batches, expected);
+    assert_eq!(summary.succeeded, 4);
+    assert_eq!(summary.usage.calls, 4);
+}
+
+#[test]
+fn experience_distinguishes_missing_usage_from_no_call() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = Ledger::open(tmp.path().join("db")).unwrap();
+    let history = catdolphin::RepairHistory::new(tmp.path()).unwrap();
+    let parent = db.start("repair_batch", None).unwrap();
+    let first = db.start("repair", Some(parent)).unwrap();
+    db.finish(first, Outcome::Failed).unwrap();
+    let second = db.start("repair", Some(parent)).unwrap();
+    let mut unpriced = sample("1");
+    unpriced.cost_microusd = None;
+    db.record(second, unpriced).unwrap();
+    db.record_invalid(second, "2".into(), "fixture".into())
+        .unwrap();
+    db.finish_with_usage_gaps(second, Outcome::Failed, Some(1))
+        .unwrap();
+    history.finish(&mut db, parent, 2, Outcome::Failed).unwrap();
+    let summary = history.summary(&db).unwrap();
+    assert_eq!(
+        (
+            summary.failed,
+            summary.failed_without_call,
+            summary.failed_after_retry
+        ),
+        (2, 1, 1)
+    );
+    assert_eq!(summary.retries, 1);
+    let t = summary.usage;
+    assert_eq!(
+        (
+            t.calls,
+            t.unreported_calls,
+            t.invalid_calls,
+            t.unpriced_calls
+        ),
+        (1, 1, 1, 1)
+    );
+}
