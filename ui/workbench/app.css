@@ -34,3 +34,6 @@ li button:hover{text-decoration:underline}
 #meter{width:100%;accent-color:#244cc4;margin-top:10px}
 #stop{background:white;color:#a02c34;border:1px solid #be737a}
 #stop:disabled{display:none}
+#files{max-width:100%}
+#names,#answer,#citations li{white-space:pre-wrap;overflow-wrap:anywhere}
+#example{background:#e9effc;color:#214290}

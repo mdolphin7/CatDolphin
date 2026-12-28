@@ -1,4 +1,5 @@
-"""Temporary, loopback-only task entry for synthetic percentages."""
+"""Temporary loopback workbench for synthetic drafts or local file questions."""
+import argparse
 import io
 import json
 import os
@@ -77,6 +78,52 @@ class Session:
         return self.invoke('dashboard')['ledger']['runs']
 
 
+class Questions:
+    def __init__(self, root, model, port):
+        self.root = root
+        self.model = model
+        self.port = port
+        self.admission = Lock()
+        self.remaining = 100
+
+    def ask(self, data):
+        if not isinstance(data, dict) or set(data) != {'question', 'files'}:
+            raise ValueError
+        question, files = data['question'], data['files']
+        if (not isinstance(question, str) or not question.strip() or '\0' in question
+                or len(question.encode()) > 4096 or not isinstance(files, list)
+                or not 1 <= len(files) <= 4 or any(not isinstance(text, str) or not text
+                    or '\0' in text or len(text.encode()) > 65536 for text in files)):
+            raise ValueError
+        if not self.admission.acquire(blocking=False):
+            raise BlockingIOError
+        try:
+            if self.remaining == 0:
+                raise OverflowError
+            self.remaining -= 1
+            with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+                cli = [CLI, '--db', Path(tmp)/'ledger', '--json']
+                args = ['ask', '--model=' + self.model, '--port', str(self.port),
+                        '--timeout-secs', '45', '--max-output-tokens', '1024']
+                if len(files) > 1:
+                    args.append('--across')
+                for i, text in enumerate(files):
+                    path = Path(tmp)/f'input{i}.txt'
+                    path.write_bytes(text.encode())
+                    args.extend(['--file', path])
+
+                def call(args, timeout):
+                    result = subprocess.run(cli + args, cwd=tmp, capture_output=True,
+                                            check=True, timeout=timeout, env={})
+                    return json.loads(result.stdout)
+
+                answer = call(args + ['--', question], 55)
+                answer['usage'] = call(['status'], 5)['totals']
+                return answer
+        finally:
+            self.admission.release()
+
+
 class RequestReader(io.RawIOBase):
     """Share one deadline across all reads, including buffered header lines."""
     def __init__(self, connection, deadline):
@@ -122,10 +169,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if monotonic() >= self.deadline or not self.local():
             return self.respond(403)
-        if self.path in ASSETS:
-            name, mime = ASSETS[self.path]
+        if self.path in self.server.assets:
+            name, mime = self.server.assets[self.path]
             return self.respond(200, (HERE/name).read_bytes(), mime)
-        if self.path != '/runs':
+        if self.server.questions or self.path != '/runs':
             return self.respond(404)
         try:
             runs = self.server.session.history()
@@ -136,18 +183,26 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.local() or self.headers.get_all('Origin') != ['http://' + self.server.host]:
             return self.respond(403)
-        if self.path not in ('/tasks', '/validate'):
+        paths = ('/ask',) if self.server.questions else ('/tasks', '/validate')
+        if self.path not in paths:
             return self.respond(404)
         if self.headers.get_all('Content-Type') != ['application/json'] or 'Transfer-Encoding' in self.headers:
             return self.respond(415)
         sizes = self.headers.get_all('Content-Length', [])
-        if len(sizes) != 1 or not re.fullmatch('[0-9]{1,4}', sizes[0]) or int(sizes[0]) > 2048:
+        limit = 512 * 1024 if self.server.questions else 2048
+        if len(sizes) != 1 or not re.fullmatch('[0-9]{1,6}', sizes[0]) or int(sizes[0]) > limit:
             return self.respond(413)
         try:
             raw = self.rfile.read(int(sizes[0]))
             if self.server.closing or monotonic() >= self.deadline or len(raw) != int(sizes[0]):
                 raise ValueError
             data = json.loads(raw.decode('utf8'), object_pairs_hook=unique)
+            if self.server.questions:
+                try:
+                    answer = self.server.session.ask(data)
+                except BlockingIOError:
+                    return self.respond(409)
+                return self.respond(200, json.dumps(answer).encode())
             if self.path == '/validate':
                 if not isinstance(data, list) or not 2 <= len(data) <= 8:
                     raise ValueError
@@ -208,18 +263,29 @@ class LocalServer(ThreadingMixIn, HTTPServer):
         super().server_close()
 
 
-def serve(root):
-    session = Session(root)
+def serve(root, model=None, port=11434):
+    session = Session(root) if model is None else Questions(root, model, port)
     server = LocalServer(('127.0.0.1', 0), Handler)
     server.host = '127.0.0.1:' + str(server.server_port)
     server.session = session
+    server.questions = model is not None
+    server.assets = ASSETS if model is None else {
+        '/': ('ask.html', 'text/html'), '/ask.js': ('ask.js', 'text/javascript'),
+        '/app.css': ASSETS['/app.css']}
     return server
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--model', help='Use a trusted offline chat model for file questions')
+    parser.add_argument('--port', type=int, default=11434)
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535 or (args.model is not None and
+            (not args.model.strip() or not args.model.isprintable() or len(args.model.encode()) > 256)):
+        parser.error('invalid model or port')
     if not CLI.is_file():
         raise SystemExit('Build catd first with cargo build --release --locked')
-    with tempfile.TemporaryDirectory(dir=CLI.parent) as tmp, serve(Path(tmp)) as server:
+    with tempfile.TemporaryDirectory(dir=CLI.parent) as tmp, serve(Path(tmp), args.model, args.port) as server:
         print('http://' + server.host, flush=True)
         try:
             server.serve_forever()

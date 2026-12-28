@@ -10,11 +10,12 @@ from unittest.mock import patch
 from app import CLI, serve
 
 
-class LocalTest(unittest.TestCase):
+class WorkbenchTest(unittest.TestCase):
+    model = None
     def setUp(self):
         tmp=tempfile.TemporaryDirectory(dir=CLI.parent)
         self.addCleanup(tmp.cleanup)
-        self.server=serve(Path(tmp.name))
+        self.server=serve(Path(tmp.name), self.model)
         thread=threading.Thread(target=self.server.serve_forever,args=(0.02,))
         thread.start()
         self.addCleanup(self.server.server_close)
@@ -37,6 +38,12 @@ class LocalTest(unittest.TestCase):
             return json.loads(raw) if path in ['/runs','/tasks'] else raw
         finally:
             c.close()
+
+
+class LocalTest(WorkbenchTest):
+    def test_question_mode_is_opt_in(self):
+        self.request('/ask', '{}', 404)
+        self.request('/ask.js', expected=404)
 
     def test_dispatch(self):
         self.assertEqual(self.request('/runs'),[])
@@ -176,3 +183,47 @@ class LocalTest(unittest.TestCase):
         self.request('/validate', json.dumps(valid), 403, Origin='http://example.invalid')
         self.assertEqual(self.request('/runs'), [])
         self.assertFalse(self.server.session.keys)
+
+
+class QuestionTest(WorkbenchTest):
+    model = 'fixture'
+
+    def test_routes_and_validation(self):
+        self.assertIn(b'/ask.js', self.request('/'))
+        self.assertTrue(self.request('/ask.js'))
+        self.request('/runs', expected=404)
+        self.request('/tasks', '{}', 404)
+        valid = dict(question='why', files=['sample'])
+        self.request('/ask', json.dumps(valid), 403, Origin='http://example.invalid')
+        for data in [None, dict(valid, path='/tmp'), dict(valid, port=9999), dict(valid, question='  '),
+                     dict(valid, question='x\0'), dict(valid, question='猫'*1400),
+                     *[dict(valid, files=v) for v in [[], [''], ['x']*5, 'abc', [None], ['x'*65537]]]]:
+            self.request('/ask', json.dumps(data), 400)
+        self.request('/ask', ' '*524289, 413)
+        self.assertEqual(self.server.session.remaining, 100)
+
+    def test_cli_is_bounded_and_cleans_up(self):
+        session = self.server.session
+        request = json.dumps(dict(question='--help', files=['a', 'b']))
+        with session.admission:
+            self.request('/ask', request, 409)
+        with patch('app.subprocess.run', side_effect=OSError):
+            self.request('/ask', request, 503)
+        self.assertEqual(list(session.root.iterdir()), [])
+        session.remaining = 0
+        self.request('/ask', request, 429)
+
+    def test_real_cli_uses_fresh_inputs_and_usage(self):
+        from evals.fixture import model_server
+        session = self.server.session
+        for inputs in [['answer = 42'], ['a', 'answer = 42']]:
+            actions = [{'action':'read','start':1}, {'action':'answer','text':'42','lines':[len(inputs)]}]
+            with model_server(actions) as port:
+                session.port = port
+                response = json.loads(self.request('/ask', json.dumps(dict(question='--help', files=inputs))))
+            self.assertEqual(response['text'], '42')
+            self.assertEqual(response['evidence'][0].get('file', 1), len(inputs))
+            self.assertEqual(response['evidence'][0]['line'], 1)
+            self.assertEqual(response['usage']['input'], 14)
+            self.assertEqual(response['usage']['output'], 6)
+            self.assertEqual(list(session.root.iterdir()), [])
