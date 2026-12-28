@@ -1,5 +1,5 @@
 //! Bounded references only. Completed ledger children remain the accounting source.
-use crate::{Error, Ledger, MemoryKey, Outcome, Result, Totals};
+use crate::{Error, Event, Ledger, MemoryKey, Outcome, Result, Run, Totals};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -19,6 +19,20 @@ pub struct RepairSummary {
     pub recovered_after_retry: usize,
     pub failed_after_retry: usize,
     pub usage: Totals,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_limits: Option<Vec<RetryLimit>>,
+}
+
+/// Observed suffix discarded if each task had stopped after this many calls.
+#[derive(Default, Serialize)]
+pub struct RetryLimit {
+    pub attempts: usize,
+    pub reached: usize,
+    pub verified_here: usize,
+    pub lost_successes: usize,
+    pub skipped_calls: usize,
+    pub skipped_reported_tokens: u64,
+    pub skipped_usage: Totals,
 }
 
 type Batch = (i64, usize); // Parent ID and delivered task count.
@@ -92,15 +106,30 @@ impl RepairHistory {
     }
 
     pub fn summary(&self, ledger: &Ledger) -> Result<RepairSummary> {
+        self.read(ledger, false)
+    }
+
+    /// Replay observed calls without changing the budget or the project history.
+    pub fn retry_limits(&self, ledger: &Ledger) -> Result<RepairSummary> {
+        self.read(ledger, true)
+    }
+
+    fn read(&self, ledger: &Ledger, replay: bool) -> Result<RepairSummary> {
         // A concurrent clear and inspection must each see a consistent window.
         let tx = ledger.0.unchecked_transaction()?;
         let batches = self.entries(ledger.recall(&self.0)?)?;
-        let result = Self::collect(&tx, batches)?;
+        let (mut result, runs) = Self::collect(&tx, batches)?;
+        if replay {
+            result.retry_limits = Some(replay_limits(&tx, &runs)?);
+        }
         tx.commit()?;
         Ok(result)
     }
 
-    fn collect(db: &rusqlite::Connection, batches: Vec<Batch>) -> Result<RepairSummary> {
+    fn collect(
+        db: &rusqlite::Connection,
+        batches: Vec<Batch>,
+    ) -> Result<(RepairSummary, Vec<Run>)> {
         let mut ids = Vec::new();
         for &(id, tasks) in &batches {
             ids.extend(children(db, id, tasks)?);
@@ -114,7 +143,7 @@ impl RepairHistory {
             usage: status.totals,
             ..Default::default()
         };
-        for run in status.runs {
+        for run in &status.runs {
             let calls = run.usage.calls + run.usage.unreported_calls;
             let passed = run.state == "succeeded";
             if calls > 4 || (passed && (calls == 0 || run.usage.unreported_calls != 0)) {
@@ -135,7 +164,7 @@ impl RepairHistory {
                 }
             }
         }
-        Ok(summary)
+        Ok((summary, status.runs))
     }
 
     pub fn clear(&self, ledger: &mut Ledger) -> Result<bool> {
@@ -169,4 +198,73 @@ fn children(db: &rusqlite::Connection, parent: i64, tasks: usize) -> Result<Vec<
         return Err(INVALID);
     }
     Ok(ids)
+}
+
+impl RetryLimit {
+    fn skip(&mut self, event: Option<&Event>) -> Result<()> {
+        self.skipped_calls += 1;
+        let u = &mut self.skipped_usage;
+        match event {
+            Some(Event::Usage(call)) => {
+                self.skipped_reported_tokens += u64::from(call.input) + u64::from(call.output);
+                u.calls += 1;
+                u.input += u64::from(call.input);
+                u.cached += u64::from(call.cached);
+                u.output += u64::from(call.output);
+                if let Some(cost) = call.cost_microusd {
+                    u.known_cost_microusd =
+                        u.known_cost_microusd.checked_add(cost).ok_or(INVALID)?;
+                } else {
+                    u.unpriced_calls += 1;
+                }
+            }
+            Some(Event::UsageMissing { invalid, .. }) => {
+                u.unreported_calls += 1;
+                u.invalid_calls += u64::from(*invalid);
+            }
+            None => u.unreported_calls += 1,
+            _ => return Err(INVALID),
+        }
+        Ok(())
+    }
+}
+
+fn replay_limits(db: &rusqlite::Connection, runs: &[Run]) -> Result<Vec<RetryLimit>> {
+    // Repair requests are serial within each child. Call IDs are labels, not order.
+    let mut stmt = db.prepare(
+        "SELECT payload FROM events WHERE run_id=?
+         AND payload ->> 'kind' IN ('usage','usage_missing') ORDER BY seq LIMIT 5",
+    )?;
+    let mut limits = Vec::new();
+    for run in runs {
+        let calls = (run.usage.calls + run.usage.unreported_calls) as usize;
+        let mut events = stmt.query([run.id])?;
+        let mut measured = 0;
+        for index in 0..calls {
+            let event = match events.next()? {
+                Some(row) => Some(serde_json::from_str::<Event>(&row.get::<_, String>(0)?)?),
+                // A timeout can leave one final dispatch with only a finish gap.
+                None if index + 1 == calls => None,
+                None => return Err(INVALID),
+            };
+            measured += u64::from(matches!(event, Some(Event::Usage(_))));
+            if limits.len() == index {
+                limits.push(RetryLimit {
+                    attempts: index + 1,
+                    ..Default::default()
+                });
+            }
+            let verified = usize::from(run.state == "succeeded" && index + 1 == calls);
+            limits[index].reached += 1;
+            limits[index].verified_here += verified;
+            for lower in &mut limits[..index] {
+                lower.lost_successes += verified;
+                lower.skip(event.as_ref())?;
+            }
+        }
+        if measured != run.usage.calls || events.next()?.is_some() {
+            return Err(INVALID);
+        }
+    }
+    Ok(limits)
 }

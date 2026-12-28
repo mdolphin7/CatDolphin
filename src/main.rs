@@ -125,6 +125,9 @@ enum Command {
         repo: PathBuf,
         #[arg(long)]
         clear: bool,
+        /// Replay lower per-task attempt limits using existing ledger events.
+        #[arg(long, conflicts_with = "clear")]
+        retry_limits: bool,
     },
     /// Put a note from stdin, get its value or forget it in one project.
     Memory {
@@ -352,10 +355,16 @@ fn run(cli: Cli) -> CliResult<()> {
             return Ok(());
         }
         Command::Repair(repair) => return repair.execute(&mut ledger, cli.json),
-        Command::Experience { repo, clear } => {
+        Command::Experience {
+            repo,
+            clear,
+            retry_limits,
+        } => {
             let history = catdolphin::RepairHistory::new(&repo)?;
             if clear {
                 serde_json::json!({"deleted":history.clear(&mut ledger)?})
+            } else if retry_limits {
+                serde_json::to_value(history.retry_limits(&ledger)?)?
             } else {
                 serde_json::to_value(history.summary(&ledger)?)?
             }
