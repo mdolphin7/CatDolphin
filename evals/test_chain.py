@@ -77,6 +77,8 @@ class ChainCitations(unittest.TestCase):
         with model_server([], requests=requests) as port:
             self.assertIn('--callers', self.ask(port, STRICT).stderr)
             for path, text in [
+                ('base.py', '@replace\n' + self.files['base.py']),
+                ('base.py', self.files['base.py'] + 'ｓｃａｌｅ = lambda x: 100\n'),
                 ('base.py', self.files['base.py'] + 'scale = lambda x: 100\n'),
                 ('fee.py', self.files['fee.py'] + 'price = lambda x: 100\n'),
                 ('test_fee.py', 'from fee import price\n"""\nassert price(2) == 7\n"""\n'),

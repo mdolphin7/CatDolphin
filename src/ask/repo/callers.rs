@@ -100,13 +100,14 @@ impl Trace {
         {
             return None;
         }
-        // A star import can bind any name, even after the wrapper was
-        // defined. Include visible suffixes and possible continued imports.
+        // ASCII word counts cannot detect normalized Python identifiers,
+        // decorators or star imports. Check visible suffixes too.
         if rows.iter().any(|r| {
             (r.path == test.test
                 || r.path == first.file
                 || self.edges.iter().any(|e| e.caller_file == r.path))
-                && (r.excerpt.contains('\\')
+                && (!r.excerpt.is_ascii()
+                    || r.excerpt.contains(['\\', '@', '\r', '\x0c'])
                     || (r.excerpt.contains("import") && r.excerpt.contains('*')))
         }) {
             return None;
