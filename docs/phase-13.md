@@ -37,3 +37,7 @@ Build the release binary first. With Python 3.9+ and Node 22+, run the following
 python3 -B -m unittest discover -s ui/workbench
 node --test ui/workbench/history.test.cjs
 ~~~
+
+## Offline acceptance
+
+On macOS, main at 688c04f passed 113 Rust tests, 29 Python checks, seven Node tests, strict Clippy and the release build with 96.81% Rust line coverage. The HTTP exercise matched 36 synthetic reference drafts with zero corrections and rejected 48 invalid submissions. Median request time was 12.46 ms and p95 was 15.43 ms, excluding rendering. These fixed templates used no model. The in-app browser exercise on 316509e covered keyboard submission, both draft types, reopening history, an invalid request and a 375-pixel-wide layout. The subsequent request deadline change passed the HTTP suite and a foreground shutdown check with an incomplete read.
