@@ -167,3 +167,12 @@ class LocalTest(unittest.TestCase):
                     self.server.shutdown()
                     pool.submit(self.server.server_close).result(timeout=2)
                     self.assertFalse(self.server.connections)
+
+    def test_series_validation_never_creates_runs(self):
+        valid = ['report 10', '回复 80 90']
+        self.assertEqual(self.request('/validate', json.dumps(valid)), b'{"valid":true}')
+        for invalid in [valid[:1], valid * 5, valid + ['report 101'], valid + [None], {'text':'report 1'}]:
+            self.request('/validate', json.dumps(invalid), 400)
+        self.request('/validate', json.dumps(valid), 403, Origin='http://example.invalid')
+        self.assertEqual(self.request('/runs'), [])
+        self.assertFalse(self.server.session.keys)
