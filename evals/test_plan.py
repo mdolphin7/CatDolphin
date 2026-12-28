@@ -57,6 +57,7 @@ class PlanTest(unittest.TestCase):
             result = json.loads(out.stdout)
             self.assertEqual(result['base'], self.plan['base'])
             self.assertEqual(result['file'], name+'.py')
+            self.assertNotIn('changed_line', result)
             self.assertEqual(result['holdout_tests'], 1)
             self.assertIn('+    return '+change, result['patch'])
         with model_server([action], report_usage=False) as port:
@@ -142,6 +143,20 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(all(r['parent']==report['run_id'] for r in ledger['runs'][2:]))
         self.assertFalse(git(self.root, 'status', '--porcelain'))
 
+    def test_batch_overlaps_only_include_verified_edits(self):
+        hour = self.plan['tasks'][0]
+        self.plan['tasks'].extend(dict(hour, name=name) for name in ('again', 'failed'))
+        edit = dict(line=2, replacement='return (x + 1) % 24')
+        with model_server([edit, dict(line=2, replacement='return x'), edit]) as port:
+            out = self.invoke(self.plan, 'again', port, ['--also', 'failed', '--also', 'hour', '--attempts', '1'])
+        self.assertNotEqual(out.returncode, 0)
+        report = json.loads(out.stdout)
+        self.assertEqual(report['succeeded'], 2)
+        self.assertEqual(report['usage']['calls'], 3)
+        self.assertEqual(report['patch_overlaps'], [{'tasks': ['again', 'hour'], 'kind': 'same_line'}])
+        self.assertIsNone(report['tasks'][1]['receipt'])
+        self.assertFalse(git(self.root, 'status', '--porcelain'))
+
     def test_batch_success_and_missing_usage(self):
         edits = [dict(line=2, replacement='return (x + 1) % 24'), dict(line=2, replacement='return x + 2')]
         for complete in [True, False]:
@@ -150,6 +165,7 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(out.returncode == 0, complete)
             report = json.loads(out.stdout)
             self.assertEqual(report['usage']['unreported_calls'], 0 if complete else 2)
+            self.assertEqual(report['patch_overlaps'], [])
             self.assertEqual(report['succeeded'], 2 if complete else 0)
             for item in report['tasks']:
                 self.assertEqual(item['state'], 'succeeded' if complete else 'failed')
@@ -195,6 +211,7 @@ class PlanTest(unittest.TestCase):
                         child.kill()
         self.assertNotEqual(child.returncode, 0)
         report = json.loads(out)
+        self.assertEqual(report['patch_overlaps'], [])
         self.assertEqual((report['cancelled'], report['skipped'], report['succeeded']), (1, 1, 0))
         self.assertEqual(report['usage']['unreported_calls'], 1)
         self.assertEqual(report['tasks'][0]['attempt_outcomes'], ['incomplete'])

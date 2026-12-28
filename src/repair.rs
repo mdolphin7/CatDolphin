@@ -77,6 +77,8 @@ struct Receipt {
     baseline_failures: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     holdout_tests: Option<u32>,
+    #[serde(skip)]
+    changed_line: usize,
     patch: String,
 }
 
@@ -272,6 +274,7 @@ impl Repair {
                             tests: check.tests,
                             baseline_failures: baseline.failures,
                             holdout_tests: holdout.as_ref().map(|(_, original)| original.tests),
+                            changed_line: line,
                             patch,
                         });
                     }
