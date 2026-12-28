@@ -2693,6 +2693,9 @@ class Dynamic(unittest.TestCase):
             assert_eq!(receipt["tests"], 1);
             assert_eq!(receipt["holdout_tests"], 2);
             assert_eq!(receipt["attempts"], tokens / 4);
+            assert_eq!(receipt["candidate_checks"], 2);
+            assert_eq!(receipt["holdout_checks"], 2);
+            assert_eq!(status.totals.calls, u64::from(tokens / 4));
             assert!(
                 receipt["patch"]
                     .as_str()

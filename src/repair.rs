@@ -60,6 +60,8 @@ struct Receipt {
     file: String,
     test: String,
     attempts: u32,
+    candidate_checks: u32,
+    holdout_checks: u32,
     tests: u32,
     baseline_failures: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -118,7 +120,7 @@ impl Repair {
     }
 
     async fn solve(&self, ledger: &mut Ledger, id: i64) -> Result<Receipt> {
-        let project = Project::load(self).await?;
+        let mut project = Project::load(self).await?;
         if let Some(symbol) = &self.symbol {
             crate::ask::confirm_pair(
                 &self.repo,
@@ -129,7 +131,7 @@ impl Repair {
             )
             .await?;
         }
-        let holdout = project.holdout().await?;
+        let mut holdout = project.holdout().await?;
         let baseline = project.verify(None).await?;
         if baseline.rejected {
             return Err(format!("baseline rejected: {}", baseline.failure).into());
@@ -196,7 +198,7 @@ impl Repair {
                             "Tests still fail: {}. Revise the original source. Try a different expression that satisfies all assertions.",
                             check.diagnostic(&project.tests)
                         );
-                    } else if let Some((suite, original)) = &holdout
+                    } else if let Some((suite, original)) = &mut holdout
                         && !suite.accepts(original, candidate).await?
                     {
                         feedback = "Independent assertions failed. Revise the general rule without special-casing examples.".into();
@@ -208,6 +210,10 @@ impl Repair {
                             file: project.file,
                             test: project.test,
                             attempts: step,
+                            candidate_checks: project.candidate_checks,
+                            holdout_checks: holdout
+                                .as_ref()
+                                .map_or(0, |(suite, _)| suite.candidate_checks),
                             tests: check.tests,
                             baseline_failures: baseline.failures,
                             holdout_tests: holdout.as_ref().map(|(_, original)| original.tests),

@@ -18,6 +18,7 @@ pub(super) struct Project<'a> {
     pub test: String,
     pub source: String,
     pub tests: String,
+    pub candidate_checks: u32,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +149,7 @@ impl<'a> Project<'a> {
             base,
             source,
             tests,
+            candidate_checks: 0,
         })
     }
     pub async fn holdout(&self) -> Result<Option<(Self, Check)>> {
@@ -165,13 +167,14 @@ impl<'a> Project<'a> {
             return Err("holdout duplicates the visible tests".into());
         }
         // Only the source and this suite enter its staging directory.
-        let suite = Self {
+        let mut suite = Self {
             spec: self.spec,
             base: self.base.clone(),
             file: self.file.clone(),
             source: self.source.clone(),
             test: path.clone(),
             tests,
+            candidate_checks: 0,
         };
         let original = suite.verify(None).await?;
         if original.rejected || original.errors != 0 {
@@ -180,7 +183,11 @@ impl<'a> Project<'a> {
         Ok(Some((suite, original)))
     }
 
-    pub async fn accepts(&self, original: &Check, candidate: (&str, &str, usize)) -> Result<bool> {
+    pub async fn accepts(
+        &mut self,
+        original: &Check,
+        candidate: (&str, &str, usize),
+    ) -> Result<bool> {
         let check = self.verify(Some(candidate)).await?;
         if check.rejected
             || check.errors != 0
@@ -265,7 +272,7 @@ impl<'a> Project<'a> {
         }
         Ok((temp, line))
     }
-    pub async fn verify(&self, candidate: Option<(&str, &str, usize)>) -> Result<Check> {
+    pub async fn verify(&mut self, candidate: Option<(&str, &str, usize)>) -> Result<Check> {
         let (temp, line) = self.stage(candidate).await?;
         let root = temp.path().canonicalize()?;
         // Send the pinned source over an anonymous file, outside the project.
@@ -291,6 +298,9 @@ impl<'a> Project<'a> {
         let out = tokio::time::timeout(Duration::from_secs(10), capture(&mut cmd, &root, 4096))
             .await
             .map_err(|_| "test timeout")??;
+        if candidate.is_some() {
+            self.candidate_checks += 1;
+        }
         let result: Check = serde_json::from_str(&out).map_err(|_| "invalid test receipt")?;
         if !result.rejected && (result.tests == 0 || result.suite.is_empty()) {
             return Err("no verified tests".into());
@@ -425,6 +435,7 @@ mod tests {
                 base: project.base.clone(),
                 source: project.source.clone(),
                 tests: project.tests.clone(),
+                candidate_checks: 0,
             };
             let (diff, text, line) = nested
                 .proposal(Edit {
