@@ -62,6 +62,20 @@ impl RepairHistory {
         tasks: usize,
         outcome: Outcome,
     ) -> Result<()> {
+        self.finish_if(ledger, parent, tasks, outcome, || true)
+            .map(|_| ())
+    }
+
+    /// Check for cancellation under the write lock, immediately before commit.
+    /// A false result rolls back both the finish event and the history update.
+    pub fn finish_if(
+        &self,
+        ledger: &mut Ledger,
+        parent: i64,
+        tasks: usize,
+        outcome: Outcome,
+        should_commit: impl FnOnce() -> bool,
+    ) -> Result<bool> {
         let tx = ledger.notes_transaction()?;
         let mut ids = self.entries(Ledger::read_note(&tx, &self.0)?)?;
         Ledger::finish_in(&tx, parent, outcome, None)?;
@@ -69,7 +83,12 @@ impl RepairHistory {
         ids.truncate(LIMIT);
         let note = self.encode(&ids)?;
         Self::collect(&tx, ids)?;
-        Ledger::write_note(tx, &self.0, &note)
+        Ledger::write_note(&tx, &self.0, &note)?;
+        if !should_commit() {
+            return Ok(false);
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn summary(&self, ledger: &Ledger) -> Result<RepairSummary> {

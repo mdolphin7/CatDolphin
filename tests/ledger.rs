@@ -441,6 +441,11 @@ fn failed_experience_update_rolls_back_finish_and_does_not_double_count() {
     let version = ledger_version(&path);
     assert!(history.finish(&mut db, id, 2, Outcome::Failed).is_err());
     assert!(history.finish(&mut db, id, 3, Outcome::Succeeded).is_err());
+    assert!(
+        !history
+            .finish_if(&mut db, id, 2, Outcome::Succeeded, || false)
+            .unwrap()
+    );
     assert_eq!(ledger_version(&path), version);
     assert_eq!(db.status().unwrap().active, 1);
     history.finish(&mut db, id, 2, Outcome::Succeeded).unwrap();

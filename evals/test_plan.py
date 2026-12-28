@@ -1,8 +1,10 @@
 """CLI tests with one synthetic project and an explicitly supplied plan."""
 import json
 import os
+import select
 import signal
 import socket
+import sqlite3
 from pathlib import Path
 import subprocess
 import tempfile
@@ -588,3 +590,67 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(ledger['runs'][0]['state'], 'cancelled')
         self.assertEqual(ledger['active'], 0)
         self.assertEqual(ledger['totals']['calls'], 2)
+
+    def test_cancel_during_delivery_or_history_lock_and_closed_stdout(self):
+        edits = [dict(line=2, replacement='return (x + 1) % 24'), dict(line=2, replacement='return x + 2')]
+        db = self.root.parent/'ledger'
+        with model_server(edits * 3) as port:
+            command = self.cli + ['repair', 'hour', '--also', 'step', '--record-experience',
+                                  '--repo', self.root, '--plan-stdin', '--model', 'fixture', '--port', str(port)]
+            for index, phase in enumerate(['delivery', 'closed', 'lock'], 1):
+                with self.subTest(phase=phase):
+                    reader, writer = os.pipe()
+                    try:
+                        if phase == 'closed':
+                            os.close(reader)
+                            reader = None
+                        else:
+                            os.set_blocking(writer, False)
+                            size = 0
+                            try:
+                                while True:
+                                    size += os.write(writer, b'x' * 4096)
+                            except BlockingIOError:
+                                os.set_blocking(writer, True)
+                        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=writer,
+                                              stderr=subprocess.PIPE, text=True) as child:
+                            child.stdin.write(json.dumps(self.plan))
+                            child.stdin.close()
+                            child.stdin = None
+                            if reader is not None:
+                                deadline = time.monotonic() + 10
+                                while True:
+                                    self.assertLess(time.monotonic(), deadline)
+                                    time.sleep(0.03)
+                                    status = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+                                    if len(status['runs']) == index * 3 and status['active'] == 1:
+                                        break
+                                time.sleep(0.15)
+                                lock = sqlite3.connect(db)
+                                try:
+                                    if phase == 'lock':
+                                        lock.execute('BEGIN IMMEDIATE')
+                                    else:
+                                        child.send_signal(signal.SIGINT)
+                                        time.sleep(0.1)
+                                    while size:
+                                        size -= len(os.read(reader, size))
+                                    if phase == 'lock':
+                                        self.assertTrue(select.select([reader], [], [], 4)[0])
+                                        self.assertTrue(os.read(reader, 4096))
+                                        time.sleep(0.1)
+                                        child.send_signal(signal.SIGINT)
+                                        time.sleep(0.1)
+                                finally:
+                                    lock.close()
+                            child.communicate(timeout=8)
+                    finally:
+                        os.close(writer)
+                        if reader is not None:
+                            os.close(reader)
+                    self.assertNotEqual(child.returncode, 0)
+                    ledger = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+                    self.assertEqual(ledger['runs'][-3]['state'], 'failed' if phase == 'closed' else 'cancelled')
+                    self.assertEqual(ledger['active'], 0)
+                    self.assertEqual(ledger['totals']['calls'], index * 2)
+                    self.assertFalse(self.experience()['batches'])

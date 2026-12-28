@@ -72,7 +72,9 @@ impl MemoryKey {
 impl Ledger {
     pub fn remember(&mut self, key: &MemoryKey, note: &str) -> Result<()> {
         check_text(note)?;
-        Self::write_note(self.notes_transaction()?, key, note)
+        let tx = self.notes_transaction()?;
+        Self::write_note(&tx, key, note)?;
+        Ok(tx.commit()?)
     }
 
     pub(crate) fn notes_transaction(&mut self) -> Result<rusqlite::Transaction<'_>> {
@@ -84,7 +86,7 @@ impl Ledger {
     }
 
     pub(crate) fn write_note(
-        tx: rusqlite::Transaction<'_>,
+        tx: &rusqlite::Transaction<'_>,
         key: &MemoryKey,
         note: &str,
     ) -> Result<()> {
@@ -93,7 +95,6 @@ impl Ledger {
                     ON CONFLICT(project,name) DO UPDATE SET note=excluded.note",
             params![key.project, key.name, note],
         )?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -112,7 +113,8 @@ impl Ledger {
         if let Some(id) = completed_run {
             Self::finish_in(&tx, id, super::Outcome::Succeeded, None)?;
         }
-        Self::write_note(tx, key, &updated)
+        Self::write_note(&tx, key, &updated)?;
+        Ok(tx.commit()?)
     }
 
     pub fn recall(&self, key: &MemoryKey) -> Result<Option<String>> {
