@@ -41,3 +41,7 @@ Expect two accepted outcomes in input order and both jobs in done. Supply exactl
 - **verification_error** means verification could not complete. Inspect the ledger before retrying.
 
 The controller attempts both assignments, waits for both exchanges, then verifies each result in a separate transaction. Each child has the [same exchange and cleanup limits](phase-5.md#try-automatic-local-handoff) as a single local worker. The supplied simulated time applies throughout. Failed exchanges leave assignments available for normal lease recovery. A lost receipt can follow committed work. Inspect each job before retrying. Worker names are labels, and the local processes are trusted and unsandboxed.
+
+## Offline acceptance
+
+On macOS, main at 58d36b4 passed 109 Rust tests, 19 Python checks, strict Clippy and a release build with 96.75% Rust line coverage. Three simultaneous submissions produced one completion per job. The Unix regression used two child pipes on the same runtime. An oversized response failed, the peer completed, and the failed lease recovered after reopening the ledger. Separate local checks rejected exchanged, cancelled and duplicate replies. No remote connection was tested.
