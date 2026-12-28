@@ -10,7 +10,7 @@ python3 evals/local.py --model qwen-eval --port 18148 --probes
 python3 evals/local.py --model qwen-eval --port 18148 --chains
 ```
 
-Each case starts a fresh CLI and ledger. Success requires a successful exit, an exact value after trimming outer whitespace, precisely the expected supporting line and excerpt, and unchanged source bytes. The summary separates answer and citation accuracy. A relevant line alone does not establish that the answer is correct. Response counts come from the ledger and exclude undecoded requests. Timing includes process startup. A nonzero exit flags a failed case or a harness error. Routine CI uses deterministic fixtures without model downloads.
+Each case starts a fresh CLI and ledger. Success requires a successful exit, an exact value after trimming outer whitespace, precisely the expected supporting line and excerpt, and unchanged source bytes. The summary separates answer and citation accuracy. A relevant line alone does not establish that the answer is correct. Ledger calls count measured responses. Add unreported_calls to include attempts without complete usage, including interrupted requests. Timing includes process startup. A nonzero exit flags a failed case or a harness error. Routine CI uses deterministic fixtures without model downloads.
 
 The four synthetic chain tasks link a node to a cluster and then a port across 48 lines. The scorer checks the final port and its source line. It does not require a specific search strategy. These cases informed prompt tuning, so report them separately from the transfer probes.
 

@@ -70,7 +70,9 @@ async fn run(
             biased;
             signal = &mut interrupt => {
                 if let Err(error) = signal.map_err(std::io::Error::from).and_then(|s| s) {
+                    let settled = progress.pending.settle(ledger, id, &spec.model);
                     ledger.finish(id, Outcome::Failed)?;
+                    settled?;
                     return Err(error.into());
                 }
                 Ok(None)
@@ -93,15 +95,11 @@ async fn run(
                 (Outcome::Failed, None, Some(progress.reason))
             }
         };
-        // An interrupted request or malformed reply can leave no usage event.
-        // The ledger takes the maximum of this total and recorded gaps.
-        let gaps = if receipt.is_none() && !progress.outcomes.is_empty() {
-            let measured = ledger.status_for_runs(&[id])?.totals.calls;
-            Some(u32::try_from(progress.outcomes.len())?.saturating_sub(u32::try_from(measured)?))
-        } else {
-            None
-        };
-        ledger.finish_with_usage_gaps(id, outcome, gaps)?;
+        if let Err(error) = progress.pending.settle(ledger, id, &spec.model) {
+            ledger.finish(id, Outcome::Failed)?;
+            return Err(error);
+        }
+        ledger.finish(id, outcome)?;
         ids.push(id);
         results.push((
             name,

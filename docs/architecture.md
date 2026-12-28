@@ -1,6 +1,6 @@
 # From observations to autonomy
 
-One local controller owns the record of delegated work. The public Rust interface is `Ledger`. The CLI drives the local model through Tokio and records each decoded response on the synchronous side of the loop. A future TypeScript dashboard can read status snapshots and follow the event cursor.
+One local controller owns the record of delegated work. The public Rust interface is `Ledger`. The CLI drives the local model through Tokio and records measured, missing or invalid usage for each model attempt, including interrupted requests. A future TypeScript dashboard can read status snapshots and follow the event cursor.
 
 ## Operational contract
 

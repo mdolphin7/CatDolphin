@@ -412,19 +412,21 @@ impl Query {
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .ok_or("time budget exhausted")?;
-            let response = rt.block_on(async {
+            let mut pending = crate::model::Pending::default();
+            let response: Result<_> = rt.block_on(async {
                 tokio::select! {
                     biased;
                     sig = &mut interrupt => sig.map(|_| None).map_err(Into::into),
                     result = tokio::time::timeout(remaining, async {
                         before_request().await?;
-                        session.next(ledger, &messages, self.stream).await
+                        session.next(ledger, &messages, self.stream, &mut pending).await
                     }) => {
                         result.map_err(|_| "time budget exhausted")?.map(Some)
                     }
                 }
-            })?;
-            let Some((step, content)) = response else {
+            });
+            pending.settle(ledger, id, &self.model)?;
+            let Some((step, content)) = response? else {
                 return Ok(None);
             };
             let action: Action =

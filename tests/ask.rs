@@ -69,6 +69,12 @@ fn serve(
             {
                 fs::write(&path, contents).unwrap();
             }
+            if let Some(frame) = reply.strip_prefix("stall-after:") {
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{frame}").unwrap();
+                stream.flush().unwrap();
+                thread::sleep(Duration::from_millis(1250));
+                continue;
+            }
             if reply == "stall" {
                 thread::sleep(Duration::from_millis(1250));
                 continue;
@@ -193,6 +199,11 @@ fn budgets_and_protocol_errors_close_the_run() {
         );
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains(expected), "{err}");
+        assert_eq!(s.totals.calls + s.totals.unreported_calls, 1);
+        assert_eq!(
+            s.totals.unreported_calls,
+            u64::from(expected != "step budget")
+        );
         assert!(!err.contains("private error"));
         assert!(!out.status.success());
         assert_eq!(s.active, 0);
@@ -345,6 +356,8 @@ fn interrupt_lookup(teach: bool) {
     assert_eq!(status.runs.len(), if teach { 2 } else { 1 });
     assert!(status.runs.iter().all(|r| r.state == "cancelled"));
     assert_eq!(status.totals.calls, 0);
+    assert_eq!(status.totals.unreported_calls, 1);
+    assert_eq!(status.runs.last().unwrap().usage.unreported_calls, 1);
 }
 
 #[test]
@@ -475,7 +488,7 @@ fn late_stream_error_keeps_decoded_usage_without_dispatching_an_action() {
     assert!(!out.status.success());
     assert_eq!(
         (status.totals.calls, status.totals.unreported_calls),
-        (0, 0)
+        (0, 1)
     );
 }
 
@@ -545,6 +558,7 @@ fn budget_exhaustion_never_dispatches_another_call() {
         assert_eq!(requests[0]["stream"], false);
         assert!(requests[0].get("stream_options").is_none());
         assert_eq!(s.totals.output, used);
+        assert_eq!(s.totals.calls + s.totals.unreported_calls, 1);
         assert_eq!(s.runs[0].state, "failed");
     }
 }
@@ -1388,6 +1402,10 @@ fn interrupt_repair(root: &std::path::Path) {
     assert!(!out.status.success() && out.stdout.is_empty());
     let status = Ledger::open(db).unwrap().status().unwrap();
     assert_eq!(status.active, 0);
+    assert_eq!(
+        (status.totals.calls, status.totals.unreported_calls),
+        (0, 1)
+    );
     assert_eq!(status.runs[0].state, "cancelled");
 }
 
@@ -2900,5 +2918,39 @@ fn caller_evidence_follows_imports_and_stops_at_cycles() {
         } else {
             assert!(out.stdout.is_empty());
         }
+    }
+}
+
+#[test]
+fn stalled_stream_preserves_only_fully_decoded_usage() {
+    for (report, expected) in [
+        (
+            r#"{"prompt_tokens":8,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":5}}"#,
+            (1, 8, 2, 5, 0, 0),
+        ),
+        (
+            r#"{"prompt_tokens":8,"completion_tokens":-1}"#,
+            (0, 0, 0, 0, 1, 1),
+        ),
+        (r#"{"prompt_tokens":8}"#, (0, 0, 0, 0, 1, 0)),
+    ] {
+        let frame = format!("stall-after:data: {{\"choices\":[],\"usage\":{report}}}\n\n");
+        let (out, status, requests) =
+            simulate("fixture", vec![frame], &["--stream", "--timeout-secs", "1"]);
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("time budget"));
+        assert_eq!(requests.len(), 1);
+        let u = status.totals;
+        assert_eq!(
+            (
+                u.calls,
+                u.input,
+                u.output,
+                u.cached,
+                u.unreported_calls,
+                u.invalid_calls
+            ),
+            expected
+        );
     }
 }

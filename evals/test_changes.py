@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-from evals.fixture import model_server
+from evals.fixture import STALL, model_server
 from evals.project import git
 
 
@@ -109,6 +109,7 @@ class ChangeQuestions(unittest.TestCase):
             self.assertEqual(len(requests), turn)
         status = self.status()
         self.assertEqual(status['totals']['calls'], 3)
+        self.assertEqual(status['totals']['unreported_calls'], 0)
         self.assertEqual([r['state'] for r in status['runs']], ['failed', 'failed'])
 
     def test_addition_and_deletion_only_require_the_existing_side(self):
@@ -126,3 +127,19 @@ class ChangeQuestions(unittest.TestCase):
             row, = json.loads(out.stdout)['evidence']
             self.assertEqual((row['path'], row['side'], row['line']), ('extra.ts', side, 1))
             self.base = self.tip
+
+    def test_second_call_timeout_survives_restart_and_replay(self):
+        requests = []
+        with model_server([READ, STALL], requests=requests) as port:
+            out = self.ask(port, '--timeout-secs', '2')
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertEqual(len(requests), 2)
+        events = json.loads(subprocess.check_output(self.cli + ['events'], timeout=5))
+        self.assertEqual([(e['kind'], e.get('call_id')) for e in events],
+                         [('started', None), ('usage', '1'), ('usage_missing', '2'), ('finished', None)])
+        for seq, gaps in [(events[1]['seq'], 0), (events[2]['seq'], 1), (events[3]['seq'], 1)]:
+            status = json.loads(subprocess.check_output(self.cli + ['status', '--at', str(seq)], timeout=5))
+            usage = status['totals']
+            self.assertEqual((usage['calls'], usage['unreported_calls'], usage['input'], usage['output']),
+                             (1, gaps, 7, 3))
+        self.assertEqual(self.status()['totals'], status['totals'])

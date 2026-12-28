@@ -209,6 +209,11 @@ class PlanTest(unittest.TestCase):
         self.assertNotEqual(out.returncode, 0)
         report = json.loads(out.stdout)
         first, second = report['tasks']
+        events = json.loads(subprocess.check_output(self.cli + ['events'], timeout=5))
+        gaps = [e for e in events if e['kind'] == 'usage_missing']
+        self.assertEqual([(e['run_id'], e['call_id']) for e in gaps], [(first['run_id'], '1')])
+        replay = json.loads(subprocess.check_output(self.cli + ['status', '--at', str(gaps[0]['seq'])], timeout=5))
+        self.assertEqual(replay['totals']['unreported_calls'], 1)
         self.assertEqual(first['failure_reason'], 'timeout')
         self.assertEqual(first['attempt_outcomes'], ['incomplete'])
         self.assertIsNone(first['receipt'])

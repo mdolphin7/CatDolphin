@@ -76,6 +76,8 @@ impl Model {
         messages: &[Value],
         cap: u32,
         stream: bool,
+        step: u32,
+        pending: &mut Pending,
     ) -> Result<Completion> {
         let body = Request {
             model,
@@ -85,13 +87,15 @@ impl Model {
             stream_options: stream.then(|| json!({"include_usage":true})),
             response_format: json!({"type":"json_object"}),
         };
-        let mut r = self.client.post(&self.endpoint).json(&body).send().await?;
+        let request = self.client.post(&self.endpoint).json(&body).build()?;
+        pending.step = Some(step);
+        let mut r = self.client.execute(request).await?;
         if !r.status().is_success() {
             return Err(format!("model returned HTTP {}", r.status().as_u16()).into());
         }
         let mut remaining = RESPONSE_LIMIT;
         let mut data = Vec::new();
-        let mut events = stream::Stream::default();
+        let events = &mut pending.events;
         while let Some(chunk) = r.chunk().await? {
             remaining = remaining
                 .checked_sub(chunk.len())
@@ -99,17 +103,81 @@ impl Model {
             if stream {
                 match events.push(&chunk) {
                     Ok(false) => continue,
-                    result => return events.finish(result),
+                    result => return std::mem::take(events).finish(result),
                 }
             }
             data.extend_from_slice(&chunk);
         }
         if stream {
-            return events.finish(Ok(false));
+            return std::mem::take(events).finish(Ok(false));
         }
         Ok(serde_json::from_slice(&data).map_err(|_| "invalid completion")?)
     }
 }
+// The caller owns this state outside the cancellable request future.
+#[derive(Default)]
+pub(crate) struct Pending {
+    step: Option<u32>,
+    events: stream::Stream,
+}
+
+impl Pending {
+    pub fn settle(&mut self, ledger: &mut Ledger, id: i64, model: &str) -> Result<()> {
+        if let Some(step) = self.step.take() {
+            record(ledger, id, step, model, self.events.usage.take())?;
+        }
+        Ok(())
+    }
+}
+
+enum Observation {
+    Measured(u32),
+    Missing(Option<u32>),
+    Invalid,
+}
+
+fn record(
+    ledger: &mut Ledger,
+    id: i64,
+    step: u32,
+    model: &str,
+    usage: Option<Report>,
+) -> Result<Observation> {
+    let counts = match usage {
+        None => None,
+        Some(Report::Counts(counts)) if !counts.inconsistent() => Some(counts),
+        _ => {
+            ledger.record_invalid(id, step.to_string(), model.to_owned())?;
+            return Ok(Observation::Invalid);
+        }
+    };
+    let spent = counts.as_ref().and_then(|u| u.completion_tokens);
+    if let Some(Counts {
+        prompt_tokens: Some(input),
+        completion_tokens: Some(output),
+        prompt_tokens_details,
+    }) = counts
+    {
+        ledger.record(
+            id,
+            Usage {
+                call_id: step.to_string(),
+                model: model.to_owned(),
+                input,
+                output,
+                cached: prompt_tokens_details
+                    .and_then(|d| d.cached_tokens)
+                    .unwrap_or(0),
+                cost_microusd: None,
+            },
+        )?;
+        Ok(Observation::Measured(output))
+    } else {
+        ledger.record_missing(id, step.to_string(), model.to_owned())?;
+        Ok(Observation::Missing(spent))
+    }
+}
+
 impl Completion {
     fn checked(
         self,
@@ -119,41 +187,11 @@ impl Completion {
         model: &str,
         cap: u32,
     ) -> Result<(String, u32, bool)> {
-        let mut missing = false;
-        let counts = match self.usage {
-            None => None,
-            Some(Report::Counts(counts)) if !counts.inconsistent() => Some(counts),
-            _ => {
-                ledger.record_invalid(id, step.to_string(), model.to_owned())?;
-                return Err("invalid provider usage".into());
-            }
+        let (spent, missing) = match record(ledger, id, step, model, self.usage)? {
+            Observation::Measured(n) => (n, false),
+            Observation::Missing(n) => (n.unwrap_or(cap), true),
+            Observation::Invalid => return Err("invalid provider usage".into()),
         };
-        let spent = counts
-            .as_ref()
-            .and_then(|u| u.completion_tokens)
-            .unwrap_or(cap);
-        if let Some(Counts {
-            prompt_tokens: Some(input),
-            completion_tokens: Some(output),
-            prompt_tokens_details,
-        }) = counts
-        {
-            ledger.record(
-                id,
-                Usage {
-                    call_id: step.to_string(),
-                    model: model.to_owned(),
-                    input,
-                    output,
-                    cached: prompt_tokens_details
-                        .and_then(|d| d.cached_tokens)
-                        .unwrap_or(0),
-                    cost_microusd: None,
-                },
-            )?;
-        } else if ledger.record_missing(id, step.to_string(), model.to_owned())? {
-            missing = true;
-        }
         // Preserve reported usage even when a provider exceeds the requested cap.
         if spent > cap {
             return Err("model exceeded requested output tokens".into());
@@ -228,6 +266,7 @@ impl<'a> Session<'a> {
         ledger: &mut Ledger,
         messages: &[Value],
         stream: bool,
+        pending: &mut Pending,
     ) -> Result<(u32, String)> {
         let step = self.steps.next().ok_or("step budget exhausted")?;
         let cap = self.remaining.min(self.request_cap);
@@ -238,8 +277,10 @@ impl<'a> Session<'a> {
         self.remaining -= cap;
         let response = self
             .provider
-            .request(self.name, messages, cap, stream)
+            .request(self.name, messages, cap, stream, step, pending)
             .await?;
+        // From here through accounting there are no suspension points.
+        pending.step = None;
         let (text, spent, missing) = response.checked(ledger, self.run, step, self.name, cap)?;
         self.remaining += cap - spent;
         self.missing += u32::from(missing);

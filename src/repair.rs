@@ -100,6 +100,7 @@ impl Receipt {
 // Only host-defined codes may reach a batch report. Never forward raw errors.
 #[derive(Default)]
 struct Progress {
+    pending: crate::model::Pending,
     outcomes: Vec<&'static str>,
     reason: &'static str,
 }
@@ -137,8 +138,11 @@ impl Repair {
                 }
             }
         });
-        let publication =
-            result.and_then(|receipt| receipt.map(|r| r.publish(as_json)).transpose());
+        let publication = progress
+            .pending
+            .settle(ledger, id, &self.model)
+            .and(result)
+            .and_then(|receipt| receipt.map(|r| r.publish(as_json)).transpose());
         finish_run(ledger, id, publication)?.ok_or_else(|| "repair interrupted".into())
     }
 
@@ -208,7 +212,9 @@ impl Repair {
                 // Set a default before awaiting a cancellable call.
                 progress.outcomes.push("incomplete");
             }
-            let (step, text) = session.next(ledger, &messages, false).await?;
+            let (step, text) = session
+                .next(ledger, &messages, false, &mut progress.pending)
+                .await?;
             let outcome = progress
                 .outcomes
                 .last_mut()
