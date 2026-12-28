@@ -24,3 +24,5 @@ Select two to eight distinct tasks. Limits apply per task. The combined time all
 ## Local verification
 
 Four synthetic tasks with guard clauses, shared policies and independent downstream checks ran without manual corrections. WebKit showed one active root and one active child, then a closed ledger matching the terminal report. Qwen3-4B-Instruct-2507 verified 4/4 using 2,494 reported tokens in 5.68 seconds. Qwen3-1.7B verified 0/4 using 5,604 tokens in 4.20 seconds. Both matched the [earlier results](phase-30.md) at the same budgets. In an interrupted run the viewer showed cancellation and the ledger counted one unreported call. Times exclude the display intervals and model startup.
+
+For exactly two tasks, [watch pair verification](phase-52.md) with the explicit terminal flag `--verify-pair`.
