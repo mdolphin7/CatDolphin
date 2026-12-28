@@ -2274,3 +2274,158 @@ fn multi_file_modes_reject_invalid_selection_before_ledger_setup() {
         assert_eq!(fs::read_to_string(root.join("b")).unwrap(), "second");
     }
 }
+
+#[test]
+fn repository_question_pins_committed_evidence_and_separates_context_from_citations() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", root.join("absent"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "--template=", "-q"]);
+    git(&["config", "--local", "grep.column", "true"]);
+    fs::create_dir(root.join(".hidden")).unwrap();
+    fs::write(
+        root.join(".hidden/x.py"),
+        "page_count hidden\n".repeat(2048),
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("pkg/.hidden")).unwrap();
+    fs::write(
+        root.join("pkg/.hidden/x.py"),
+        "page_count hidden\n".repeat(2048),
+    )
+    .unwrap();
+    fs::write(
+        root.join("pkg/.hidden.py"),
+        "page_count hidden\n".repeat(2048),
+    )
+    .unwrap();
+    fs::write(root.join("a caller.py"), "page_count(26)\n").unwrap();
+    fs::write(
+        root.join("b.py"),
+        "def page_count(n):\n    if n > 0:\n        return n // 25\n",
+    )
+    .unwrap();
+    fs::write(root.join("c.py"), "assert page_count(26) == 2").unwrap();
+    fs::write(root.join("note.txt"), "page_count excluded").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("page_count", root.join("alias.py")).unwrap();
+    git(&["add", "-f", "."]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+    let head = git(&["rev-parse", "HEAD"]);
+    fs::write(root.join("b.py"), "page_count dirty").unwrap();
+    fs::write(root.join("d.py"), "page_count untracked").unwrap();
+    let db = dir.path().join("ledger");
+    for (question, args) in [
+        ("no identifiable term", vec![]),
+        ("missing_symbol", vec![]),
+        ("q", vec!["--focus", "bad\nterm"]),
+        ("page_count", vec!["--propose"]),
+        ("page_count", vec!["--file", "b.py"]),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", &db)
+            .args([
+                "ask", question, "--repo", ".", "--model", "fixture", "--port", "1",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+    assert!(Ledger::open(&db).unwrap().status().unwrap().runs.is_empty());
+    for (question, extra, ok) in [
+        ("为何 page_count 会漏页？", vec![], true),
+        ("why?", vec!["--focus", "page_count"], false),
+    ] {
+        let first = if ok {
+            json!({"action":"read","start":1})
+        } else {
+            json!({"action":"find","needle":"assert"})
+        };
+        let (port, server) = serve(
+            vec![
+                reply(first),
+                reply(json!({"action":"answer","text":"floor division","lines":[4,5]})),
+            ],
+            root.join("b.py"),
+            None,
+        );
+        let output = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", &db)
+            .args([
+                "ask",
+                question,
+                "--repo",
+                ".",
+                "--model",
+                "fixture",
+                "--port",
+                &port.to_string(),
+            ])
+            .args(extra)
+            .output()
+            .unwrap();
+        let requests = server.join().unwrap();
+        for marker in ["hidden", "dirty", "excluded", "untracked", "alias.py"] {
+            assert!(!requests[1].to_string().contains(marker));
+        }
+        assert_eq!(
+            output.status.success(),
+            ok,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if ok {
+            let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(result["base"], head);
+            let rows = result["retrieved"].as_array().unwrap();
+            assert!(
+                requests[1]
+                    .to_string()
+                    .contains("b.py:3 |         return n // 25")
+            );
+            assert_eq!(rows.len(), 5);
+            assert_eq!(rows[0]["path"], "a caller.py");
+            assert_eq!(rows[0]["cited"], false);
+            assert_eq!(rows[0]["matched"], true);
+            assert_eq!(
+                rows[3],
+                json!({"path":"b.py","line":3,"excerpt":"        return n // 25","matched":false,"cited":true})
+            );
+            assert_eq!(rows[4]["cited"], true);
+        } else {
+            assert!(output.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("citation was not observed"));
+        }
+    }
+    let status = Ledger::open(db).unwrap().status().unwrap();
+    assert_eq!((status.active, status.totals.calls), (0, 4));
+    assert_eq!(
+        fs::read_to_string(root.join("b.py")).unwrap(),
+        "page_count dirty"
+    );
+}
