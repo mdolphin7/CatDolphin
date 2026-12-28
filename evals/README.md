@@ -42,3 +42,5 @@ With the final range instructions and exact decimal comparison, 0.5B passed 1/5 
 To compare bounded hints learned from a verified recovery, see the [offline transfer experiment](../docs/phase-22.md).
 
 Try the [one-use repair pilot](../docs/phase-23.md) to test eligible hints on four additional synthetic tasks.
+
+To check a lower attempt limit on separate synthetic tasks, see [retry evaluation](../docs/phase-33.md).
