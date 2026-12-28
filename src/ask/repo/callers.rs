@@ -32,20 +32,106 @@ fn local_call(group: &[Row], index: usize, body: &Row, alias: &str) -> bool {
     }
     body.excerpt.contains(')')
         && !body.excerpt.contains(';')
-        && group
-            .iter()
-            .filter(|row| row.line != import.line)
-            .flat_map(|row| {
-                row.excerpt
-                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            })
-            .filter(|word| *word == alias)
-            .take(2)
-            .count()
-            == 1
+        && single_use(group, &import.path, import.line, alias)
+}
+
+fn single_use(rows: &[Row], file: &str, import: usize, name: &str) -> bool {
+    rows.iter()
+        .filter(|r| r.path == file && r.line != import)
+        .flat_map(|r| {
+            r.excerpt
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        })
+        .filter(|word| *word == name)
+        .take(2)
+        .count()
+        == 1
+}
+
+// Restrict the opt-in check to simple physical lines. Skip strings,
+// comments and possible continuations instead of trying to parse Python.
+fn simple_line(text: &str) -> bool {
+    let mut depth = 0;
+    for c in text.trim_end().chars() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            ' ' | '\t' | '_' | '.' | ',' | '+' | '-' | '*' | '/' | '%' | '=' | '<' | '>' | '!' => {}
+            _ if c.is_ascii_alphanumeric() => (),
+            _ => return false,
+        }
+    }
+    depth == 0
+        && text
+            .trim_end()
+            .ends_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | ')'))
 }
 
 impl Trace {
+    // Zero-based evidence rows. This checks visible lexical links only.
+    pub(super) fn endpoints(&self, rows: &[Row]) -> Option<[usize; 2]> {
+        let [test] = self.tests.as_slice() else {
+            return None;
+        };
+        let first = self.edges.first()?;
+        let mut node = (&first.file, first.definition_line, &first.callee);
+        let mut seen = HashSet::new();
+        if self.truncated {
+            return None;
+        }
+        for edge in &self.edges {
+            if node != (&edge.file, edge.definition_line, &edge.callee)
+                || !seen.insert(node.2)
+                || !single_use(
+                    rows,
+                    &edge.caller_file,
+                    edge.import_line,
+                    edge.alias.as_ref().unwrap_or(node.2),
+                )
+            {
+                return None;
+            }
+            node = (&edge.caller_file, edge.call_line - 1, &edge.caller);
+        }
+        if node.0 != &test.file
+            || node.1 != test.definition_line
+            || !seen.insert(node.2)
+            || !single_use(rows, &test.test, test.import_line, node.2)
+        {
+            return None;
+        }
+        let mut source = None;
+        for name in seen {
+            let prefix = format!("def {name}(");
+            let mut defs = rows
+                .iter()
+                .filter(|r| r.path.ends_with(".py") && r.excerpt.starts_with(&prefix));
+            let def = defs.next()?;
+            if defs.next().is_some() || !def.excerpt.trim_end().ends_with("):") {
+                return None;
+            }
+            let index = rows
+                .iter()
+                .position(|r| r.path == def.path && r.line == def.line + 1)?;
+            let body = &rows[index].excerpt;
+            let value = body.trim_start().strip_prefix("return ")?;
+            if !body.starts_with([' ', '\t']) || !simple_line(value) {
+                return None;
+            }
+            if name == &first.callee {
+                source = Some(index);
+            }
+        }
+        let source = source?;
+        let target = rows
+            .iter()
+            .position(|r| r.path == test.test && r.line == test.assertion_line)?;
+        if source == target || !simple_line(&rows[target].excerpt) {
+            return None;
+        }
+        Some([source, target])
+    }
+
     fn discover(&mut self, rows: &[Row], name: &str, file: Option<&str>) {
         let suffix = format!(" import {name}");
         let definition = format!("def {name}(");

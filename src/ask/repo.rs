@@ -281,6 +281,7 @@ pub(super) fn ask(
     root: &Path,
     literal: Option<&str>,
     follow: bool,
+    require_chain_citations: bool,
     mut query: Query,
     ledger: &mut Ledger,
 ) -> Result<()> {
@@ -288,6 +289,18 @@ pub(super) fn ask(
         .or_else(|| focus(&query.question))
         .ok_or("supply --focus with a symbol or error")?;
     let mut result = lookup(root, term, follow)?;
+    let required = if require_chain_citations {
+        Some(
+            result
+                .caller_trace
+                .as_ref()
+                .filter(|_| !result.candidates_truncated)
+                .and_then(|trace| trace.endpoints(&result.retrieved))
+                .ok_or("expected one complete visible caller chain to a test assertion")?,
+        )
+    } else {
+        None
+    };
     let context = result
         .retrieved
         .iter()
@@ -304,6 +317,18 @@ pub(super) fn ask(
             let Some(answer) = answer else {
                 return Ok(None);
             };
+            if let Some(indices) = required {
+                for index in indices {
+                    if !answer.evidence.iter().any(|item| {
+                        item.line == index + 1
+                            && context.lines().nth(index) == Some(item.excerpt.as_str())
+                    }) {
+                        return Err(
+                            "cite the complete source return and downstream assertion".into()
+                        );
+                    }
+                }
+            }
             for item in answer.evidence {
                 result.retrieved[item.line - 1].cited = true;
             }

@@ -40,6 +40,9 @@ pub struct Ask {
     /// Follow direct Python return wrappers to their callers and tests.
     #[arg(long, requires = "repo")]
     callers: bool,
+    /// Publish only with citations to the source return and a downstream assertion.
+    #[arg(long, requires = "callers")]
+    require_chain_citations: bool,
     /// Ask only about committed source changes from this reviewed full commit ID.
     #[arg(long, requires_all = ["repo", "expect_head"], conflicts_with_all = ["focus", "callers"])]
     changes_since: Option<String>,
@@ -240,6 +243,7 @@ impl Ask {
                 root,
                 self.focus.as_deref(),
                 self.callers,
+                self.require_chain_citations,
                 self.query,
                 ledger,
             );

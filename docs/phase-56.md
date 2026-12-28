@@ -26,3 +26,5 @@ The page checks references against the supplied rows. It cannot authenticate the
 Use UTF-8 JSON up to 512 KiB, with at most 2,048 excerpts and 32 links in each category. The viewer accepts simple relative ASCII paths up to 240 characters. It rejects missing references, duplicate locations, conflicting import bindings, unsupported control characters and inconsistent citations. Conservative [alias checks](phase-55.md) can reject ambiguous evidence.
 
 WebKit opened 23 synthetic reports at 1,230, 375 and 320 CSS pixels. These included eight real offline answers, their lookups and seven cases covering branches, ambiguity, cycles, truncation, empty results, mixed test links and repeated definitions in one file. All 420 reference buttons per width focused their reported excerpt and returned focus on Escape. Malformed replacement, literal HTML-like text and clearing were also checked. The temporary loopback host received only static asset requests. Inspection added no inference calls.
+
+For questions that need both the calculation and the downstream test, [require citations to both lines](phase-57.md).
