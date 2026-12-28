@@ -38,6 +38,7 @@ async fn search(root: &Path, term: &str) -> Result<(String, Vec<Row>)> {
         "--no-pager",
         "grep",
         "--no-color",
+        "--no-column",
         "--no-textconv",
         "--full-name",
         "-n",

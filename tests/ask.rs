@@ -2295,6 +2295,7 @@ fn repository_question_pins_committed_evidence_and_separates_context_from_citati
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     };
     git(&["init", "--template=", "-q"]);
+    git(&["config", "--local", "grep.column", "true"]);
     fs::create_dir(root.join(".hidden")).unwrap();
     fs::write(
         root.join(".hidden/x.py"),
