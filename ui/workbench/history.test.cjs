@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 class Element {
   children=[];
-  append(child){this.children.push(child)}
+  focus(){}
+  append(...children){this.children.push(...children)}
   replaceChildren(...nodes){this.children=nodes}
 }
 function setup(history, send) {
@@ -147,4 +148,37 @@ test('stopping a wait cancels only that sequence and retry reuses an uncertain I
   assert.equal(ids[1],ids[2]);
   assert.notEqual(ids[0],ids[1]);
   assert.equal(nodes.meter.value,2);
+});
+
+test('file questions keep names in the browser and clear stale evidence', async()=>{
+  const nodes = {}, calls = [];
+  const document = {getElementById:id=>nodes[id]??=new Element(), createElement:()=>new Element()};
+  const fetch = async (url, options) => {
+    calls.push([url, JSON.parse(options.body)]);
+    if (calls.length > 1) return {ok:false,status:409};
+    return {ok:true,json:async()=>({text:'<answer>', steps:2, usage:{calls:0,unreported_calls:2},
+      evidence:[{file:2,line:1,excerpt:'<text>'}]})};
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('./ask.js'),'utf8'),
+    {document,fetch,performance,AbortSignal,TextDecoder,File:require('node:buffer').File});
+  const submit = ()=>nodes.ask.onsubmit({preventDefault(){}});
+  nodes.example.onclick();
+  nodes.question.value='where';
+  await submit();
+  assert.deepEqual(calls,[['/ask',{question:'where',files:['route = Alpine','Alpine = Italy']}]]);
+  assert.equal(nodes.answer.textContent,'<answer>');
+  assert.match(nodes.usage.textContent,/用量未知/);
+  assert.match(nodes.citations.children[0].children[0].textContent,/2. destinations.txt · 第 1 行/);
+  assert.equal(nodes.citations.children[0].children[1],'<text>');
+  nodes.question.oninput();
+  assert.equal(nodes.result.hidden,true);
+  assert.equal(nodes.citations.children.length,0);
+  await submit();
+  assert.match(nodes.status.textContent,/其他问题/);
+  nodes.files.files=[new Blob([Uint8Array.of(255)])];
+  nodes.files.onchange();
+  await submit();
+  assert.match(nodes.status.textContent,/UTF-8/);
+  assert.equal(calls.length,2);
+  assert.equal(nodes.send.disabled,false);
 });

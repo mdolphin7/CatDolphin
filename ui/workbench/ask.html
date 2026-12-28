@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CatDolphin · 文件问答</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/ask.js"></script>
+</head>
+<body>
+  <header><strong>◈ CatDolphin</strong><span>本地模型 · 只读问答</span></header>
+  <main>
+    <section>
+      <small>01 / 文件问答</small>
+      <h1>想从文件里了解什么？</h1>
+      <p>选择 1–4 个 UTF-8 文本文件，每个最多 64 KiB。仅使用模拟数据。</p>
+      <form id="ask">
+        <label class="mode">选择文件 <input id="files" type="file" multiple></label>
+        <p id="names"></p>
+        <textarea id="question" aria-label="问题" placeholder="输入问题，或试试下方的跨文件示例" maxlength="4096" required></textarea>
+        <div class="row"><button type="button" id="example">载入跨文件示例</button><button id="send">提问 ↗</button></div>
+      </form>
+      <p id="status" role="status"></p>
+      <article id="result" hidden aria-live="polite"><small id="usage"></small><p id="answer"></p></article>
+      <footer>提交后，所选内容会传给本机工作台，问题和摘录会发送到启动时指定的模型。只使用可信的离线模型。每次提问独立执行。</footer>
+    </section>
+    <aside><small>02 / 证据</small><h2>引用原文</h2><ol id="citations"></ol><footer>引用可帮助核对答案。请检查原文是否足以支持结论。</footer></aside>
+  </main>
+</body>
+</html>
