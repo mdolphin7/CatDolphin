@@ -65,3 +65,14 @@ footer { margin-top:20px }
   #map.batch .group:before { display:none }
   #map.batch .group>.branch:first-child:after { top:0 }
 }
+
+[data-watch] .toolbar :is(button, label) { display:none }
+[data-watch] .group > .branch:has(> .running)::before {
+  border:0;
+  height:3px;
+  background:repeating-linear-gradient(90deg, #315bea 0 5px, transparent 5px 9px);
+}
+@media (prefers-reduced-motion:no-preference) {
+  .following .group > .branch:has(> .running)::before { animation:flow .6s linear infinite }
+}
+@keyframes flow { to { background-position:9px 0 } }

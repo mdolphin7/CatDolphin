@@ -140,12 +140,14 @@ test('checks attempt order, verification counts, usage gaps and import bounds', 
   assert.throws(() => parseImport((JSON.stringify(frame()) + '\n').repeat(61)));
 });
 
-test('switching views clears batch details and stale imports cannot overwrite a newer result', async () => {
+function viewer(fetch) {
   const fs = require('node:fs');
   const vm = require('node:vm');
   const read = file => fs.readFileSync(require('node:path').join(__dirname, file), 'utf8');
   class Element {
     children = [];
+    dataset = {};
+    contains() { return false; }
     set textContent(value) { this.children = []; this.text = String(value); }
     get textContent() { return [this.text, ...this.children.map(c => c.textContent)].join(' '); }
     append(...children) { this.children.push(...children); }
@@ -154,8 +156,18 @@ test('switching views clears batch details and stale imports cannot overwrite a 
   }
   const nodes = Object.fromEntries([...read('index.html').matchAll(/id="([a-z]+)"/g)].map(m => [m[1], new Element()]));
   const document = {getElementById:id => nodes[id], createElement:() => new Element()};
-  const ctx = vm.createContext({document, TextEncoder, TextDecoder});
+  if (fetch) {
+    document.body = {dataset:{watch:'session'}, classList:{add(){}, remove(){}}};
+    document.querySelector = () => new Element();
+  }
+  const ctx = vm.createContext({document, TextEncoder, TextDecoder, fetch, AbortController,
+    setTimeout:(fn, ms) => { if (ms === 500) queueMicrotask(fn); }, clearTimeout:() => {}});
   for (const file of ['frames.js', 'view.js']) vm.runInContext(read(file), ctx);
+  return nodes;
+}
+
+test('switching views clears batch details and stale imports cannot overwrite a newer result', async () => {
+  const nodes = viewer();
   const open = bytes => nodes.file.onchange({target:{files:[{size:1000, arrayBuffer:async () => bytes}]}});
   const batch = Buffer.from(JSON.stringify(report()));
   await open(batch);
@@ -177,4 +189,33 @@ test('switching views clears batch details and stale imports cannot overwrite a 
   assert.equal(nodes.timeline.hidden, false);
   assert.match(nodes.title.textContent, /Imported history/);
   assert.doesNotMatch(nodes.details.textContent, /fix_hours/);
+});
+
+
+test('live mode polls the fixed session, then stops without showing example data', async () => {
+  for (const state of ['finished','stale','invalid','ended','offline']) {
+    const requests = [];
+    const done = frame(2);
+    done.ledger.active = done.ledger.active_children = 0;
+    for (const r of done.ledger.runs) r.state = 'failed';
+    const nodes = viewer(async (url, options) => {
+      requests.push([url, options]);
+      if (requests.length === 1) return {ok:true, json:async () => ({state:'live', frame:frame(2)})};
+      if (state === 'offline') throw new Error('offline');
+      return {ok:true, json:async () => ({state, frame:done})};
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 2);
+    for (const [url, options] of requests) {
+      assert.equal(url, '/frame');
+      assert.equal(options.headers['X-CatDolphin-Watch'], 'session');
+      assert.equal(options.redirect, 'error');
+      assert.equal(options.credentials, 'omit');
+    }
+    assert.equal(nodes.file.disabled, true);
+    assert.equal(nodes.timeline.hidden, true);
+    assert.doesNotMatch(nodes.map.textContent, /Weekly Report/);
+    if (state === 'finished') assert.match(nodes.title.textContent, /Batch failed/);
+    else assert.match(nodes.error.textContent, /current status|final result/);
+  }
 });
