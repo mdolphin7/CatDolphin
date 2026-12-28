@@ -30,6 +30,7 @@ For a matching line 12, the host returns a numbered excerpt to the model. The mo
 
 - Only the caller chooses a path. The controller takes one snapshot of a regular UTF-8 file up to 256 KiB. The model can inspect any part of it, but cannot request a different file, write files, or run commands.
 - Ordinary questions show up to eight lines per page and at most 512 Unicode characters per line. Search is literal and case-sensitive. On long lines the excerpt can start at the match. Citations refer to the most recently returned excerpt for a line.
+- Ordinary questions can receive [lookup hints](phase-15.md) after an empty initial search or when a visible value names a unique unseen assignment. The model must still request the line before citing it.
 - The host rejects missing, blank and unobserved citations. A valid citation proves that a line was shown. Check whether the quoted evidence supports the claim.
 - Defaults are six calls and 90 seconds for the loop. Use `--max-steps` (1–12) and `--timeout-secs` (1–600). The timeout bounds model requests across the loop. File loading, SQLite lock waits and cleanup can take additional time. The client requests 512 output tokens per call and rejects response bodies over 64 KiB. These limits do not enforce a provider billing cap.
 - Ctrl+C during a request cancels the local run. A disconnected server may keep generating. A killed process can leave an unfinished run. After confirming it stopped, close it using `catd finish ID cancelled`.

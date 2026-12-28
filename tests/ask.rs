@@ -778,6 +778,37 @@ fn find_pages_skip_unmatched_lines_without_revealing_the_next_hit() {
 }
 
 #[test]
+fn a_search_miss_and_a_reference_stay_inside_one_budget() {
+    let file = format!("limit = current\n{}current = 42", "padding\n".repeat(8));
+    let miss = reply(json!({"action":"find","needle":"current limit"}));
+    let read = reply(json!({"action":"read","start":1}));
+    let find = reply(json!({"action":"find","needle":"current ="}));
+    let answer = reply(json!({"action":"answer","text":"42","lines":[10]}));
+    let (out, status, requests) = simulate(
+        &file,
+        vec![miss, read.clone(), find, answer.clone()],
+        &["--json", "--max-steps", "4", "--max-output-tokens", "16"],
+    );
+    assert!(out.status.success());
+    assert_eq!(status.totals.calls, 4);
+    assert_eq!(requests[3]["max_tokens"], 4);
+    let last = |i: usize| {
+        requests[i]["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+    };
+    assert!(last(1).contains("No literal matches"));
+    assert!(last(2).contains(r#""needle":"current =""#));
+    assert!(!requests[2].to_string().contains("current = 42"));
+    assert!(last(3).contains("current = 42"));
+    let (out, _, _) = simulate(&file, vec![read.clone(), answer], &[]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("citation was not observed"));
+    let (out, status, _) = simulate(&file, vec![read], &["--max-steps", "1"]);
+    assert!(!out.status.success());
+    assert_eq!(status.totals.calls, 1);
+}
+
+#[test]
 fn first_search_retains_its_literal_when_the_page_is_ambiguous() {
     let text = format!("{}alpha\nbeta", "alpha beta\n".repeat(9));
     let search = json!({"action":"find","needle":"beta"});

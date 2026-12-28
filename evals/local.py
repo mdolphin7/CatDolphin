@@ -41,6 +41,31 @@ def lookup_chains():
         yield f'chain{n}', '\n'.join(lines), question, port, 35 + n * 3
 
 
+def profile_lookups():
+    """A natural-language search may miss the literal setting name."""
+    question = ('What is the zone assigned to the production profile? Look up the production '
+                'profile first, then locate that profile assignment. Cite only the zone assignment.')
+    for n in range(4):
+        profile, zone = f'profile_{10 + n}', f'zone_{21 + n * 5}'
+        lines = [f'pending_{i} = default' for i in range(28)]
+        lines[1] = f'production = {profile}'
+        lines[10 + n * 4] = f'{profile} = {zone}'
+        yield f'profile{n}', '\n'.join(lines), question, zone, 11 + n * 4
+
+
+def route_lookups():
+    """Pair direct and indirect questions over identical inputs."""
+    for n, (key, country) in enumerate([('Alpine', 'Italy'), ('beta', 'China'), ('lime', 'Spain')]):
+        lines = ['unrelated = many'] * 25
+        lines[1] = f'route = {key}'
+        lines[15 + n] = f'{key} = {country}'
+        source = '\n'.join(lines)
+        yield f'raw{n}', source, 'What is the literal value assigned directly to route?', key, 2
+        question = ('Which country does the route point to? First read the route then look up '
+                    'that name. Cite only the country assignment.')
+        yield f'country{n}', source, question, country, 16 + n
+
+
 # Exact replacement goals. The answer is checked independently in memory.
 EDITS = [
     ('number', '37', 'Change the JSON number to 42.', '42', 1),
@@ -152,11 +177,17 @@ def main():
     suite.add_argument('--edits', action='store_true', help='Check in-memory edit proposals')
     suite.add_argument('--probes', action='store_true', help='Run the separate transfer set')
     suite.add_argument('--chains', action='store_true', help='Follow references across pages')
+    suite.add_argument('--profiles', action='store_true', help='Look up a profile and its zone')
+    suite.add_argument('--routes', action='store_true', help='Distinguish direct and indirect lookups')
     args = parser.parse_args()
     rows = []
     cases = EDITS if args.edits else PROBES if args.probes else CASES
     if args.chains:
         cases = list(lookup_chains())
+    elif args.profiles:
+        cases = list(profile_lookups())
+    elif args.routes:
+        cases = list(route_lookups())
     for case in cases:
         row = evaluate(args, case)
         rows.append(row)
