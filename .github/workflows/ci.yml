@@ -28,6 +28,11 @@ jobs:
         if: runner.os != 'Windows'
         run: CATD_REPAIR_BINARY="$PWD/target/debug/catd" python3 -B -m unittest discover -s evals
       - run: cargo +stable build --release --locked
+      - name: Test local task entry
+        if: runner.os == 'Linux'
+        run: |
+          python3 -B -m unittest discover -s ui/workbench
+          node --test ui/workbench/history.test.cjs
       # Test the merge above. Coverage must refer to the exact commit GitHub annotates.
       - name: Check out the PR head for coverage
         if: runner.os == 'Linux' && github.event_name == 'pull_request'

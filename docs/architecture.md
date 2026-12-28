@@ -24,9 +24,11 @@ New ledgers start at SQLite user version 1. The first missing usage event or pos
 | 9 | Skill improvement | Candidate skills improve held-out results with rollback and explicit promotion |
 | 10 | Remote cooperation | Separate nodes exchange bounded work and reject stale or unauthorized results |
 | 11 | Visual control center | A local task graph matches ledger usage, review state and replay |
-| 12 | Workflow integration | Scoped adapters demonstrate auditable delegation with synthetic events |
+| 12 | [Workflow integration](phase-12.md) | Scoped adapters demonstrate auditable delegation with synthetic events |
+| 13 | [Local task workbench](phase-13.md) | Submit a synthetic task, inspect a local result and reopen history |
+| 14 | Progress and interruption | Confirm cancellation and preserve peer progress and recorded usage |
 
-Phases 8–12 are planned increments. Use synthetic inputs and local simulations until real infrastructure and actions are explicitly authorized.
+Use synthetic inputs and local simulations until real infrastructure and actions are explicitly authorized.
 
 The SQLite application ID is the four-byte marker CATD. On open, CatDolphin compares the stored tables and indexes with the bundled schema, allowing CRLF or LF. Unmarked v1 and v2 ledgers with the original definitions receive the marker transactionally. A foreign ID, unexpected database object or incompatible definition stops the open. Back up customized databases before upgrading. This check guards against accidentally choosing the wrong file, not malicious owners.
 

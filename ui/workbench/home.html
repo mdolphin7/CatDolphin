@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CatDolphin · 任务工作台</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header><strong>◈ CatDolphin</strong><span>本地试用 · 仅限模拟数据</span></header>
+  <main>
+    <section>
+      <small>01 / 新任务</small>
+      <h1>今天想完成什么？</h1>
+      <p>输入周报或回复，再按时间顺序填写 1–12 个进度百分比。</p>
+      <form id="composer">
+        <textarea autocomplete="off" spellcheck="false" aria-label="输入模拟任务" id="task" maxlength="240" placeholder="写一份周报 30%，65%，90%" required></textarea>
+        <div class="row"><span>⌘ / Ctrl + Enter</span><button id="submit">生成草稿 ↗</button></div>
+      </form>
+      <div class="examples"><button type="button">写一份周报 30%，65%，90%</button><button type="button">生成回复 82%，71%</button></div>
+      <div id="status" role="status"></div>
+      <article id="result" aria-live="polite" hidden><small id="receipt"></small><p id="output"></p></article>
+      <footer>本地 catd 使用固定模板生成英文草稿。不会发送消息，也不调用模型。</footer>
+    </section>
+    <aside><small>02 / 本次会话</small><div class="row"><h2>任务记录</h2><button id="refresh" type="button">刷新</button></div><p id="historyState" role="status"></p><ol id="history"></ol><footer>本页收到的草稿可点击查看。刷新后仅保留任务状态，退出进程后清除记录。</footer></aside>
+  </main>
+</body>
+</html>
