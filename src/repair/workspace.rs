@@ -10,6 +10,7 @@ use std::{
 };
 use tokio::process::Command;
 
+pub(super) const PATCH_CONTEXT: usize = 3;
 const LIMIT: usize = 16384;
 pub(super) struct Project<'a> {
     spec: &'a Repair,
@@ -274,8 +275,8 @@ impl<'a> Project<'a> {
             return None;
         }
         let path = &self.file;
-        let start = i.saturating_sub(3);
-        let end = (i + 4).min(lines.len());
+        let start = i.saturating_sub(PATCH_CONTEXT);
+        let end = (i + 1 + PATCH_CONTEXT).min(lines.len());
         let n = start + 1;
         let count = end - start;
         let mut patch = format!("--- a/{path}\n+++ b/{path}\n@@ -{n},{count} +{n},{count} @@\n");

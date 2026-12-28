@@ -51,6 +51,25 @@ pub(super) fn execute(ledger: &mut Ledger, tasks: Vec<(String, Repair)>) -> Resu
     }
 }
 
+// Each verified patch replaces one line. Shared unchanged context alone is harmless.
+fn overlaps(edits: &[(&str, &str, usize)]) -> Vec<serde_json::Value> {
+    let mut warnings = Vec::new();
+    for (i, &(name, file, line)) in edits.iter().enumerate() {
+        for &(other, path, target) in &edits[i + 1..] {
+            if !file.eq_ignore_ascii_case(path) {
+                continue;
+            }
+            let kind = match line.abs_diff(target) {
+                0 => "same_line",
+                1..=workspace::PATCH_CONTEXT => "changed_context",
+                _ => continue,
+            };
+            warnings.push(json!({"tasks": [name, other], "kind": kind}));
+        }
+    }
+    warnings
+}
+
 async fn run(
     ledger: &mut Ledger,
     parent: i64,
@@ -116,6 +135,14 @@ async fn run(
     if !status.runs.iter().map(|r| r.id).eq(ids.iter().copied()) || status.active != 0 {
         return Err("incomplete batch ledger".into());
     }
+    let edits: Vec<_> = results
+        .iter()
+        .filter_map(|(name, _, receipt, _, _)| {
+            let patch = receipt.as_ref()?;
+            Some((name.as_str(), patch.file.as_str(), patch.changed_line))
+        })
+        .collect();
+    let patch_overlaps = overlaps(&edits);
     let mut retries = 0;
     let mut items = Vec::new();
     for (run, (name, elapsed, receipt, reason, outcomes)) in status.runs.into_iter().zip(results) {
@@ -153,6 +180,7 @@ async fn run(
     let report = json!({
         "run_id":parent,"base":base,"tasks":items,"elapsed_ms":started.elapsed().as_millis(),
         "succeeded":succeeded,"failed":failed,"cancelled":usize::from(cancelled),
+        "patch_overlaps":patch_overlaps,
         "skipped":tasks.len()-ids.len(),"retries":retries,"usage":status.totals,
     });
     // A bounded write can complete after Ctrl-C. Never admit that report.
@@ -169,4 +197,28 @@ async fn run(
     } else {
         Outcome::Succeeded
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_changes_inside_another_hunk_warn_in_selection_order() {
+        let edits = [
+            ("one", "src/a.py", 5),
+            ("two", "src/A.py", 2),
+            ("three", "src/a.py", 5),
+            ("far", "src/a.py", 9),
+            ("other", "src/b.py", 5),
+        ];
+        assert_eq!(
+            overlaps(&edits),
+            vec![
+                json!({"tasks":["one", "two"], "kind":"changed_context"}),
+                json!({"tasks":["one", "three"], "kind":"same_line"}),
+                json!({"tasks":["two", "three"], "kind":"changed_context"}),
+            ]
+        );
+    }
 }
