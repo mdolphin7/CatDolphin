@@ -37,9 +37,9 @@ For a matching line 12, the host returns a numbered excerpt to the model. The mo
 
 ## Usage accounting
 
-Use `--json` for the run ID, step count, number of responses without complete usage, answer and evidence. Both `prompt_tokens` and `completion_tokens` must be present and non-null for a response to contribute to totals. Zero counts are valid. Missing either counter leaves the whole response unreported, even if the other counter is known. The answer can still be used. If cache details are absent the recorded cached count defaults to zero. Cost stays unpriced.
+Use `--json` for the run ID, step count, number of attempts without complete usage, answer and evidence. Both `prompt_tokens` and `completion_tokens` must be present and non-null for a response to contribute to totals. Zero counts are valid. Missing either counter leaves the whole response unreported, even if the other counter is known. The answer can still be used. If cache details are absent the recorded cached count defaults to zero. Cost stays unpriced.
 
-Each decoded response without complete usage produces a `usage_missing` event before the next model request. Committed events survive even if the process exits before the run is closed. Inspect the per-run and aggregate `unreported_calls` in `catd status --json`. This count is separate from reported calls with unknown prices. An optional summary on a finish event is a total. The ledger takes the larger of the summary and observed gap count to avoid double counting. Close older clients before upgrading. After the first missing usage event or positive gap summary, older clients will refuse to reopen this ledger. Requests interrupted before a response is decoded are outside both counts.
+Each decoded response without complete usage produces a `usage_missing` event before the next model request. Committed events survive even if the process exits before the run is closed. Inspect the per-run and aggregate `unreported_calls` in `catd status --json`. This count is separate from reported calls with unknown prices. An optional summary on a finish event is a total. The ledger takes the larger of the summary and observed gap count to avoid double counting. Close older clients before upgrading. After the first missing usage event or positive gap summary, older clients will refuse to reopen this ledger. A [dispatched attempt](phase-39.md) interrupted before decoding counts as unreported unless a complete stream report was already decoded. A hard process exit can still prevent recording.
 
 The CLI records the label `ask` and model usage without saving questions, file paths, answers or excerpts in the ledger.
 
@@ -49,7 +49,7 @@ The CLI records the label `ask` and model usage without saving questions, file p
 catd ask "Where is the timeout defined?" --file src/ask.rs --model qwen3:8b --stream --max-output-tokens 768
 ```
 
-Use `--stream` with a server that supports OpenAI chat SSE and `stream_options.include_usage`. CatDolphin parses a single choice at index zero incrementally, accepts LF and CRLF frames, and requires both a stop reason of `stop` and the terminal `[DONE]` event. The CLI prints only the final result after checking citations. It never runs partial actions or prints unverified deltas. The 64 KiB response limit includes event framing. A clean EOF without the terminator or a malformed later event fails the run and retains any already decoded usage report. A parser error before the first report contributes no counts. Transport failures and interruptions can still prevent accounting.
+Use `--stream` with a server that supports OpenAI chat SSE and `stream_options.include_usage`. CatDolphin parses a single choice at index zero incrementally, accepts LF and CRLF frames, and requires both a stop reason of `stop` and the terminal `[DONE]` event. The CLI prints only the final result after checking citations. It never runs partial actions or prints unverified deltas. The 64 KiB response limit includes event framing. A clean EOF without the terminator or a malformed later event fails the run and retains any already decoded usage report. A parser error before the first report records a usage gap. A decoded report is retained if a later timeout, transport failure or Ctrl+C interrupts the stream.
 
 `--max-output-tokens` shares an output allowance across all calls. The next request asks for at most 512 tokens or the remaining allowance, whichever is smaller. A missing completion count consumes the full request allowance for budgeting only. If the server reports an overrun, the CLI records reported usage and fails before applying the action. This limit relies on the server honoring the request and excludes input tokens. The default allows 512 tokens per step.
 
@@ -81,7 +81,7 @@ Success includes `"verification":"json_syntax"`. This verifies parseability unde
 
 ## Inconsistent provider counters
 
-Malformed counters, multiple non-null usage reports in a single completed stream, or a cached count above the input count fail the run before a tool executes. A decoded invalid report is journaled as `usage_missing` with `invalid: true`. In status, `invalid_calls` is a subset of `unreported_calls`. These observations contribute no tokens or prices. Missing fields alone still allow an answer. An undecodable response envelope cannot be counted this way.
+Malformed counters, multiple non-null usage reports in a single completed stream, or a cached count above the input count fail the run before a tool executes. A decoded invalid report is journaled as `usage_missing` with `invalid: true`. In status, `invalid_calls` is a subset of `unreported_calls`. These observations contribute no tokens or prices. Missing fields alone still allow an answer. An undecodable envelope records missing usage without claiming that the counters were invalid.
 
 ## Search pages
 

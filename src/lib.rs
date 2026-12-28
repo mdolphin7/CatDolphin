@@ -84,7 +84,7 @@ pub struct Entry {
 pub struct Totals {
     /// Calls with actual usage observations.
     pub calls: u64,
-    /// Additional responses without complete usage.
+    /// Additional attempts without complete usage, including interrupted requests.
     pub unreported_calls: u64,
     /// Subset of unreported calls with malformed or inconsistent provider counts.
     pub invalid_calls: u64,

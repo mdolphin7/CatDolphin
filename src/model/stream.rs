@@ -15,7 +15,7 @@ pub(super) struct Stream {
     event: String,
     content: String,
     finish: Option<String>,
-    usage: Option<Report>,
+    pub(super) usage: Option<Report>,
 }
 
 impl Stream {
