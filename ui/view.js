@@ -1,6 +1,7 @@
 'use strict';
 const byId = id => document.getElementById(id);
 const slider = byId('slider');
+const watch = document.body?.dataset?.watch;
 const number = value => value.toLocaleString('en-US');
 let snapshots = [], selected, generation = 0;
 
@@ -24,8 +25,9 @@ function tokens(u) {
 function drawMap(runs, summaries, batch) {
   const map = byId('map');
   const details = byId('details');
+  const focused = watch && map.contains(document.activeElement) ? document.activeElement.dataset.run : null;
   map.replaceChildren();
-  map.className = batch ? 'batch' : '';
+  map.className = batch || watch ? 'batch' : '';
   details.textContent = 'No runs in this frame.';
   if (!runs.length) {
     map.textContent = 'Waiting for the first recorded run.';
@@ -65,6 +67,7 @@ function drawMap(runs, summaries, batch) {
     const branch = element('div', undefined, 'branch');
     const button = element('button', undefined, 'node ' + r.state);
     button.setAttribute('aria-pressed', 'false');
+    if (watch) button.dataset.run = String(r.id);
     const summary = summaries.get(r.id);
     const kind = r.parent === null ? 'Task' : 'Subtask';
     button.append(element('small', kind + ' #' + r.id + ' · ' + r.state), element('bdi', r.label),
@@ -84,12 +87,13 @@ function drawMap(runs, summaries, batch) {
     if (r.id === (selected ?? runs[0].id)) select(r, button);
   }
   if (!current) map.querySelector('button').click();
+  if (focused) map.querySelector('[data-run="' + focused + '"]')?.focus({preventScroll:true});
 }
 
 function draw(index) {
   const {ledger, batch, project_reviews: reviews, more_reviews: more} = snapshots[index];
   const t = ledger.totals;
-  byId('timeline').hidden = Boolean(batch);
+  byId('timeline').hidden = Boolean(batch || watch);
   byId('position').textContent = 'Frame ' + (index + 1) + ' / ' + snapshots.length;
   slider.value = index + 1;
   byId('back').disabled = index === 0;
@@ -120,6 +124,11 @@ function draw(index) {
     tokenCard,
     metric('Cached input', t.calls ? number(t.cached) : 'Unknown', 'Included in input'));
   byId('coverage').textContent = coverage + ' · ' + ledger.runs_without_usage + ' runs without usage';
+  if (watch) {
+    byId('reviewtitle').textContent = 'Repair session';
+    panel.textContent = 'Only started tasks appear here. Each repair runs in sequence. Cached tokens are included in input.';
+    return;
+  }
   panel.textContent = reviews.length ? '' : 'No escalations';
   for (const item of reviews) panel.append(element('p', item.event_id),
     element('small', 'Attempt ' + item.attempt + ' · Sequence ' + item.seq));
@@ -175,5 +184,67 @@ function demo() {
   load([first, second].map((ledger, i) => validate({ledger, more_reviews:false,
     project_reviews:i ? [{seq:4, event_id:'Example lookup', attempt:2}] : []})), 'Example · Synthetic data');
 }
-byId('demo').onclick = demo;
-demo();
+async function follow() {
+  const title = byId('title');
+  title.textContent = 'Waiting for repair batch';
+  let last;
+  try {
+    for (let poll = 0; poll < 600; poll++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      let data;
+      try {
+        const response = await fetch('/frame', {headers:{'X-CatDolphin-Watch':watch},
+          cache:'no-store', credentials:'omit', redirect:'error', signal:controller.signal});
+        check(response.ok);
+        data = await response.json();
+      } finally {
+        clearTimeout(timer);
+      }
+      const {state, frame} = data;
+      const stopped = ['invalid', 'ended', 'stale'].includes(state);
+      check(stopped || ['waiting', 'live', 'finished'].includes(state));
+      if (frame != null && state !== 'waiting') {
+        validate(frame);
+        const root = frame.ledger.runs[0];
+        if (!stopped) check(root && (root.state === 'running') === (state === 'live'));
+        const key = JSON.stringify(frame);
+        if (root && last !== key) {
+          last = key;
+          snapshots = [frame];
+          byId('viewer').hidden = false;
+          draw(0);
+        }
+      }
+      if (stopped) {
+        title.textContent = 'Updates stopped';
+        byId('error').textContent = state === 'invalid' ? 'Invalid stream. No current status.' :
+          'No final result. Any visible counts are from the last snapshot.';
+        return;
+      }
+      if (state !== 'waiting') {
+        check(frame);
+        const caption = state === 'live' ? 'Live repair batch' : 'Batch ' + frame.ledger.runs[0].state;
+        if (title.textContent !== caption) title.textContent = caption;
+        if (state === 'finished') return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    title.textContent = 'Watch expired';
+  } catch {
+    title.textContent = 'Disconnected';
+    byId('error').textContent = 'No current status. Any visible counts are from the last snapshot.';
+  } finally {
+    document.body.classList.remove('following');
+  }
+}
+
+if (watch) {
+  document.body.classList.add('following');
+  byId('file').disabled = true;
+  document.querySelector('footer').textContent = 'Read-only local session · No commands or files accepted';
+  follow();
+} else {
+  byId('demo').onclick = demo;
+  demo();
+}
