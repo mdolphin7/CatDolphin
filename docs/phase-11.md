@@ -29,7 +29,7 @@ To try your own synthetic export, follow the [CLI setup](../README.md#set-up-the
 )
 ~~~
 
-Select **Open JSONL** and choose the printed path. The last frame should show one active task, no active subtasks, 1,280 reported tokens and 400 cached input tokens. The first frame has one active task, one active subtask and unknown usage. Each snapshot replaces the previous totals. The viewer does not follow later file changes. Reopen an export to refresh it.
+Select **Open local report** and choose the printed path. The last frame should show one active task, no active subtasks, 1,280 reported tokens and 400 cached input tokens. The first frame has one active task, one active subtask and unknown usage. Each snapshot replaces the previous totals. The viewer does not follow later file changes. Reopen an export to refresh it.
 
 Keep exports private. They include run labels from the entire ledger and review IDs from the selected project. Use one ledger and project per export. The viewer checks structure and totals, but cannot verify provenance. It accepts UTF-8 JSON Lines up to 16 MiB, 60 snapshots and 500 runs per snapshot. Counts must fit JavaScript safe integers. Deep trees above 12 levels of indentation use a list with parent IDs. No task control or approval actions are available.
 

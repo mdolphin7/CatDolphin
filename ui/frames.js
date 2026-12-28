@@ -17,7 +17,8 @@ function label(text) {
   return typeof text === 'string' && text.trim() && text.length <= 256 && !/\p{Cc}/u.test(text);
 }
 
-function validate(frame) {
+function validate(frame, repair = false) {
+  check(frame.tasks === undefined && (repair || frame.batch === undefined));
   const {ledger, project_reviews: reviews, more_reviews: more} = frame;
   check(Array.isArray(ledger.runs) && ledger.runs.length <= 500);
   check(Array.isArray(reviews) && reviews.length <= 20 && typeof more === 'boolean');
@@ -86,4 +87,79 @@ function summarize(ledger) {
   return {groups, activeTasks: ledger.active - ledger.active_children};
 }
 
-if (typeof module !== 'undefined') module.exports = {parseFrames, summarize};
+// A repair export is one finished task. Keep only display fields, never patch text.
+function repairFrame(report) {
+  const {base, tasks, succeeded, failed, cancelled, skipped, elapsed_ms: elapsed, retries} = report;
+  check(typeof base === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(base));
+  check(Array.isArray(tasks) && tasks.length > 0 && tasks.length <= 8);
+  check([succeeded, failed, cancelled, skipped, elapsed, retries].every(count));
+  check(count(report.run_id) && report.run_id > 0);
+  check(tasks.length + skipped >= 2 && tasks.length + skipped <= 8 && cancelled <= 1);
+  check(!skipped || cancelled === 1);
+  const usage = u => Object.fromEntries(counters.map(k => [k, u[k]]));
+  const state = cancelled ? 'cancelled' : failed ? 'failed' : 'succeeded';
+  const root = {id:report.run_id, label:'Repair batch', state, parent:null,
+    usage:Object.fromEntries(counters.map(k => [k, 0]))};
+  const names = new Set();
+  const attempts = ['invalid_edit', 'rejected', 'repeated', 'visible_failed', 'independent_failed',
+    'verified', 'missing_usage', 'incomplete'];
+  const failures = ['selection', 'baseline', 'model', 'verification', 'timeout', 'output_budget',
+    'missing_usage', 'attempt_budget'];
+  const children = tasks.map((t, i) => {
+    const {name, state, receipt, attempt_outcomes: steps, failure_reason: reason} = t;
+    check(label(name) && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name) && !names.has(name));
+    names.add(name);
+    check(count(t.run_id) && t.run_id > (i ? tasks[i - 1].run_id : root.id));
+    check(count(t.elapsed_ms) && t.elapsed_ms <= elapsed && count(t.retries));
+    check(Array.isArray(steps) && steps.length <= 4 && steps.every(s => attempts.includes(s)));
+    const last = steps.at(-1);
+    check(steps.slice(0, -1).every(step => !['missing_usage', 'incomplete', 'verified'].includes(step)));
+    const checked = steps.filter(s => ['rejected', 'visible_failed', 'independent_failed', 'verified'].includes(s));
+    if (steps.includes('repeated')) check(checked.length && steps.indexOf(checked[0]) < steps.indexOf('repeated'));
+    check(t.retries === Math.max(steps.length - 1, 0));
+    check(t.usage.calls + t.usage.unreported_calls === steps.length);
+    check(['succeeded','failed','cancelled'].includes(state));
+    check(state !== 'cancelled' || i === tasks.length - 1);
+    check(state === 'failed' ? failures.includes(reason) : reason === null);
+    if (reason === 'selection' || reason === 'baseline') check(!steps.length);
+    if (reason === 'attempt_budget' || reason === 'output_budget') check(steps.length && last !== 'incomplete');
+    if (t.usage.unreported_calls) check(t.usage.unreported_calls === 1 && ['incomplete','missing_usage'].includes(last));
+    check((reason === 'missing_usage') === (last === 'missing_usage'));
+    if (reason === 'missing_usage') check(t.usage.unreported_calls === 1);
+    check((last === 'verified') === (state === 'succeeded'));
+    if (state === 'succeeded') {
+      check(receipt && receipt.base === base && receipt.run_id === t.run_id && !t.usage.unreported_calls);
+      check(receipt.attempts === steps.length && typeof receipt.patch === 'string' && receipt.patch.trim());
+      check([receipt.tests, receipt.holdout_tests, receipt.baseline_failures, receipt.candidate_checks,
+        receipt.holdout_checks].every(n => count(n) && n > 0));
+      check(receipt.candidate_checks === checked.length);
+      check(receipt.holdout_checks === 1 + steps.filter(s => s === 'independent_failed').length);
+    } else check(receipt === null);
+    return {id:t.run_id, parent:root.id, label:name, state, usage:usage(t.usage),
+      elapsed:t.elapsed_ms, retries:t.retries, steps, reason,
+      tests:receipt?.tests, independent:receipt?.holdout_tests};
+  });
+  for (const [key, n] of Object.entries({succeeded, failed, cancelled})) {
+    check(children.filter(t => t.state === key).length === n);
+  }
+  check(children.reduce((sum, t) => sum + t.elapsed, 0) <= elapsed);
+  check(children.reduce((sum, t) => sum + t.retries, 0) === retries);
+  const runs = [root, ...children];
+  const ledger = {runs, active:0, active_children:0, totals:usage(report.usage),
+    runs_without_usage:runs.filter(r => r.usage.calls === 0).length};
+  return validate({ledger, project_reviews:[], more_reviews:false,
+    batch:{base, succeeded, failed, cancelled, skipped, elapsed, retries}}, true);
+}
+
+function parseImport(text) {
+  check(text.length <= maxBytes && new TextEncoder().encode(text).length <= maxBytes);
+  let report;
+  try { report = JSON.parse(text); } catch { return parseFrames(text); }
+  if (report?.tasks !== undefined) {
+    check(report.ledger === undefined);
+    return [repairFrame(report)];
+  }
+  return [validate(report)];
+}
+
+if (typeof module !== 'undefined') module.exports = {parseFrames, parseImport, summarize};

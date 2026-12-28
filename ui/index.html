@@ -15,11 +15,11 @@
   <div class="toolbar">
     <h1 id="title">Run history</h1>
     <button id="demo">Show example</button>
-    <label class="open">Open JSONL<input id="file" type="file" accept=".jsonl,.json,.ndjson"></label>
+    <label class="open">Open local report<input id="file" type="file" accept=".jsonl,.json,.ndjson"></label>
   </div>
   <p id="error" role="alert"></p>
   <section id="viewer" hidden>
-    <div class="timeline">
+    <div id="timeline" class="timeline">
       <button id="back" aria-label="Previous frame">←</button>
       <output id="position" for="slider"></output>
       <input type="range" id="slider" aria-label="Snapshot" min="1" step="1">
@@ -31,11 +31,11 @@
       <section class="panel"><h2>Tasks &amp; subtasks</h2><div id="map" tabindex="0" aria-label="Scrollable task graph"></div></section>
       <aside>
         <section class="panel"><h2>Token breakdown</h2><div id="details" aria-live="polite"></div></section>
-        <section class="panel"><h2>Project reviews</h2><div id="reviews"></div></section>
+        <section class="panel"><h2 id="reviewtitle">Project reviews</h2><div id="reviews"></div></section>
       </aside>
     </div>
   </section>
-  <footer>Read-only snapshots · Open a local catd dashboard --json export · Up to 60 frames and 16 MiB</footer>
+  <footer>Read-only snapshots · Open a local dashboard JSONL or one repair batch JSON · Up to 60 frames and 16 MiB</footer>
 </main>
 </body>
 </html>

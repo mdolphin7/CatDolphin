@@ -21,10 +21,11 @@ function tokens(u) {
   return u.calls ? number(u.input + u.output) + ' tokens' : 'Tokens unknown';
 }
 
-function drawMap(runs, summaries) {
+function drawMap(runs, summaries, batch) {
   const map = byId('map');
   const details = byId('details');
   map.replaceChildren();
+  map.className = batch ? 'batch' : '';
   details.textContent = 'No runs in this frame.';
   if (!runs.length) {
     map.textContent = 'Waiting for the first recorded run.';
@@ -50,7 +51,15 @@ function drawMap(runs, summaries) {
       element('small', u.calls ? number(u.cached) + ' cached within input' : 'No reported usage'),
       element('p', number(u.calls) + ' reported · ' + number(u.unpriced_calls) + ' unpriced'),
       element('small', number(u.unreported_calls) + ' missing · ' + number(u.invalid_calls) + ' invalid'));
-    if (descendants) details.append(element('p', 'Direct usage'), element('small', tokens(r.usage)));
+    if (batch) {
+      const item = descendants ? batch : r;
+      details.append(element('p', number(item.elapsed) + ' ms · ' + item.retries + (item.retries === 1 ? ' retry' : ' retries')));
+      if (r.parent) {
+        details.append(element('small', r.steps.length ? r.steps.join(' → ') : 'No model calls'));
+        if (r.reason) details.append(element('p', 'Failed · ' + r.reason));
+        if (r.tests) details.append(element('p', r.tests + ' visible · ' + r.independent + ' independent tests'));
+      }
+    } else if (descendants) details.append(element('p', 'Direct usage'), element('small', tokens(r.usage)));
   }
   for (const r of runs) {
     const branch = element('div', undefined, 'branch');
@@ -60,6 +69,7 @@ function drawMap(runs, summaries) {
     const kind = r.parent === null ? 'Task' : 'Subtask';
     button.append(element('small', kind + ' #' + r.id + ' · ' + r.state), element('bdi', r.label),
       element('strong', tokens(summary.usage), 'amount'));
+    if (batch && r.parent) button.append(element('small', number(r.elapsed) + ' ms · ' + r.steps.length + (r.steps.length === 1 ? ' attempt' : ' attempts')));
     if (summary.descendants) button.append(element('small', 'Subtasks included · ' + summary.descendants));
     if (summary.usage.unreported_calls) button.append(element('small', 'Partial usage · ' + summary.usage.unreported_calls + ' missing'));
     if (flat && r.parent) button.append(element('small', 'Parent #' + r.parent));
@@ -77,23 +87,39 @@ function drawMap(runs, summaries) {
 }
 
 function draw(index) {
-  const {ledger, project_reviews: reviews, more_reviews: more} = snapshots[index];
+  const {ledger, batch, project_reviews: reviews, more_reviews: more} = snapshots[index];
   const t = ledger.totals;
+  byId('timeline').hidden = Boolean(batch);
   byId('position').textContent = 'Frame ' + (index + 1) + ' / ' + snapshots.length;
   slider.value = index + 1;
   byId('back').disabled = index === 0;
   byId('next').disabled = index === snapshots.length - 1;
   const {activeTasks, groups} = summarize(ledger);
+  byId('reviewtitle').textContent = batch ? 'Batch receipt' : 'Project reviews';
+  const panel = byId('reviews');
+  drawMap(ledger.runs, groups, batch);
+  const tokenCard = metric('Reported tokens', t.calls ? number(t.input + t.output) : 'Unknown',
+    t.calls ? number(t.input) + ' in · ' + number(t.output) + ' out' : 'No reported usage');
+  const coverage = number(t.unreported_calls) + ' missing usage reports · ' + number(t.invalid_calls) +
+    ' invalid · ' + number(t.unpriced_calls) + ' unpriced calls';
+  if (batch) {
+    const planned = ledger.runs.length - 1 + batch.skipped;
+    byId('metrics').replaceChildren(
+      metric('Verified in report', batch.succeeded + ' / ' + planned, batch.failed + ' failed'),
+      metric('Retries', batch.retries, batch.cancelled + ' cancelled · ' + batch.skipped + ' skipped'),
+      tokenCard,
+      metric('Elapsed', number(batch.elapsed) + ' ms', 'Includes verification'));
+    byId('coverage').textContent = coverage;
+    panel.replaceChildren(element('small', 'Commit reported by the file'), element('p', batch.base),
+      element('p', 'Local import only. Results have not been reverified. Patches are hidden.'));
+    return;
+  }
   byId('metrics').replaceChildren(
     metric('Active tasks', activeTasks, 'Top-level only'),
     metric('Active subtasks', ledger.active_children, 'All nested levels'),
-    metric('Reported tokens', t.calls ? number(t.input + t.output) : 'Unknown',
-      t.calls ? number(t.input) + ' in · ' + number(t.output) + ' out' : 'No reported usage'),
+    tokenCard,
     metric('Cached input', t.calls ? number(t.cached) : 'Unknown', 'Included in input'));
-  byId('coverage').textContent = number(t.unreported_calls) + ' missing usage reports · ' + number(t.invalid_calls) +
-    ' invalid · ' + number(t.unpriced_calls) + ' unpriced calls · ' + ledger.runs_without_usage + ' runs without usage';
-  drawMap(ledger.runs, groups);
-  const panel = byId('reviews');
+  byId('coverage').textContent = coverage + ' · ' + ledger.runs_without_usage + ' runs without usage';
   panel.textContent = reviews.length ? '' : 'No escalations';
   for (const item of reviews) panel.append(element('p', item.event_id),
     element('small', 'Attempt ' + item.attempt + ' · Sequence ' + item.seq));
@@ -122,9 +148,10 @@ byId('file').onchange = async event => {
     check(file.size <= maxBytes);
     const bytes = await file.arrayBuffer();
     if (ticket !== generation) return;
-    load(parseFrames(new TextDecoder('utf-8', {fatal:true}).decode(bytes)), 'Imported history');
+    const frames = parseImport(new TextDecoder('utf-8', {fatal:true}).decode(bytes));
+    load(frames, frames[0].batch ? 'Imported repair batch' : 'Imported history');
   } catch {
-    if (ticket === generation) byId('error').textContent = 'Import failed. Check the JSONL format and limits. Previous data is still displayed.';
+    if (ticket === generation) byId('error').textContent = 'Import failed. Check the report format and limits. Previous data is still displayed.';
   }
 };
 

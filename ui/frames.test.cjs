@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {parseFrames, summarize} = require('./frames.js');
+const {parseFrames, parseImport, summarize} = require('./frames.js');
 
 function frame(size = 1) {
   const usage = {calls:0, input:0, output:0, cached:0, unreported_calls:0, invalid_calls:0,
@@ -65,4 +65,116 @@ test('counts roots separately and folds each descendant into its task once', () 
     assert.equal(groups.get(4).usage.calls, 0);
     assert.deepEqual(ledger, f.ledger);
   }
+});
+
+function report() {
+  const empty = frame().ledger.totals;
+  const usage = {...empty, input:70, output:10, cached:30, calls:2, unpriced_calls:2};
+  const base = 'a'.repeat(40);
+  return {base, run_id:1, elapsed_ms:800, retries:1, succeeded:1, failed:1, cancelled:0, skipped:0,
+    usage:{...usage, unreported_calls:1}, tasks:[
+      {run_id:2, name:'fix_price', state:'succeeded', elapsed_ms:500, retries:1,
+        attempt_outcomes:['visible_failed','verified'], failure_reason:null, usage,
+        receipt:{run_id:2, base, attempts:2, candidate_checks:2, holdout_checks:1, tests:2,
+          holdout_tests:1, baseline_failures:1, patch:'private diff', file:'private.py'}},
+      {run_id:3, name:'fix_hours', state:'failed', elapsed_ms:200, retries:0,
+        attempt_outcomes:['missing_usage'], failure_reason:'missing_usage', receipt:null,
+        usage:{...empty, unreported_calls:1}}
+    ]};
+}
+
+test('projects a single local repair report without retaining patch data', () => {
+  const data = report();
+  const [f] = parseImport(JSON.stringify(data, null, 2));
+  assert.equal(f.ledger.runs.length, 3);
+  assert.equal(f.ledger.runs[0].state, 'failed');
+  assert.deepEqual(f.ledger.runs[1].steps, ['visible_failed','verified']);
+  assert.equal(f.ledger.runs[2].reason, 'missing_usage');
+  assert.deepEqual(summarize(f.ledger).groups.get(1).usage, data.usage);
+  assert.equal(summarize(f.ledger).activeTasks, 0);
+  assert.doesNotMatch(JSON.stringify(f), /private|patch/);
+  const line = JSON.stringify(frame());
+  assert.equal(parseImport(line + '\n' + line).length, 2);
+  assert.throws(() => parseImport(JSON.stringify(data) + '\n' + line));
+});
+
+test('distinguishes cancellation from skipped work and unknown usage', () => {
+  const data = report();
+  Object.assign(data, {cancelled:1, skipped:2, failed:0});
+  Object.assign(data.tasks[1], {state:'cancelled', failure_reason:null, attempt_outcomes:['incomplete']});
+  const [f] = parseImport(JSON.stringify(data));
+  assert.equal(f.ledger.runs[0].state, 'cancelled');
+  assert.equal(f.ledger.runs.length, 3);
+  assert.equal(f.batch.skipped, 2);
+  assert.equal(f.ledger.totals.unreported_calls, 1);
+});
+
+test('rejects inconsistent batch counts, outcomes, receipts and identities', () => {
+  for (const change of [d => d.failed++, d => d.skipped++, d => d.retries++, d => d.elapsed_ms = 20,
+    d => d.tasks[0].receipt.base = 'b'.repeat(40), d => d.tasks[1].name = 'fix_price',
+    d => d.run_id = 4, d => d.tasks[1].run_id = 2, d => d.tasks[0].receipt.run_id = 3, d => d.tasks[1].name = '<bad>',
+    d => d.tasks[0].receipt = null, d => d.tasks[0].receipt.holdout_tests = 0,
+    d => d.tasks[1].receipt = d.tasks[0].receipt, d => d.tasks[0].attempt_outcomes.reverse(),
+    d => d.tasks[0].attempt_outcomes[0] = 'incomplete', d => d.tasks[1].failure_reason = 'raw error',
+    d => d.tasks[1].attempt_outcomes = [], d => d.usage.input++, d => d.run_id = 2**53,
+    d => d.tasks[0].usage.cached = 71, d => d.ledger = frame().ledger]) {
+    const data = report();
+    change(data);
+    assert.throws(() => parseImport(JSON.stringify(data)));
+  }
+});
+
+test('checks attempt order, verification counts, usage gaps and import bounds', () => {
+  for (const change of [t => t.attempt_outcomes[0] = 'repeated', t => t.receipt.holdout_checks++,
+    t => t.receipt.candidate_checks--, t => t.receipt.patch = ' ', t => t.receipt.attempts++,
+    t => t.name = 'x'.repeat(129), t => t.elapsed_ms = Number.MAX_SAFE_INTEGER + 1]) {
+    const data = report();
+    change(data.tasks[0]);
+    assert.throws(() => parseImport(JSON.stringify(data)));
+  }
+  const data = report();
+  data.tasks[1].attempt_outcomes = ['invalid_edit'];
+  data.tasks[1].failure_reason = 'attempt_budget';
+  assert.throws(() => parseImport(JSON.stringify(data)));
+  assert.throws(() => parseImport(' '.repeat(16 * 1024 * 1024) + '{}'));
+  assert.throws(() => parseImport((JSON.stringify(frame()) + '\n').repeat(61)));
+});
+
+test('switching views clears batch details and stale imports cannot overwrite a newer result', async () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const read = file => fs.readFileSync(require('node:path').join(__dirname, file), 'utf8');
+  class Element {
+    children = [];
+    set textContent(value) { this.children = []; this.text = String(value); }
+    get textContent() { return [this.text, ...this.children.map(c => c.textContent)].join(' '); }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.textContent = ''; this.append(...children); }
+    setAttribute(key, value) { this[key] = value; }
+  }
+  const nodes = Object.fromEntries([...read('index.html').matchAll(/id="([a-z]+)"/g)].map(m => [m[1], new Element()]));
+  const document = {getElementById:id => nodes[id], createElement:() => new Element()};
+  const ctx = vm.createContext({document, TextEncoder, TextDecoder});
+  for (const file of ['frames.js', 'view.js']) vm.runInContext(read(file), ctx);
+  const open = bytes => nodes.file.onchange({target:{files:[{size:1000, arrayBuffer:async () => bytes}]}});
+  const batch = Buffer.from(JSON.stringify(report()));
+  await open(batch);
+  assert.equal(nodes.timeline.hidden, true);
+  assert.match(nodes.details.textContent, /80 tokens/);
+  const [, children] = nodes.map.children[0].children;
+  children.children[1].children[0].onclick();
+  assert.match(nodes.details.textContent, /fix_hours.*missing_usage/);
+  assert.doesNotMatch(nodes.details.textContent, /private/);
+  const previous = nodes.details.textContent;
+  await open(Buffer.from([255]));
+  assert.match(nodes.error.textContent, /failed/i);
+  assert.equal(nodes.details.textContent, previous);
+  let release;
+  const pending = open(new Promise(resolve => { release = resolve; }));
+  await open(Buffer.from(JSON.stringify(frame())));
+  release(batch);
+  await pending;
+  assert.equal(nodes.timeline.hidden, false);
+  assert.match(nodes.title.textContent, /Imported history/);
+  assert.doesNotMatch(nodes.details.textContent, /fix_hours/);
 });
