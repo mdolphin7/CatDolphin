@@ -95,3 +95,24 @@ class PilotTest(unittest.TestCase):
         self.assertEqual(result['decision'], 'benefit')
         self.assertEqual(len(result['pairs']), len(pilot.PILOT))
         self.assertEqual(self.apply()['decision'], 'not_qualified')
+
+    def test_requalification_uses_fresh_ledgers_for_both_phases(self):
+        seen = []
+        def measure(args, plan, task, db):
+            with db.open('a+') as ledger:
+                ledger.write('run\n')
+                ledger.seek(0)
+                self.assertEqual(len(ledger.readlines()), 1)
+            seen.append(db)
+            if task['name'] == pilot.exp.SEED:
+                return dict(passed=True, strategy='conditional')
+            return dict(task=task['name'], passed=True, calls=1,
+                        tokens=1 if task['goal'].endswith(pilot.exp.HINTS['conditional']) else 2)
+
+        with patch.object(pilot.exp, 'measure', side_effect=measure):
+            for _ in range(2):
+                self.runner.qualify(self.args, self.tmp, self.plan)
+                self.assertEqual(self.apply()['decision'], 'benefit')
+        self.assertEqual(len(seen), 50)
+        self.assertEqual(len(set(seen)), len(seen))
+        self.assertFalse(any(db.exists() for db in seen))

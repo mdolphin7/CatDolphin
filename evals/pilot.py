@@ -31,7 +31,8 @@ class Pilot:
     def qualify(self, args, tmp, plan):
         self.clear()
         binding = scope(args, plan)
-        report = exp.evaluate(args, tmp, plan)
+        with tempfile.TemporaryDirectory(dir=tmp) as folder:
+            report = exp.evaluate(args, Path(folder), plan)
         if report['qualifies']:
             self._lesson = (binding, report['seed']['strategy'])
         return report
@@ -50,7 +51,8 @@ class Pilot:
             if (scope(args, plan) != binding or str(repo.resolve()) != plan['root']
                     or exp.git(repo, 'rev-parse', 'HEAD') != plan['base']):
                 raise ValueError('pilot scope changed')
-            control, guided = exp.paired(args, tmp, plan, task, label)
+            with tempfile.TemporaryDirectory(dir=tmp) as folder:
+                control, guided = exp.paired(args, Path(folder), plan, task, label)
             pairs.append((control, guided))
             if control['passed'] and not guided['passed']:
                 return dict(decision='rolled_back', pairs=pairs)
