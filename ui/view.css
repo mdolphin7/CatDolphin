@@ -76,3 +76,11 @@ footer { margin-top:20px }
   .following .group > .branch:has(> .running)::before { animation:flow .6s linear infinite }
 }
 @keyframes flow { to { background-position:9px 0 } }
+
+#recovery { margin-top:16px }
+#recovery p { margin:14px 20px 0 }
+#recovery > small { margin:4px 20px }
+#recovery p:last-child { margin-bottom:14px }
+.recovery-groups { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr)); gap:12px; padding:12px 20px 20px }
+.recovery-groups article { background:#f4f6fb; border-radius:10px; padding:14px }
+.recovery-groups small:last-child { margin-top:8px; font-weight:600 }

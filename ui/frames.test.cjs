@@ -117,7 +117,7 @@ test('rejects inconsistent batch counts, outcomes, receipts and identities', () 
     d => d.tasks[1].receipt = d.tasks[0].receipt, d => d.tasks[0].attempt_outcomes.reverse(),
     d => d.tasks[0].attempt_outcomes[0] = 'incomplete', d => d.tasks[1].failure_reason = 'raw error',
     d => d.tasks[1].attempt_outcomes = [], d => d.usage.input++, d => d.run_id = 2**53,
-    d => d.tasks[0].usage.cached = 71, d => d.ledger = frame().ledger]) {
+    d => d.tasks[0].usage.input = '0'.repeat(100000), d => d.tasks[0].usage.cached = 71, d => d.ledger = frame().ledger]) {
     const data = report();
     change(data);
     assert.throws(() => parseImport(JSON.stringify(data)));
@@ -173,6 +173,10 @@ test('switching views clears batch details and stale imports cannot overwrite a 
   await open(batch);
   assert.equal(nodes.timeline.hidden, true);
   assert.match(nodes.details.textContent, /80 tokens/);
+  assert.equal(nodes.recovery.hidden, false);
+  assert.match(nodes.recovery.textContent, /Visible checks failed.*1 \/ 1 recovered.*80 reported tokens/);
+  assert.match(nodes.recovery.textContent, /Tokens unknown.*Missing reports: 1/);
+  assert.doesNotMatch(nodes.recovery.textContent, /fix_price|private|patch/);
   const [, children] = nodes.map.children[0].children;
   children.children[1].children[0].onclick();
   assert.match(nodes.details.textContent, /fix_hours.*missing_usage/);
@@ -189,6 +193,8 @@ test('switching views clears batch details and stale imports cannot overwrite a 
   assert.equal(nodes.timeline.hidden, false);
   assert.match(nodes.title.textContent, /Imported history/);
   assert.doesNotMatch(nodes.details.textContent, /fix_hours/);
+  assert.equal(nodes.recovery.hidden, true);
+  assert.equal(nodes.recovery.textContent.trim(), '');
 });
 
 
@@ -256,6 +262,113 @@ test('pair failure overrides two individual successes without retaining patches'
     const f = read();
     assert.equal(f.ledger.runs[0].state, status === 'passed' ? 'succeeded' : 'failed');
     assert.equal(f.batch.integration, status);
+    assert.equal(f.batch.recovery.recovered, 2);
     assert.doesNotMatch(JSON.stringify(f), /private|patch/);
   }
+});
+
+test('partial usage displays both reported tokens and missing reports even at zero', async () => {
+  const nodes = viewer();
+  for (const input of [12, 0]) {
+    const data = report();
+    const [a, b] = data.tasks;
+    a.attempt_outcomes = ['rejected', 'verified'];
+    b.attempt_outcomes = ['visible_failed', 'missing_usage'];
+    b.retries = 1;
+    data.retries = 2;
+    Object.assign(b.usage, {calls:1, input});
+    data.usage.calls++;
+    data.usage.input += input;
+    const bytes = Buffer.from(JSON.stringify(data));
+    await nodes.file.onchange({target:{files:[{size:bytes.length, arrayBuffer:async () => bytes}]}});
+    const card = nodes.recovery.children.at(-1).children[1];
+    assert.match(card.textContent, /Visible checks failed/);
+    assert.ok(card.textContent.includes(input + ' reported tokens · Missing reports: 1'));
+  }
+});
+
+test('counts a fourth-call recovery once and keeps repeat and budget counts separate', async () => {
+  const data = report();
+  const [a, b] = data.tasks;
+  a.attempt_outcomes = ['independent_failed', 'repeated', 'repeated', 'verified'];
+  a.retries = 3;
+  a.usage.calls = 4;
+  Object.assign(a.receipt, {attempts:4, holdout_checks:2});
+  Object.assign(b, {attempt_outcomes:['independent_failed', 'repeated'], retries:1, failure_reason:'attempt_budget'});
+  Object.assign(b.usage, {calls:2, input:10, output:4, unreported_calls:0});
+  Object.assign(data.usage, {calls:6, input:80, output:14, unreported_calls:0});
+  data.retries = 4;
+  const read = () => parseImport(JSON.stringify(data))[0].batch.recovery;
+  assert.deepEqual(read(), {immediate:0, recovered:1, repeated:3, recoveredAfterRepeat:1,
+    groups:[{first:'independent_failed', tasks:2, recovered:1, repeats:3, attemptLimit:1,
+      outputLimit:0, cancelled:0, other:0, calls:6, tokens:94, missing:0}]});
+  const nodes = viewer();
+  const bytes = Buffer.from(JSON.stringify(data));
+  await nodes.file.onchange({target:{files:[{size:bytes.length, arrayBuffer:async () => bytes}]}});
+  const summary = nodes.recovery.textContent;
+  assert.ok(summary.includes('A successful final retry counts as a recovery.'));
+  assert.ok(summary.includes('1 / 2 recovered'));
+  assert.ok(summary.includes('Failed at attempt limit: 1'));
+  assert.ok(summary.includes('Failed at output limit: 0'));
+  b.failure_reason = 'output_budget';
+  assert.equal(read().groups[0].outputLimit, 1);
+  assert.equal(read().groups[0].attemptLimit, 0);
+});
+
+test('separates first-pass, pre-call and cancelled tasks from skipped work', () => {
+  const data = report();
+  const [a, b] = data.tasks;
+  a.attempt_outcomes = ['verified'];
+  a.retries = data.retries = 0;
+  a.usage.calls = a.usage.unpriced_calls = data.usage.calls = data.usage.unpriced_calls = 1;
+  a.receipt.attempts = a.receipt.candidate_checks = 1;
+  b.attempt_outcomes = [];
+  b.failure_reason = 'selection';
+  b.usage.unreported_calls = data.usage.unreported_calls = 0;
+  const read = () => parseImport(JSON.stringify(data))[0].batch.recovery;
+  assert.equal(read().immediate, 1);
+  assert.equal(read().groups[0].first, 'no_attempt');
+  assert.equal(read().groups[0].other, 1);
+  Object.assign(data, {cancelled:1, failed:0, skipped:3});
+  Object.assign(b, {state:'cancelled', failure_reason:null});
+  const [row] = read().groups;
+  assert.equal(row.tasks, 1);
+  assert.equal(row.cancelled, 1);
+  assert.equal(row.other, 0);
+});
+
+test('replaces recovery groups across batches and rejects excess tasks or attempts', async () => {
+  const nodes = viewer();
+  const open = data => {
+    const bytes = Buffer.from(JSON.stringify(data));
+    return nodes.file.onchange({target:{files:[{size:bytes.length, arrayBuffer:async () => bytes}]}});
+  };
+  const data = report();
+  const [first] = data.tasks;
+  function setSize(tasks, attempts) {
+    const steps = [...Array(attempts - 1).fill('rejected'), 'verified'];
+    const usage = {...first.usage, calls:attempts, unpriced_calls:attempts};
+    data.tasks = Array.from({length:tasks}, (_, i) => ({...first, run_id:i+2, name:'task_'+i,
+      usage, retries:attempts-1, attempt_outcomes:steps,
+      receipt:{...first.receipt, run_id:i+2, attempts, candidate_checks:attempts}}));
+    for (const key in usage) data.usage[key] = usage[key] * tasks;
+    Object.assign(data, {succeeded:tasks, failed:0, retries:tasks*(attempts-1), elapsed_ms:tasks*first.elapsed_ms});
+  }
+  setSize(8, 4);
+  await open(data);
+  const prior = nodes.recovery.textContent;
+  assert.match(prior, /Rejected edit.*8 \/ 8 recovered.*640 reported tokens/);
+  for (const [tasks, attempts] of [[9, 4], [8, 5]]) {
+    setSize(tasks, attempts);
+    await open(data);
+    assert.match(nodes.error.textContent, /failed/i);
+    assert.equal(nodes.recovery.textContent, prior);
+  }
+  setSize(2, 1);
+  await open(data);
+  assert.match(nodes.recovery.textContent, /Verified on first try: 2/);
+  assert.doesNotMatch(nodes.recovery.textContent, /Rejected edit|640 reported tokens/);
+  await open(report());
+  assert.match(nodes.recovery.textContent, /Visible checks failed/);
+  assert.doesNotMatch(nodes.recovery.textContent, /Verified on first try: 2/);
 });
