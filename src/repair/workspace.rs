@@ -48,7 +48,7 @@ impl Check {
     }
 }
 
-fn valid_path(name: &str) -> bool {
+pub(super) fn valid_path(name: &str) -> bool {
     name.len() <= 240
         && name.ends_with(".py")
         && name.split('/').all(|s| {
@@ -285,6 +285,9 @@ impl<'a> Project<'a> {
             &self.file,
             &self.test,
         ]);
+        if let Some(symbol) = &self.spec.symbol {
+            cmd.arg(symbol);
+        }
         let out = tokio::time::timeout(Duration::from_secs(10), capture(&mut cmd, &root, 4096))
             .await
             .map_err(|_| "test timeout")??;
@@ -359,6 +362,8 @@ mod tests {
         let root = dir.path();
         let mut spec = Repair {
             goal: "fix".into(),
+            plan_stdin: false,
+            symbol: None,
             repo: root.into(),
             file: None,
             test: None,

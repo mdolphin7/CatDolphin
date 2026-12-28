@@ -1,0 +1,38 @@
+# Phase 20 · Run a reviewed project task
+
+## Acceptance criteria
+
+- Select a Python task by symbol from a bounded plan explicitly supplied on standard input. Never read an authorization file from the checkout automatically. Bind the canonical repository, full commit, goal and permitted paths.
+- Require exactly one matching implementation and test candidate before running a sandbox. Reject unknown or duplicate fields, invalid paths, hidden and visible path overlap, stale commits, missing or ambiguous links and conflicting CLI options.
+- Preserve the existing sandbox, test identities, independent verification, usage accounting, budgets and final commit check. Never publish a plan patch with missing usage. Keep default lookup read-only.
+- Exercise multiple tasks in one disposable synthetic repository using the release binary and real offline model. Check unchanged inputs, failure cases and prompt isolation.
+
+## Run by task name
+
+Use a disposable trusted synthetic Git repository, a [working sandbox](repair.md) and a trusted offline model. Review the commit, code, tests and goals before supplying the plan. Keep the plan outside the repository. Its contents explicitly authorize testing those paths at that commit. Never pipe a model response, repository file or locate receipt into this option as authorization.
+
+Replace the placeholders with the canonical absolute path and full lowercase commit ID. Both entries refer to the same reviewed snapshot.
+
+~~~json
+{
+  "root": "/absolute/path/to/fixture",
+  "base": "FULL_COMMIT_ID",
+  "tasks": [
+    {"name":"rollover", "symbol":"next_hour", "goal":"Fix hour rollover", "file":"clock.py", "test":"test_clock.py", "holdout":"checks/hour.py"},
+    {"name":"steps", "symbol":"add_two", "goal":"Increase the value by two", "file":"step.py", "test":"test_step.py", "holdout":"checks/steps.py"}
+  ]
+}
+~~~
+
+~~~bash
+catd --json repair rollover --plan-stdin --repo /absolute/path/to/fixture --model candidate --port 18153 < reviewed.json
+catd --json repair steps --plan-stdin --repo /absolute/path/to/fixture --model candidate --port 18153 < reviewed.json
+~~~
+
+Each invocation selects one task. The plan is limited to 64 KiB and 1–32 tasks. Names and symbols use ASCII identifiers of up to 128 and 256 bytes respectively. All paths follow the existing repository-relative Python restrictions. A holdout path cannot be a visible source or test anywhere in the plan. The operator is responsible for keeping the holdout independent and excluding its contents from visible files and goals. This local CLI assumes a trusted operator, repository and model endpoint. The plan is neither signed nor a global access-control policy for other CLI commands.
+
+The selected task must have exactly one [candidate pair](phase-17b.md) matching both approved paths. Alternative imports, ambiguous matches or a holdout that also matches the test naming and call patterns can prevent selection. The sandbox limits the edit to the named top-level function and rejects nested helper edits. The model receives the selected goal, source and visible test. Missing usage prevents further attempts and patch publication. The [independent suite](phase-18.md) runs separately. Review the resulting patch before applying it yourself.
+
+## Offline trial
+
+One plan selected three tasks in a 121-file synthetic checkout, with four same-name decoy definitions per task. Under four attempts, 1,024 completion tokens and 45 seconds per task, Qwen3-4B-Instruct-2507 verified all three patches in 5 calls, 1,280 reported tokens and 3.58 seconds. Qwen3-1.7B verified only the threshold patch in 9 total calls, 2,640 tokens and 3.93 seconds. Both runs used the same known examples from Phase 19, required no manual corrections and left the checkout clean. This checks task selection and verification on a small trusted project.
