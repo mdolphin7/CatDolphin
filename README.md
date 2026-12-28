@@ -10,7 +10,7 @@ Use the Rust CLI to [ask a local model about one file](docs/ask.md) and inspect 
 
 Try [local file questions in a browser](docs/phase-15c.md) with a trusted offline model, synthetic files and per-answer token usage.
 
-Run [an offline project repair](docs/phase-19.md) by task name. The host locates candidate files in a disposable synthetic repository and requires independent tests before showing a patch. [Watch a running batch](docs/phase-35.md) from a dedicated session or open [a repair batch in the Run explorer](docs/phase-34.md) to see each task, retry and reported token count.
+Run [an offline project repair](docs/phase-19.md) by task name. The host locates candidate files in a disposable synthetic repository and requires independent tests before showing a patch. [Start and watch a reviewed batch](docs/phase-36.md) from one terminal or open [a repair batch in the Run explorer](docs/phase-34.md) to see each task, retry and reported token count.
 
 ## Set up the CLI
 
