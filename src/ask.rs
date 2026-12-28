@@ -40,6 +40,12 @@ pub struct Ask {
     /// Follow direct Python return wrappers to their callers and tests.
     #[arg(long, requires = "repo")]
     callers: bool,
+    /// Ask only about committed source changes from this reviewed full commit ID.
+    #[arg(long, requires_all = ["repo", "expect_head"], conflicts_with_all = ["focus", "callers"])]
+    changes_since: Option<String>,
+    /// Require this exact reviewed HEAD for a change question.
+    #[arg(long, requires = "changes_since")]
+    expect_head: Option<String>,
     /// Search two to four files together in one session. Emits JSON.
     #[arg(long, conflicts_with_all = ["compare", "memory", "project", "propose"])]
     across: bool,
@@ -227,6 +233,9 @@ impl Ask {
     pub fn execute(mut self, ledger: &mut Ledger, as_json: bool) -> Result<()> {
         self.query.validate()?;
         if let Some(root) = &self.repo {
+            if let (Some(base), Some(tip)) = (&self.changes_since, &self.expect_head) {
+                return repo::ask_changes(root, base, tip, self.query, ledger);
+            }
             return repo::ask(
                 root,
                 self.focus.as_deref(),
@@ -356,8 +365,19 @@ impl Query {
         &self,
         ledger: &mut Ledger,
         id: i64,
+        source: Source<'_>,
+        request_cap: u32,
+    ) -> Result<Option<Answer>> {
+        self.solve_checked(ledger, id, source, request_cap, async || Ok(()))
+    }
+
+    fn solve_checked(
+        &self,
+        ledger: &mut Ledger,
+        id: i64,
         mut source: Source<'_>,
         request_cap: u32,
+        before_request: impl AsyncFn() -> Result<()>,
     ) -> Result<Option<Answer>> {
         let rt = Builder::new_current_thread().enable_all().build()?;
         let interrupt = tokio::signal::ctrl_c();
@@ -396,7 +416,10 @@ impl Query {
                 tokio::select! {
                     biased;
                     sig = &mut interrupt => sig.map(|_| None).map_err(Into::into),
-                    result = tokio::time::timeout(remaining, session.next(ledger, &messages, self.stream)) => {
+                    result = tokio::time::timeout(remaining, async {
+                        before_request().await?;
+                        session.next(ledger, &messages, self.stream).await
+                    }) => {
                         result.map_err(|_| "time budget exhausted")?.map(Some)
                     }
                 }

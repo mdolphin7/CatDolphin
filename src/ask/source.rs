@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-const EXCERPT_CHARS: usize = 512;
+pub(super) const EXCERPT_CHARS: usize = 512;
 const PAGE_CHARS: usize = 8 * EXCERPT_CHARS;
 
 #[derive(Serialize)]
