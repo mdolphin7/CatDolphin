@@ -57,6 +57,8 @@ function parseTrace(report) {
   }
 
   const links = [], seen = new Set(), reached = new Set();
+  // The CLI follows a file and symbol, but retains each possible definition line.
+  const symbol = row => row.path + ':' + definition(row);
   let focus;
   function add(kind, from, to, refs, alias) {
     const key = refs.map(r => r.id).join(',');
@@ -69,7 +71,7 @@ function parseTrace(report) {
     const call = at(e.caller_file, e.call_line), wrapper = at(e.caller_file, call.line - 1);
     check(definition(source) === e.callee && definition(wrapper) === e.caller);
     focus ??= e.callee;
-    check(e.callee === focus || reached.has(source.id));
+    check(e.callee === focus || reached.has(symbol(source)));
     check(e.alias === undefined || identifier(e.alias));
     checkImport(source, statement, e.alias);
     check(statement.line < wrapper.line && wrapper.excerpt.trimEnd().endsWith(':'));
@@ -81,7 +83,7 @@ function parseTrace(report) {
       check(local.flatMap(r => r.excerpt.split(/\W/)).filter(word => word === e.alias).length === 1);
     }
     add('Caller', source, wrapper, [source, statement, wrapper, call], e.alias);
-    reached.add(wrapper.id);
+    reached.add(symbol(wrapper));
   }
   for (const [kind, list] of [['Direct test', candidates], ['Downstream test', trace.tests]]) {
     for (const t of list) {
@@ -91,7 +93,7 @@ function parseTrace(report) {
       if (kind === 'Direct test') {
         focus ??= name;
         check(name === focus);
-      } else check(reached.has(source.id));
+      } else check(reached.has(symbol(source)));
       checkImport(source, statement);
       check(statement.line < assertion.line && ['assert ', 'self.assertEqual('].some(prefix =>
         assertion.excerpt.trimStart().startsWith(prefix + name + '(')));

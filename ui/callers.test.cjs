@@ -95,3 +95,29 @@ test('bounds decoding and discards stale or cleared file reads', async () => {
   assert.equal(nodes.error.textContent, '');
   assert.ok(nodes.clear.disabled && nodes.trace.empty);
 });
+
+test('a reached symbol retains multiple definition rows for both callers and assertions', () => {
+  const data = sample(), trace = data.caller_trace;
+  function row(path, line, excerpt) {
+    data.retrieved.push({path, line, excerpt, matched:false, cited:false});
+  }
+  row('cart.py', 8, 'def total(y):');
+  row('bill.py', 1, 'from cart import total');
+  row('bill.py', 2, 'def invoice(x):');
+  row('bill.py', 3, '    return total(x)');
+  for (const line of [2, 8]) trace.edges.push({callee:'total', file:'cart.py', definition_line:line,
+    caller:'invoice', caller_file:'bill.py', import_line:1, call_line:3});
+  trace.tests.push({...trace.tests[0], definition_line:8});
+  const links = describe(parseTrace(data).links);
+  for (const kind of ['Caller','Downstream test']) {
+    const alternatives = links.filter(link => link.kind === kind && link.ambiguous);
+    assert.deepEqual(alternatives.map(link => link.from.line), [2, 8]);
+    assert.equal(alternatives[0].to, alternatives[1].to);
+  }
+  row('src/cart.py', 8, 'def total(y):');
+  trace.tests[1].file = 'src/cart.py';
+  assert.throws(() => parseTrace(data));
+  trace.tests[1].file = 'cart.py';
+  trace.edges[2].file = 'src/cart.py';
+  assert.throws(() => parseTrace(data));
+});
