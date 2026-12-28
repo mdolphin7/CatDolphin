@@ -42,3 +42,7 @@ Expect a report draft and a denied reply in input order on both calls. Only two 
 The CLI reads one JSON array of 1–8 objects, up to 8 KiB in total. Each ID must contain 1–48 lowercase ASCII letters, digits or underscores. IDs share the [draft request namespace](phase-7.md) within the project. Use non-sensitive IDs. Each event supplies 1–100 whole percentages in chronological order, each from 0 to 100. Only the two event kinds above are supported.
 
 Validation precedes all decisions. Each event checks its current policy and commits independently. A storage error stops processing. Earlier decisions can survive an error or lost output. Retry the same batch with the original IDs and inspect individual decisions. This adapter handles local templates only.
+
+## Offline acceptance
+
+On macOS, main at 6547e72 passed 113 Rust tests, 19 Python checks, four Node tests, strict Clippy and a release build with 96.81% Rust line coverage. The release CLI matched the expected outcome for 16 valid and 464 invalid synthetic batches. Concurrent delivery reused both run IDs. A simulated failure on the second event left the first decision intact and retry completed the second. These local templates do not send messages or use a model.

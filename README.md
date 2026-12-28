@@ -17,6 +17,16 @@ cargo build --release --locked
 export PATH="$PWD/target/release:$PATH"
 ```
 
+## Start the local task workbench
+
+After building the release binary, run the [workbench](docs/phase-13.md) from a trusted checkout with Python 3.9 or newer.
+
+~~~bash
+python3 -I ui/workbench/app.py
+~~~
+
+Open the printed loopback address and try **report 30 65 90**. Use synthetic progress values only. This temporary session runs local draft templates and shows their history. Stop it with Ctrl+C.
+
 ## Try the ledger without a model
 
 [Set up the CLI](#set-up-the-cli) first. The commands below record caller-supplied observations and need no API key. A fresh temporary database makes the example IDs reproducible.
