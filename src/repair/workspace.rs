@@ -328,6 +328,10 @@ impl<'a> Project<'a> {
         // Both runs consume and close it before importing any project code.
         let mut original = tempfile::tempfile()?;
         writeln!(original, "{line}")?;
+        // Only visible, planned baselines can supply a model hint.
+        let allow_hint =
+            line == 0 && self.spec.symbol.is_some() && self.spec.test.as_ref() == Some(&self.test);
+        writeln!(original, "{allow_hint}")?;
         let paths: Vec<_> = self.modules.iter().map(|(name, _)| name).collect();
         writeln!(original, "{}", serde_json::to_string(&paths)?)?;
         original.write_all(self.source.as_bytes())?;

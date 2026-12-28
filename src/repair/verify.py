@@ -68,35 +68,65 @@ def reject(fd, reason):
     sys.exit(0)
 
 
-def unique_return(target, source_bytes):
-    # Ignore nested scopes and require a standalone, single-line statement.
+def return_lines(target, source_bytes):
+    # AST columns count UTF-8 bytes after decoding the source.
+    encoding, _ = tokenize.detect_encoding(io.BytesIO(source_bytes).readline)
+    if encoding not in ('utf-8', 'utf-8-sig'):
+        return set()
+    lines = source_bytes.split(b'\n')
     pending = list(target.body)
-    found = None
+    found = set()
     while pending:
         node = pending.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
+        if isinstance(node, (ast.Yield, ast.YieldFrom)):
+            return set()
         if isinstance(node, ast.Return):
-            if found is not None or node.lineno != node.end_lineno:
-                return None
-            found = node
-        else:
-            pending.extend(ast.iter_child_nodes(node))
-    if found is not None:
-        # AST columns count UTF-8 bytes after decoding the source. Only hint
-        # when the runner and the host see the same text and line boundaries.
-        encoding, _ = tokenize.detect_encoding(io.BytesIO(source_bytes).readline)
-        if encoding not in ('utf-8', 'utf-8-sig'):
-            return None
-        line = source_bytes.split(b'\n')[found.lineno - 1]
-        tail = line[found.end_col_offset:].lstrip()
-        if not line[:found.col_offset].strip() and (not tail or tail.startswith(b'#')):
-            return found.lineno
-    return None
+            line = lines[node.lineno - 1]
+            tail = line[node.end_col_offset:].lstrip()
+            if (node.lineno != node.end_lineno or line[:node.col_offset].strip()
+                    or (tail and not tail.startswith(b'#'))):
+                return set()
+            found.add(node.lineno)
+        pending.extend(ast.iter_child_nodes(node))
+    return found
 
 
-hint = None
+def run_visible(suite, result, definition, lines):
+    # Keep only a line number. Abandon the hint on ambiguity or incomplete coverage.
+    filename = os.path.abspath(source)
+    remaining = 8192
+    seen = None
+
+    def observe(frame, event, value):
+        nonlocal remaining, seen
+        remaining -= 1
+        if remaining <= 0:
+            sys.setprofile(None)
+            return
+        if event != 'return':
+            return
+        code = frame.f_code
+        if (code.co_firstlineno == definition and code.co_name == symbol
+                and os.path.abspath(code.co_filename) == filename):
+            line = frame.f_lineno
+            if value is None or line not in lines or seen not in (None, line):
+                sys.setprofile(None)
+            else:
+                seen = line
+
+    sys.setprofile(observe)
+    try:
+        suite.run(result)
+        return seen if sys.getprofile() is observe else None
+    finally:
+        sys.setprofile(None)
+
+
+hint = definition = None
 changed = int(sys.stdin.buffer.readline())
+allow_hint = json.loads(sys.stdin.buffer.readline())
 required_modules = json.loads(sys.stdin.buffer.readline())
 baseline = sys.stdin.buffer.read()
 sys.stdin.close()
@@ -112,8 +142,12 @@ if symbol:
                   and node.lineno <= changed <= node.end_lineno]
         if owners != [target]:
             reject(1, 'Edit outside the approved function.')
-    else:
-        hint = unique_return(target, baseline)
+    elif allow_hint:
+        eligible = return_lines(target, baseline)
+        if len(eligible) == 1:
+            hint = next(iter(eligible))
+        elif eligible and not target.decorator_list:
+            definition = target.lineno
     del functions, target
 if changed:
     try:
@@ -170,7 +204,10 @@ class Result(unittest.TestResult):
 
 ids = sorted(names(suite))
 result = Result()
-suite.run(result)
+if definition is not None and sys.getprofile() is None:
+    hint = run_visible(suite, result, definition, eligible)
+else:
+    suite.run(result)
 # A failing setUpClass or setUpModule can prevent every test from starting.
 if result.errors and result.testsRun != len(ids):
     reject(output, 'Test fixture failed before all tests could run.')
