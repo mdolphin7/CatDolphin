@@ -22,7 +22,11 @@ fn focus(question: &str) -> Option<&str> {
     }
     question
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .find(|word| word.contains('_') && word.starts_with(|c: char| c.is_ascii_alphabetic()))
+        .find(|word| {
+            word.contains('_')
+                && !word.starts_with(|c: char| c.is_ascii_digit())
+                && word.bytes().any(|b| b.is_ascii_alphanumeric())
+        })
 }
 
 async fn search(root: &Path, term: &str) -> Result<(String, Vec<Row>)> {
@@ -151,4 +155,19 @@ pub(super) fn ask(
             Ok(Some(()))
         });
     finish_run(ledger, id, result)?.ok_or_else(|| "interrupted".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::focus;
+
+    #[test]
+    fn infer_private_names_without_truncating_the_identifier() {
+        for name in ["_helper", "__init__", "_page_count", "_2", "page_count"] {
+            let question = format!("Why does {name}() fail?");
+            assert_eq!(focus(&question), Some(name));
+        }
+        assert_eq!(focus("_ 2_bad ___"), None);
+        assert_eq!(focus("page_count failed in `QueueFull`"), Some("QueueFull"));
+    }
 }
