@@ -20,6 +20,8 @@ Repeat `--also` up to seven times. Each task gets its own limits, visible tests 
 
 Batch output is always JSON. Inspect each task's state and receipt even on a nonzero exit. A failed repair leaves a null receipt and the next task can run. Ctrl+C during a repair cancels it and skips remaining tasks. A failed final HEAD check suppresses the report. Child states track verification, the parent tracks the overall result including delivery.
 
+Each failed task has a host-defined failure_reason. Codes identify the stage (selection, baseline, model, verification), missing_usage, timeout, output_budget or attempt_budget. Successful and cancelled tasks have a null reason. Raw errors and test diagnostics stay out of the report.
+
 Usage includes failed attempts. Cached input is part of input. Unreported calls include attempts interrupted before decoding a reply. They have unknown cost and token counts. Retries count attempts after the first per task. Elapsed milliseconds include verification and exclude model startup. Task names and patches appear in the report only. Protect the report like source code.
 
 ## Offline trial

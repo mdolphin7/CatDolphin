@@ -25,7 +25,7 @@ async fn run(ledger: &mut Ledger, parent: i64, tasks: &[(String, Repair)]) -> Re
     for (name, spec) in tasks {
         let start = Instant::now();
         let id = ledger.start("repair", Some(parent))?;
-        let mut dispatched = 0;
+        let mut progress = super::Progress::default();
         let result = tokio::select! {
             biased;
             signal = &mut interrupt => {
@@ -35,32 +35,35 @@ async fn run(ledger: &mut Ledger, parent: i64, tasks: &[(String, Repair)]) -> Re
                 }
                 Ok(None)
             },
-            value = timeout(Duration::from_secs(spec.timeout_secs), spec.solve(ledger, id, &mut dispatched)) => {
-                value.unwrap_or_else(|_| Err("repair timed out".into())).map(Some)
+            value = timeout(Duration::from_secs(spec.timeout_secs), spec.solve(ledger, id, &mut progress)) => {
+                value.unwrap_or_else(|_| {
+                    progress.reason = "timeout";
+                    Err("repair timed out".into())
+                }).map(Some)
             }
         };
-        let (outcome, receipt) = match result {
-            Ok(Some(receipt)) => (Outcome::Succeeded, Some(receipt)),
+        let (outcome, receipt, reason) = match result {
+            Ok(Some(receipt)) => (Outcome::Succeeded, Some(receipt), None),
             Ok(None) => {
                 cancelled = true;
-                (Outcome::Cancelled, None)
+                (Outcome::Cancelled, None, None)
             }
             Err(_) => {
                 failed += 1;
-                (Outcome::Failed, None)
+                (Outcome::Failed, None, Some(progress.reason))
             }
         };
         // An interrupted request or malformed reply can leave no usage event.
         // The ledger takes the maximum of this total and recorded gaps.
-        let gaps = if receipt.is_none() && dispatched > 0 {
+        let gaps = if receipt.is_none() && progress.dispatched > 0 {
             let measured = ledger.status_for_runs(&[id])?.totals.calls;
-            Some(dispatched.saturating_sub(u32::try_from(measured)?))
+            Some(progress.dispatched.saturating_sub(u32::try_from(measured)?))
         } else {
             None
         };
         ledger.finish_with_usage_gaps(id, outcome, gaps)?;
         ids.push(id);
-        results.push((name, start.elapsed().as_millis(), receipt));
+        results.push((name, start.elapsed().as_millis(), receipt, reason));
         if cancelled {
             break;
         }
@@ -71,7 +74,7 @@ async fn run(ledger: &mut Ledger, parent: i64, tasks: &[(String, Repair)]) -> Re
     }
     let mut retries = 0;
     let mut items = Vec::new();
-    for (run, (name, elapsed, receipt)) in status.runs.into_iter().zip(results) {
+    for (run, (name, elapsed, receipt, reason)) in status.runs.into_iter().zip(results) {
         let u = &run.usage;
         if let Some(ref patch) = receipt
             && (u.unreported_calls != 0 || u.calls != u64::from(patch.attempts))
@@ -82,7 +85,7 @@ async fn run(ledger: &mut Ledger, parent: i64, tasks: &[(String, Repair)]) -> Re
         retries += extra;
         items.push(
             json!({"name":name,"run_id":run.id,"state":run.state,"elapsed_ms":elapsed,
-                          "retries":extra,"usage":u,"receipt":receipt}),
+                          "failure_reason":reason,"retries":extra,"usage":u,"receipt":receipt}),
         );
     }
     let spec = &tasks[0].1;

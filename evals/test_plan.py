@@ -125,6 +125,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual([r['name'] for r in report['tasks']], ['step','hour'])
         self.assertEqual((report['failed'],report['succeeded'],report['retries']), (1,1,1))
         self.assertIsNone(report['tasks'][0]['receipt'])
+        self.assertEqual(report['tasks'][0]['failure_reason'], 'attempt_budget')
         self.assertEqual(report['tasks'][1]['receipt']['holdout_tests'],1)
         self.assertEqual(report['usage']['calls'],3)
         self.assertEqual(report['usage']['input'],21)
@@ -148,6 +149,7 @@ class PlanTest(unittest.TestCase):
             for item in report['tasks']:
                 self.assertEqual(item['state'], 'succeeded' if complete else 'failed')
                 self.assertEqual(bool(item['receipt']), complete)
+                self.assertEqual(item['failure_reason'], None if complete else 'missing_usage')
                 self.assertGreaterEqual(item['elapsed_ms'], 0)
 
     def test_batch_head_change_withholds_earlier_patch(self):

@@ -2622,6 +2622,8 @@ class Dynamic(unittest.TestCase):
     assert_eq!(report["failed"], 1);
     assert_eq!(report["succeeded"], 1);
     assert_eq!(report["usage"]["calls"], 1);
+    assert_eq!(report["tasks"][0]["failure_reason"], "selection");
+    assert!(report["tasks"][1]["failure_reason"].is_null());
     assert!(report["tasks"][0]["receipt"].is_null());
     assert_eq!(report["tasks"][1]["receipt"]["holdout_tests"], 2);
     assert_eq!(server.join().unwrap().len(), 1);
