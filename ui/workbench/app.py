@@ -136,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.local() or self.headers.get_all('Origin') != ['http://' + self.server.host]:
             return self.respond(403)
-        if self.path != '/tasks':
+        if self.path not in ('/tasks', '/validate'):
             return self.respond(404)
         if self.headers.get_all('Content-Type') != ['application/json'] or 'Transfer-Encoding' in self.headers:
             return self.respond(415)
@@ -147,7 +147,14 @@ class Handler(BaseHTTPRequestHandler):
             raw = self.rfile.read(int(sizes[0]))
             if self.server.closing or monotonic() >= self.deadline or len(raw) != int(sizes[0]):
                 raise ValueError
-            receipt = self.server.session.submit(json.loads(raw.decode('utf8'), object_pairs_hook=unique))
+            data = json.loads(raw.decode('utf8'), object_pairs_hook=unique)
+            if self.path == '/validate':
+                if not isinstance(data, list) or not 2 <= len(data) <= 8:
+                    raise ValueError
+                for line in data:
+                    parse(line)
+                return self.respond(200, b'{"valid":true}')
+            receipt = self.server.session.submit(data)
         except OverflowError:
             return self.respond(429)
         except (ValueError, RecursionError):

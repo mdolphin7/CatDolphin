@@ -7,7 +7,7 @@ class Element {
   append(child){this.children.push(child)}
   replaceChildren(...nodes){this.children=nodes}
 }
-function setup(history) {
+function setup(history, send) {
   const nodes = {};
   const document = {getElementById:id=>nodes[id]??=new Element(),createElement:()=>new Element(),querySelectorAll:()=>[]};
   const runs = [], calls=[];
@@ -15,6 +15,7 @@ function setup(history) {
   async function fetch(path, options) {
     assert.ok(options.signal instanceof AbortSignal);
     if(path==='/runs')return history ? history() : {ok:true,json:async()=>runs.slice()};
+    if (send) return send(path, JSON.parse(options.body));
     assert.equal(path,'/tasks');
     const request=JSON.parse(options.body);
     calls.push(request.id);
@@ -24,7 +25,7 @@ function setup(history) {
     runs.push({id,label:'Local report draft',state:'succeeded'});
     return {ok:true,json:async()=>({run_id:id,text:'<draft> '+id})};
   }
-  vm.runInNewContext(fs.readFileSync(require.resolve('./app.js'),'utf8'),{document,fetch,performance,AbortSignal,crypto:require('node:crypto').webcrypto});
+  vm.runInNewContext(fs.readFileSync(require.resolve('./app.js'),'utf8'),{document,fetch,performance,AbortSignal,setTimeout,clearTimeout,crypto:require('node:crypto').webcrypto});
   document.getElementById('result').hidden = true;
   return {nodes,calls};
 }
@@ -86,4 +87,64 @@ test('a rejected submission cannot present an unrelated draft as its result',asy
   assert.match(nodes.receipt.textContent,/历史任务 #1/);
   assert.equal(nodes.result.hidden,false);
   assert.equal(calls.length,3);
+});
+
+function sequence(send) {
+  const {nodes} = setup(null, async (path, body) => {
+    if (path === '/validate') return {ok:true, json:async()=>({valid:true})};
+    assert.equal(path, '/tasks');
+    const result = await send(body);
+    return {ok:true, json:async()=>result};
+  });
+  nodes.series.checked = true;
+  nodes.task.value = 'report 30\nreply 70';
+  return {nodes, submit:()=>nodes.composer.onsubmit({preventDefault(){}})};
+}
+
+test('stopping during a write waits for its receipt, then resumes only pending work',async()=>{
+  const calls = [];
+  const first = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const {nodes,submit} = sequence(item=>{
+    calls.push(item);
+    started.resolve();
+    return calls.length === 1 ? first.promise : {run_id:2, text:'reply'};
+  });
+  const running = submit();
+  await started.promise;
+  nodes.stop.onclick();
+  nodes.stop.onclick();
+  await submit();
+  assert.equal(nodes.meter.value, 0);
+  assert.equal(nodes.task.disabled, true);
+  first.resolve({run_id:1, text:'report'});
+  await running;
+  assert.equal(nodes.meter.value, 1);
+  assert.match(nodes.status.textContent,/已停止/);
+  await submit();
+  assert.deepEqual(calls.map(x=>x.text), ['report 30','reply 70']);
+  assert.equal(nodes.meter.value, 2);
+  assert.match(nodes.status.textContent,/全部草稿/);
+});
+
+test('stopping a wait cancels only that sequence and retry reuses an uncertain ID',async()=>{
+  const ids = [];
+  const {nodes,submit} = sequence(item=>{
+    ids.push(item.id);
+    if (ids.length === 2) throw new Error('lost receipt');
+    return {run_id:ids.length===1 ? 1 : 2, text:'draft'};
+  });
+  const running = submit();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(nodes.meter.value,1);
+  nodes.stop.onclick();
+  await running;
+  assert.equal(ids.length,1);
+  await submit();
+  assert.match(nodes.status.textContent,/未收到/);
+  await submit();
+  assert.equal(ids.length,3);
+  assert.equal(ids[1],ids[2]);
+  assert.notEqual(ids[0],ids[1]);
+  assert.equal(nodes.meter.value,2);
 });

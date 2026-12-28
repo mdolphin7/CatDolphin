@@ -15,10 +15,15 @@
       <h1>今天想完成什么？</h1>
       <p>输入周报或回复，再按时间顺序填写 1–12 个进度百分比。</p>
       <form id="composer">
+        <label class="mode"><input id="series" type="checkbox"> 分步生成 · 每行一个任务，间隔 2 秒</label>
         <textarea autocomplete="off" spellcheck="false" aria-label="输入模拟任务" id="task" maxlength="240" placeholder="写一份周报 30%，65%，90%" required></textarea>
         <div class="row"><span>⌘ / Ctrl + Enter</span><button id="submit">生成草稿 ↗</button></div>
       </form>
-      <div class="examples"><button type="button">写一份周报 30%，65%，90%</button><button type="button">生成回复 82%，71%</button></div>
+      <div class="examples"><button type="button">写一份周报 30%，65%，90%</button><button type="button">生成回复 82%，71%</button><button type="button" data-series="true">试用分步生成</button></div>
+      <div id="progress" hidden>
+        <div class="row"><strong id="count"></strong><button id="stop" type="button">停止后续任务</button></div>
+        <progress id="meter" aria-label="已完成任务"></progress>
+      </div>
       <div id="status" role="status"></div>
       <article id="result" aria-live="polite" hidden><small id="receipt"></small><p id="output"></p></article>
       <footer>本地 catd 使用固定模板生成英文草稿。不会发送消息，也不调用模型。</footer>

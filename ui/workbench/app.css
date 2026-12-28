@@ -28,3 +28,9 @@ form,article,aside{padding:16px}
 }
 li button{padding:0;background:transparent;color:#244cc4;font-weight:600;text-align:left}
 li button:hover{text-decoration:underline}
+
+.mode{display:block;color:#415575;font-size:14px;margin-bottom:16px}
+#progress{background:#e9effc;padding:16px;border-radius:14px;margin:16px 0}
+#meter{width:100%;accent-color:#244cc4;margin-top:10px}
+#stop{background:white;color:#a02c34;border:1px solid #be737a}
+#stop:disabled{display:none}
