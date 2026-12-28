@@ -37,6 +37,9 @@ pub struct Ask {
     /// Literal symbol or error text. Defaults to a backtick-delimited term or snake_case symbol in the question.
     #[arg(long, requires = "repo")]
     focus: Option<String>,
+    /// Follow direct Python return wrappers to their callers and tests.
+    #[arg(long, requires = "repo")]
+    callers: bool,
     /// Search two to four files together in one session. Emits JSON.
     #[arg(long, conflicts_with_all = ["compare", "memory", "project", "propose"])]
     across: bool,
@@ -224,7 +227,13 @@ impl Ask {
     pub fn execute(mut self, ledger: &mut Ledger, as_json: bool) -> Result<()> {
         self.query.validate()?;
         if let Some(root) = &self.repo {
-            return repo::ask(root, self.focus.as_deref(), self.query, ledger);
+            return repo::ask(
+                root,
+                self.focus.as_deref(),
+                self.callers,
+                self.query,
+                ledger,
+            );
         }
         if self.across {
             return self.across(ledger);
