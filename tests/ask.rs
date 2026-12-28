@@ -2001,6 +2001,131 @@ fn teach_verifies_completed_lookups_before_replacing_a_skill() {
 }
 
 #[test]
+fn across_attributes_snapshot_lines_and_shares_one_allowance() {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let inputs = [
+        "skip\r\nroute = west",
+        "west = green\n",
+        "unrelated\n",
+        "green = 72",
+    ];
+    for (i, data) in inputs.iter().enumerate() {
+        fs::write(root.join(format!("private-{i}")), data).unwrap();
+    }
+    let (port, server) = serve(
+        vec![
+            reply(json!({"action":"find","needle":"route ="})),
+            reply(json!({"action":"find","needle":"west ="})),
+            reply(json!({"action":"find","needle":"green ="})),
+            reply(json!({"action":"answer","text":"72","lines":[5,2,3]})),
+        ],
+        root.join("private-3"),
+        Some("changed"),
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .env("CATD_DB", root.join("ledger"))
+        .args([
+            "ask",
+            "Resolve route",
+            "--across",
+            "--verbatim",
+            "--model",
+            "fixture",
+            "--port",
+            &port.to_string(),
+            "--max-output-tokens",
+            "16",
+            "--file",
+            "private-0",
+            "--file",
+            "private-1",
+            "--file",
+            "private-2",
+            "--file",
+            "private-3",
+        ])
+        .output()
+        .unwrap();
+    let requests = server.join().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for (i, r) in requests.iter().enumerate() {
+        assert_eq!(r["max_tokens"], 16 - 4 * i);
+        assert!(!r.to_string().contains("private-"));
+        assert!(!r.to_string().contains("unrelated"));
+    }
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["verification"], "literal_match");
+    for (i, (file, line)) in [(4, 1), (1, 2), (2, 1)].into_iter().enumerate() {
+        let data = inputs[file - 1];
+        assert_eq!(
+            result["evidence"][i],
+            json!({"file":file,"line":line,
+            "source_sha256":format!("{:x}",Sha256::digest(data)),"excerpt":data.lines().nth(line-1).unwrap()})
+        );
+    }
+    let status = Ledger::open(root.join("ledger")).unwrap().status().unwrap();
+    assert_eq!(
+        (status.runs.len(), status.totals.calls, status.active),
+        (1, 4, 0)
+    );
+    assert_eq!(status.runs[0].state, "succeeded");
+}
+
+#[test]
+fn across_rejects_unseen_lines_and_exhausted_shared_budgets() {
+    for exhausted in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("a"), "first\n".repeat(8)).unwrap();
+        fs::write(root.join("b"), "secret").unwrap();
+        let mut replies = vec![reply(json!({"action":"read","start":1}))];
+        if !exhausted {
+            replies.push(reply(json!({"action":"answer","text":"guess","lines":[9]})));
+        }
+        let (port, server) = serve(replies, root.join("a"), None);
+        let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", root.join("ledger"))
+            .args([
+                "ask",
+                "lookup",
+                "--across",
+                "--file",
+                "a",
+                "--file",
+                "b",
+                "--model",
+                "fixture",
+                "--port",
+                &port.to_string(),
+                "--max-output-tokens",
+                if exhausted { "4" } else { "8" },
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+        let expected = if exhausted {
+            "budget exhausted"
+        } else {
+            "citation was not observed"
+        };
+        assert!(String::from_utf8_lossy(&out.stderr).contains(expected));
+        let requests = server.join().unwrap();
+        assert!(!requests.iter().any(|r| r.to_string().contains("secret")));
+        let status = Ledger::open(root.join("ledger")).unwrap().status().unwrap();
+        assert_eq!(status.runs[0].state, "failed");
+        assert_eq!(status.totals.calls as usize, requests.len());
+    }
+}
+
+#[test]
 fn comparison_checks_each_snapshot_in_isolation() {
     use sha2::{Digest, Sha256};
     let prefix = "x".repeat(512);
@@ -2081,12 +2206,28 @@ fn comparison_checks_each_snapshot_in_isolation() {
 }
 
 #[test]
-fn compare_rejects_invalid_selection_before_ledger_setup() {
+fn multi_file_modes_reject_invalid_selection_before_ledger_setup() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::write(root.join("a"), "first").unwrap();
     fs::write(root.join("b"), "second").unwrap();
     for args in [
+        vec!["--across"],
+        vec!["--across", "--file", "b", "--propose"],
+        vec!["--across", "--file", "b", "--compare"],
+        vec![
+            "--across",
+            "--file",
+            "b",
+            "--memory",
+            "test",
+            "--project",
+            ".",
+        ],
+        vec!["--across", "--file", "b", "--db", "b"],
+        vec![
+            "--across", "--file", "b", "--file", "a", "--file", "b", "--file", "a",
+        ],
         vec!["--compare"],
         vec!["--file", "b"],
         vec!["--compare", "--file", "b", "--propose"],

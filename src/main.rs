@@ -103,7 +103,7 @@ enum QueueAction {
 enum Command {
     /// Read one synthetic numeric lookup from stdin without opening a ledger.
     Worker,
-    /// Ask about a file or compare two complete lines with checked citations.
+    /// Ask about selected files or compare two complete lines with checked citations.
     Ask(ask::Ask),
     /// Learn a setting from three explicit JSON source strings using a loopback model.
     Teach(ask::Teach),

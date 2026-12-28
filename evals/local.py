@@ -1,5 +1,6 @@
 """Opt-in black-box acceptance checks with a trusted loopback server. Python 3.9+."""
 import argparse
+import hashlib
 import json
 import statistics
 import subprocess
@@ -130,14 +131,28 @@ def check_edit(source, result, expected, is_json):
 def evaluate(args, case):
     name, source, question, expected, line = case
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / 'sample.txt'
-        path.write_bytes(source.encode())
+        lines = source_lines(source)
+        citation = dict(line=line, excerpt=lines[line - 1])
+        parts = [source]
+        if getattr(args, 'across', False):
+            # Split after the first page and, for three-hop cases, after line 24.
+            cuts = [0, 8, 24, len(lines)] if name.startswith('chain') else [0, 8, len(lines)]
+            parts = ['\n'.join(lines[a:b]) for a, b in zip(cuts, cuts[1:])]
+            index = next(i for i, end in enumerate(cuts[1:]) if line <= end)
+            citation.update(file=index + 1, line=line - cuts[index],
+                            source_sha256=hashlib.sha256(parts[index].encode()).hexdigest())
+        paths = [Path(tmp) / f'sample{i}.txt' for i in range(len(parts))]
         cli = [args.binary, '--db', str(Path(tmp) / 'run.db'), '--json']
         if not args.edits:
             question += ' Return only the exact value in text and cite its line.'
         command = cli + ['ask', question,
-                         '--file', str(path), '--model', args.model, '--port', str(args.port),
+                         '--model', args.model, '--port', str(args.port),
                          '--timeout-secs', '45', '--max-steps', '6', '--max-output-tokens', '1024']
+        if len(parts) > 1:
+            command.append('--across')
+        for path, data in zip(paths, parts):
+            path.write_bytes(data.encode())
+            command.extend(['--file', str(path)])
         if args.edits:
             command.append('--propose')
             if name != 'rust':
@@ -153,14 +168,13 @@ def evaluate(args, case):
         totals = json.loads(subprocess.check_output(cli + ['status'], timeout=10))['totals']
         result = json.loads(run.stdout) if run.returncode == 0 else {}
         correct = result.get('text', '').strip() == expected
-        supported = result.get('evidence') == [
-            {'line': line, 'excerpt': source_lines(source)[line - 1]}
-        ]
+        supported = result.get('evidence') == [citation]
         if args.edits:
             correct = check_edit(source, result, expected, name != 'rust')
             supported = any(item['line'] == line and item['excerpt'] == source_lines(source)[line - 1]
                             for item in result.get('evidence', []))
-        passed = correct and supported and source.encode() == path.read_bytes()
+        unchanged = all(path.read_bytes() == data.encode() for path, data in zip(paths, parts))
+        passed = correct and supported and unchanged
         return dict(case=name, passed=passed, exact=correct, cited=supported,
                     seconds=round(elapsed, 3), responses=totals['calls'] + totals['unreported_calls'],
                     tokens=totals['input'] + totals['output'], missing=totals['unreported_calls'],
@@ -179,10 +193,13 @@ def main():
     suite.add_argument('--chains', action='store_true', help='Follow references across pages')
     suite.add_argument('--profiles', action='store_true', help='Look up a profile and its zone')
     suite.add_argument('--routes', action='store_true', help='Distinguish direct and indirect lookups')
+    suite.add_argument('--across', action='store_true', help='Resolve references across files')
     args = parser.parse_args()
     rows = []
     cases = EDITS if args.edits else PROBES if args.probes else CASES
-    if args.chains:
+    if args.across:
+        cases = [*lookup_chains(), *profile_lookups(), *route_lookups()]
+    elif args.chains:
         cases = list(lookup_chains())
     elif args.profiles:
         cases = list(profile_lookups())
