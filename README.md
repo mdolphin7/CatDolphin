@@ -10,6 +10,8 @@ Use the Rust CLI to [ask a local model about one file](docs/ask.md) and inspect 
 
 Try [local file questions in a browser](docs/phase-15c.md) with a trusted offline model, synthetic files and per-answer token usage.
 
+Run [an offline project repair](docs/phase-19.md) by task name. The host locates candidate files in a disposable synthetic repository and requires independent tests before showing a patch.
+
 ## Set up the CLI
 
 Install stable Rust and a C compiler for bundled SQLite. Run these commands from the repository root in a POSIX shell. The queue and worker demos require the release build. Keep this shell open for the examples.
