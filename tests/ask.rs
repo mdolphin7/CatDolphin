@@ -1075,7 +1075,9 @@ inc(42)
 class Case(unittest.TestCase):
     @classmethod
     def setUpClass(cls): inc(43)
-    def test_inc(self): self.assertEqual(inc(2),3)
+    def test_inc(self):
+        with self.subTest(value=2):
+            self.assertEqual(inc(2),3)
     def test_isolation(self):
         with self.assertRaises(OSError):
             with open('probe', 'xb'):
@@ -1229,21 +1231,20 @@ class Case(unittest.TestCase):
     }
     interrupt_repair(root);
     for (success, budget) in [(false, None), (false, Some(12)), (true, Some(16))] {
-        let mut replies = vec![
-            if success {
-                "return 1 / (x - 42)"
-            } else {
-                "return 1 / (x - 43)"
-            },
-            "return x + entries - 2",
-            if success {
-                "return x if x >= 42 else expression"
-            } else {
-                "return abs(x) + 1"
-            },
-        ];
+        let mut replies = vec![if success {
+            "return 1 / (x - 42)"
+        } else {
+            "return 1 / (x - 43)"
+        }];
         if success {
-            replies.push("return(x + 1)");
+            replies.extend([
+                "return x + entries - 2",
+                "return x if x >= 42 else expression",
+                "return(x + 1)",
+            ]);
+        } else {
+            // This would pass the positive assertion if calls were allowed.
+            replies.extend(["return abs(x) + 1", "return x + entries - 2"]);
         }
         let count = replies.len();
         let (port, server) = serve(
@@ -1296,6 +1297,12 @@ class Case(unittest.TestCase):
         if success {
             assert!(requests[1].to_string().contains("Test discovery failed"));
             assert!(requests[2].to_string().contains("2 != 3"));
+            assert!(
+                requests[2]["messages"].as_array().unwrap().last().unwrap()["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("self.assertEqual(inc(2),3) failed with")
+            );
             let result: Value = serde_json::from_slice(&out.stdout).unwrap();
             assert!(requests[3].to_string().contains("Exception during tests"));
             assert_eq!(result["attempts"], 4);
@@ -1314,6 +1321,19 @@ class Case(unittest.TestCase):
             };
             assert!(String::from_utf8_lossy(&out.stderr).contains(reason));
             assert!(requests[1].to_string().contains("Test fixture failed"));
+            let feedback = requests[2]["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(feedback["role"], "user");
+            assert!(
+                feedback["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Function calls are forbidden")
+            );
+            assert!(
+                requests[0]
+                    .to_string()
+                    .contains("self.assertEqual(inc(2),3) failed with")
+            );
             assert!(out.stdout.is_empty());
         }
     }

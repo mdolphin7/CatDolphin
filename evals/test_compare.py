@@ -25,6 +25,24 @@ class Comparison(unittest.TestCase):
         for change in [dict(missing=1), dict(responses=0)]:
             self.assertIsNone(summarize([dict(row, **change), repair])['tokens_per_success'])
 
+    @patch('builtins.print')
+    @patch('compare.repair')
+    def test_repair_suites_are_separate_and_skip_model_probes(self, run, emit):
+        run.return_value = dict(passed=True, seconds=1, exit_code=0, responses=2,
+                                missing=0, tokens=100)
+        groups = []
+        for suite in ('development', 'transfer'):
+            run.reset_mock()
+            with patch('sys.argv', ['compare.py', '--port', '1234', '--model', 'fixture',
+                                    '--repair-suite', suite]), patch('compare.timed_probe') as probe:
+                main()
+                probe.assert_not_called()
+            groups.append({call.args[1] for call in run.call_args_list})
+            report = json.loads(emit.call_args.args[0])
+            self.assertEqual(report['suite'], suite)
+            self.assertEqual(report['summary']['recovered_repairs'], 6)
+        self.assertTrue(groups[0].isdisjoint(groups[1]))
+
     @patch('compare.http.client.HTTPConnection')
     def test_visible_text_excludes_role_and_reasoning(self, connection):
         response = connection.return_value.getresponse.return_value

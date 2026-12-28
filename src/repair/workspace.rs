@@ -31,6 +31,20 @@ pub(super) struct Check {
     pub suite: String,
     #[serde(default)]
     pub failure: String,
+    failed_line: Option<usize>,
+}
+
+impl Check {
+    pub fn diagnostic(&self, tests: &str) -> String {
+        match self
+            .failed_line
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| tests.lines().nth(i))
+        {
+            Some(line) => format!("{:.256} failed with {}", line.trim(), self.failure),
+            None => self.failure.clone(),
+        }
+    }
 }
 
 fn valid_path(name: &str) -> bool {
