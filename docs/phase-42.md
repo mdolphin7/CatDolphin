@@ -16,7 +16,7 @@ A [reviewed batch](phase-24.md) checks each proposed repair against the same ori
 
 Only verified proposals are compared. Pairs follow selection order. Paths are compared ignoring ASCII case to flag potential aliases. This can overreport on case-sensitive systems. The host uses the verified replacement positions and the same three-line radius used to produce each diff. Merely sharing unchanged context does not trigger a warning. Eight tasks yield at most 28 pairs.
 
-An empty array cannot establish that patches apply together or that the resulting program works. Older reports without the field have no overlap assessment. No patches are combined or executed together. Warnings leave individual results, exit status and usage unchanged. The watcher and experience history receive no new data.
+An empty array cannot establish that patches apply together or that the resulting program works. Older reports without the field have no overlap assessment. Overlap detection alone never combines patches. For two functions in one module, see [pair verification](phase-43.md). Warnings leave individual results, exit status and usage unchanged. The watcher and experience history receive no new data.
 
 ## Offline comparison
 

@@ -237,3 +237,24 @@ test('a stopped stream still shows the last validated counts on first load and b
     assert.match(nodes.details.textContent, /45 tokens/);
   }
 });
+
+test('pair failure overrides two individual successes without retaining patches', () => {
+  const data = report();
+  const read = () => parseImport(JSON.stringify(data))[0];
+  data.integration = 'passed';
+  assert.throws(read);
+  data.integration = 'skipped';
+  assert.equal(read().ledger.runs[0].state, 'failed');
+  const [first] = data.tasks;
+  data.tasks[1] = {...first, name:'second', run_id:3, receipt:{...first.receipt, run_id:3}};
+  Object.assign(data, {failed:0, succeeded:2, elapsed_ms:1000, retries:2});
+  for (const key in data.usage) data.usage[key] = first.usage[key] * 2;
+  assert.throws(read);
+  for (const status of ['failed','passed','error','timeout']) {
+    data.integration = status;
+    const f = read();
+    assert.equal(f.ledger.runs[0].state, status === 'passed' ? 'succeeded' : 'failed');
+    assert.equal(f.batch.integration, status);
+    assert.doesNotMatch(JSON.stringify(f), /private|patch/);
+  }
+});

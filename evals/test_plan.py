@@ -157,6 +157,103 @@ class PlanTest(unittest.TestCase):
         self.assertIsNone(report['tasks'][1]['receipt'])
         self.assertFalse(git(self.root, 'status', '--porcelain'))
 
+    def pair_fixture(self, extra=''):
+        first, second = self.plan['tasks']
+        second['file'] = first['file']
+        (self.root/'step.py').unlink()
+        (self.root/'hour.py').write_text('def next_hour(x):\n    return x + 1\n'
+                                         'def add_two(x):\n    return x + 1\n')
+        for key in ('test', 'holdout'):
+            path = self.root/second[key]
+            path.write_text(path.read_text().replace('from step', 'from hour'))
+        with (self.root/first['holdout']).open('a') as suite:
+            suite.write('from hour import add_two\n' + extra)
+        self.plan['base'] = self.commit()
+        return [dict(line=2, replacement='return (x + 1) % 24'), dict(line=4, replacement='return x + 2')]
+
+    def test_pair_requires_two_different_functions_in_one_module(self):
+        args = ['--also', 'step', '--verify-pair']
+        for extra in [args, args + ['--record-experience'], ['--verify-pair']]:
+            self.assertNotEqual(self.invoke(self.plan, extra=extra).returncode, 0)
+        self.pair_fixture()
+        self.plan['tasks'].append(dict(self.plan['tasks'][0], name='again'))
+        for extra in [args + ['--also', 'again'], ['--also', 'again', '--verify-pair']]:
+            self.assertNotEqual(self.invoke(self.plan, extra=extra).returncode, 0)
+        self.plan['tasks'][0]['shared_modules'] = ['policy.py']
+        self.assertNotEqual(self.invoke(self.plan, extra=args).returncode, 0)
+        self.assertFalse(json.loads(subprocess.check_output(self.cli+['status'], timeout=5))['runs'])
+
+    def test_pair_replays_adjacent_edits_and_skips_partial_results(self):
+        edits = self.pair_fixture()
+        for invalid in [False, True]:
+            if invalid:
+                edits[1]['replacement'] = 'return x'
+            with model_server(edits) as port:
+                out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--verify-pair', '--attempts', '1'])
+            self.assertEqual(bool(out.returncode), invalid, out.stderr)
+            report = json.loads(out.stdout)
+            self.assertEqual(report['integration'], 'skipped' if invalid else 'passed')
+            self.assertEqual(report['usage']['calls'], 2)
+            self.assertEqual(len(report['patch_overlaps']), 0 if invalid else 1)
+            self.assertNotIn('test_private_marker', out.stdout)
+            self.assertFalse(git(self.root, 'status', '--porcelain'))
+
+    def test_pair_catches_independent_regression_only_when_requested(self):
+        edits = self.pair_fixture('if add_two(1) == 3 and next_hour(23) == 0:\n'
+                                  '    Checks.test_private_marker = lambda self: self.fail()\n')
+        for verify in [False, True]:
+            with model_server(edits) as port:
+                out = self.invoke(self.plan, 'hour', port, ['--also', 'step'] + (['--verify-pair'] if verify else []))
+            report = json.loads(out.stdout)
+            self.assertEqual(bool(out.returncode), verify)
+            self.assertEqual(report['succeeded'], 2)
+            self.assertEqual(report.get('integration'), 'failed' if verify else None)
+            self.assertEqual(report['usage']['calls'], 2)
+        status = json.loads(subprocess.check_output(self.cli+['status'], timeout=5))
+        self.assertEqual([r['state'] for r in status['runs'][-3:]], ['failed','succeeded','succeeded'])
+
+    def test_pair_detects_changed_suite_identity(self):
+        edits = self.pair_fixture('if add_two(1) == 3 and next_hour(23) == 0:\n'
+                                  '    Checks.test_other = Checks.test_private_marker\n'
+                                  '    del Checks.test_private_marker\n')
+        with model_server(edits) as port:
+            out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--verify-pair'])
+        self.assertNotEqual(out.returncode, 0)
+        self.assertEqual(json.loads(out.stdout)['integration'], 'error')
+
+    def test_pair_interrupt_and_stale_head_withhold_output(self):
+        edits = self.pair_fixture('if add_two(1) == 3 and next_hour(23) == 0:\n'
+                                  '    import time\n    time.sleep(2)\n')
+        for action in ['interrupt', 'stale']:
+            with model_server(edits) as port:
+                command = self.cli + ['repair', 'hour', '--also', 'step', '--verify-pair', '--repo', self.root,
+                                      '--plan-stdin', '--model', 'fixture', '--port', str(port)]
+                with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True) as child:
+                    child.stdin.write(json.dumps(self.plan))
+                    child.stdin.close()
+                    child.stdin = None
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline and child.poll() is None:
+                        time.sleep(0.1)
+                        runs = json.loads(subprocess.check_output(self.cli+['status'], timeout=5))['runs']
+                        if [r['state'] for r in runs[-3:]] == ['running','succeeded','succeeded']:
+                            break
+                    else:
+                        child.kill()
+                        self.fail('pair verification did not start')
+                    if action == 'interrupt':
+                        child.send_signal(signal.SIGINT)
+                    else:
+                        (self.root/'marker.py').write_text('changed = True\n')
+                        self.commit()
+                    out, err = child.communicate(timeout=10)
+            self.assertTrue(child.returncode and not out)
+            self.assertIn('interrupted' if action == 'interrupt' else 'HEAD changed', err)
+            status = json.loads(subprocess.check_output(self.cli+['status'], timeout=5))
+            self.assertEqual(status['active'], 0)
+            self.assertEqual(status['runs'][-3]['state'], 'cancelled' if action == 'interrupt' else 'failed')
+
     def test_batch_success_and_missing_usage(self):
         edits = [dict(line=2, replacement='return (x + 1) % 24'), dict(line=2, replacement='return x + 2')]
         for complete in [True, False]:

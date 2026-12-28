@@ -16,7 +16,7 @@ catd --json repair rollover --also steps --plan-stdin --repo /absolute/path/to/f
   --model candidate --port 18153 --attempts 4 --max-output-tokens 1024 --timeout-secs 45 < reviewed.json
 ~~~
 
-Repeat `--also` up to seven times. Each task gets its own limits, visible tests and independent checks. The example permits eight calls and 2,048 completion tokens across two tasks. Patches are separate proposals against the same commit. Check [patch_overlaps](phase-42.md) before reviewing them together. No patch is applied or tested in combination. Rerunning starts fresh.
+Repeat `--also` up to seven times. Each task gets its own limits, visible tests and independent checks. The example permits eight calls and 2,048 completion tokens across two tasks. Patches are separate proposals against the same commit. Check [patch_overlaps](phase-42.md) before reviewing them together. By default no patches are combined. For two functions in one module, opt into [pair verification](phase-43.md). Rerunning starts fresh.
 
 Batch output is always JSON. Inspect each task's state and receipt even on a nonzero exit. A failed repair leaves a null receipt and the next task can run. Ctrl+C during a repair cancels it and skips remaining tasks. A failed final HEAD check suppresses the report. Child states track verification, the parent tracks the overall result including delivery.
 
