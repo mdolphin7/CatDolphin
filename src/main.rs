@@ -115,6 +115,13 @@ enum Command {
         #[arg(long)]
         repo: PathBuf,
     },
+    /// Inspect source changes from a full commit ID to pinned HEAD. Read-only JSON.
+    Changes {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long)]
+        base: String,
+    },
     /// Learn a setting from three explicit JSON source strings using a loopback model.
     Teach(ask::Teach),
     /// Reproduce a failing Python test at HEAD and emit a verified patch.
@@ -312,6 +319,9 @@ fn read_input(limit: u64, too_large: &'static str) -> CliResult<String> {
 }
 
 fn run(cli: Cli) -> CliResult<()> {
+    if let Command::Changes { repo, base } = &cli.command {
+        return ask::changes(repo, base);
+    }
     if let Command::Locate {
         repo,
         literal,
@@ -348,7 +358,9 @@ fn run(cli: Cli) -> CliResult<()> {
     }
     let mut ledger = Ledger::open(path)?;
     let result = match cli.command {
-        Command::Worker | Command::Locate { .. } => unreachable!("handled before ledger setup"),
+        Command::Worker | Command::Locate { .. } | Command::Changes { .. } => {
+            unreachable!("handled before ledger setup")
+        }
         Command::Teach(teach) => {
             let receipt = teach.execute(&mut ledger)?;
             output::publish(format!("{receipt}\n").into_bytes(), ())?;

@@ -1,0 +1,254 @@
+use serde_json::Value;
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(root)
+        .env("GIT_CONFIG_GLOBAL", root.join("absent"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["-c", "core.autocrlf=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+fn repo() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "--template=", "-q"]);
+    dir
+}
+fn commit(r: &Path) -> String {
+    git(r, &["add", "-f", "."]);
+    git(
+        r,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "snapshot",
+        ],
+    );
+    git(r, &["rev-parse", "HEAD"]).trim().into()
+}
+fn changes(root: &Path, base: &str) -> Output {
+    let out = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .env("CATD_DB", root.join("unused"))
+        .args(["changes", "--repo", "."])
+        .arg(format!("--base={base}"))
+        .output()
+        .unwrap();
+    assert!(!root.join("unused").exists());
+    out
+}
+fn preview(root: &Path, base: &str) -> Value {
+    let out = changes(root, base);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn changed_lines_are_anchored_to_both_commits() {
+    let dir = repo();
+    let r = dir.path();
+    fs::write(r.join("policy.rs"), "const SECONDS: u32 = 15;\n").unwrap();
+    fs::write(
+        r.join("user code.rs"),
+        "// distant\n// near\nSECONDS * 1000\n// near\n// distant\n",
+    )
+    .unwrap();
+    fs::write(r.join("old.py"), "value = 1").unwrap();
+    let base = commit(r);
+    fs::rename(r.join("old.py"), r.join("new.py")).unwrap();
+    fs::write(r.join("policy.rs"), "const MILLIS: u32 = 15000;\n").unwrap();
+    fs::write(
+        r.join("user code.rs"),
+        "// distant\n// near\nMILLIS * 1000\n// near\n// distant\n",
+    )
+    .unwrap();
+    let head = commit(r);
+    fs::write(r.join("policy.rs"), "dirty").unwrap();
+    fs::write(r.join("other.py"), "untracked").unwrap();
+    let status = git(r, &["status", "--porcelain"]);
+    let result = preview(r, &base);
+    assert_eq!(result["base"], base);
+    assert_eq!(result["head"], head);
+    let files = result["files"].as_array().unwrap();
+    assert_eq!(files.len(), 4);
+    assert_eq!(files[0]["kind"], "A");
+    assert_eq!(files[0]["after"][0]["text"], "value = 1");
+    assert_eq!(files[1]["kind"], "D");
+    assert_eq!(files[1]["before"][0]["text"], "value = 1");
+    assert_eq!(files[2]["kind"], "M");
+    assert_eq!(files[3]["before"].as_array().unwrap().len(), 3);
+    for file in files {
+        for (side, id) in [("before", &base), ("after", &head)] {
+            let rows = file[side].as_array().unwrap();
+            if rows.is_empty() {
+                continue;
+            }
+            let source = git(
+                r,
+                &["show", &format!("{id}:{}", file["path"].as_str().unwrap())],
+            );
+            for row in rows {
+                let line = row["line"].as_u64().unwrap() as usize;
+                assert_eq!(
+                    row["text"],
+                    source.split_inclusive('\n').nth(line - 1).unwrap()
+                );
+                assert_eq!(row["changed"], file["path"] != "user code.rs" || line == 3);
+            }
+        }
+    }
+    assert_eq!(git(r, &["status", "--porcelain"]), status);
+    assert_eq!(preview(r, &head)["files"], serde_json::json!([]));
+}
+
+#[test]
+fn filters_non_source_inputs_and_never_invokes_diff_drivers() {
+    let dir = repo();
+    let r = dir.path();
+    fs::write(r.join(".gitattributes"), "*.py diff=custom\n").unwrap();
+    fs::write(r.join("src.py"), "old\n").unwrap();
+    let base = commit(r);
+    for path in [
+        ".hidden.py",
+        ".secret/any.rs",
+        "tests/a.py",
+        "test_x.py",
+        "a_test.go",
+        "foo.spec.ts",
+        "UnitTest.java",
+        "private.py",
+        "holdout/check.py",
+        "independent/task.rs",
+        "ignore.txt",
+    ] {
+        let f = r.join(path);
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(f, "OMIT").unwrap();
+    }
+    fs::write(r.join("binary.py"), b"OMIT\x00").unwrap();
+    fs::write(r.join("other.rs"), b"OMIT\xff").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("OMIT", r.join("link.py")).unwrap();
+    fs::write(r.join("src.py"), "@@ -1,5 +2,2 @@\n+++ marker\n").unwrap();
+    commit(r);
+    for key in [
+        "diff.external",
+        "diff.custom.textconv",
+        "diff.custom.command",
+    ] {
+        git(r, &["config", key, "echo OMIT > driver-ran"]);
+    }
+    let result = preview(r, &base);
+    assert_eq!(result["files"].as_array().unwrap().len(), 1);
+    assert_eq!(result["files"][0]["after"][1]["text"], "+++ marker\n");
+    assert!(!result.to_string().contains("OMIT"));
+    assert!(!r.join("driver-ran").exists());
+}
+
+#[test]
+fn invalid_revisions_and_budgets_publish_nothing() {
+    let dir = repo();
+    let r = dir.path();
+    fs::write(r.join("app.py"), "original\n").unwrap();
+    let base = commit(r);
+    let blob = git(r, &["rev-parse", "HEAD:app.py"]);
+    git(
+        r,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "tag",
+            "-am",
+            "fixture",
+            "sample",
+        ],
+    );
+    let tag = git(r, &["rev-parse", "sample"]);
+    for id in [
+        "HEAD",
+        "--help",
+        &base[..12],
+        &base.to_uppercase(),
+        blob.trim(),
+        tag.trim(),
+        &"f".repeat(base.len()),
+    ] {
+        let out = changes(r, id);
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+    for data in ["x".repeat(481), "x\n".repeat(513), "y".repeat(65537)] {
+        fs::write(r.join("app.py"), data).unwrap();
+        commit(r);
+        let out = changes(r, &base);
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+    fs::write(r.join("app.py"), "original\n").unwrap();
+    for i in 0..17 {
+        fs::write(r.join(format!("m{i}.rs")), "new\n").unwrap();
+    }
+    commit(r);
+    let out = changes(r, &base);
+    assert!(!out.status.success() && out.stdout.is_empty());
+}
+
+#[test]
+fn line_endings_empty_files_and_repeated_context_are_exact() {
+    let dir = repo();
+    let r = dir.path();
+    fs::write(r.join("lines.ts"), "first\nsame\nsecond\nsame\nlast").unwrap();
+    let base = commit(r);
+    fs::write(r.join("empty.ts"), "").unwrap();
+    fs::write(
+        r.join("lines.ts"),
+        "first\nsame\ninserted\nsecond\nsame\nlast\n",
+    )
+    .unwrap();
+    commit(r);
+    let result = preview(r, &base);
+    let file = &result["files"][1];
+    assert_eq!(result["files"][0]["kind"], "A");
+    assert_eq!(result["files"][0]["after"], serde_json::json!([]));
+    assert_eq!(file["before"][1]["text"], "last");
+    assert_eq!(file["after"][1]["text"], "inserted\n");
+    assert_eq!(file["after"][4]["text"], "last\n");
+    assert_eq!(file["after"][4]["changed"], true);
+}
+
+#[test]
+fn refuses_an_encoded_receipt_over_budget() {
+    let dir = repo();
+    let r = dir.path();
+    fs::write(r.join("data.go"), "before\n").unwrap();
+    let base = commit(r);
+    fs::write(
+        r.join("data.go"),
+        format!("{}\n", "a".repeat(100)).repeat(500),
+    )
+    .unwrap();
+    commit(r);
+    let out = changes(r, &base);
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("preview too large"));
+}
