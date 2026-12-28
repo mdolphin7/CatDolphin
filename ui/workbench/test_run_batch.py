@@ -35,6 +35,7 @@ class WatchedBatch(unittest.TestCase):
         with model_server([], requests=requests) as port:
             cmd = self.command(port)
             for args, data in [(cmd, '{}'), (cmd, ' ' * 65537), (cmd[:-1], self.plan),
+                               (cmd + ['final_fare', '--verify-pair'], self.plan),
                                (cmd + ['--db', 'other'], self.plan), (cmd + ['--', '--help'], self.plan)]:
                 result = subprocess.run(args, input=data, text=True, capture_output=True, timeout=10)
                 self.assertTrue(result.returncode and not result.stdout)
@@ -49,16 +50,70 @@ class WatchedBatch(unittest.TestCase):
         report = json.loads(result.stdout)
         self.assertEqual((report['failed'], report['usage']['unreported_calls']), (2, 2))
 
+    def pair_plan(self, expected, extra=''):
+        plan = json.loads(self.plan)
+        names = ['billing_ticks', 'later_slot']
+        for task in plan['tasks']:
+            if task['name'] in names:
+                source = self.repo/task['file']
+                source.write_text(source.read_text().replace('policy.' + task['name'], 'policy.shared'))
+                task['shared_modules'] = ['policy/shared.py']
+        (self.repo/'policy/shared.py').write_text('WINDOW = 11\nCOUNT = 8\n')
+        (self.repo/'workflow.py').write_text('from account.time import billing_ticks\n'
+            'from schedule.slot import later_slot\ndef combined(): return billing_ticks(12) + later_slot(5)\n')
+        (self.repo/'combined.py').write_text('from workflow import combined\nimport unittest\n'
+            'class Combined(unittest.TestCase):\n    def test_private(self):\n'
+            f'        self.assertEqual(combined(), {expected})\n' + extra)
+        git(self.repo, 'add', '.')
+        git(self.repo, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'pair')
+        plan['base'] = git(self.repo, 'rev-parse', 'HEAD')
+        plan['integration'] = dict(tasks=names, test='combined.py', shared_modules=['policy/shared.py'],
+                                   private_modules=['workflow.py'])
+        return json.dumps(plan)
+
+    def test_pair_needs_both_the_flag_and_matching_plan(self):
+        requests = []
+        with model_server([], requests=requests) as port:
+            cmd = self.command(port)
+            pair = self.pair_plan(2)
+            unpaired = json.loads(pair)
+            del unpaired['integration']
+            for args, data in [(cmd + ['--verify-pair'], json.dumps(unpaired)), (cmd, pair),
+                               (cmd[:-1] + ['final_fare', '--verify-pair'], pair)]:
+                result = subprocess.run(args, input=data, text=True, capture_output=True, timeout=10)
+                self.assertTrue(result.returncode and not result.stdout)
+        self.assertFalse(requests)
+
+    def test_pair_timeout_retains_usage_but_no_combined_patch(self):
+        plan = self.pair_plan(2, 'if combined() == 2:\n    import time\n    time.sleep(7)\n')
+        with model_server(self.edits()) as port:
+            cmd = self.command(port) + ['--verify-pair']
+            cmd[cmd.index('--timeout-secs') + 1] = '3'
+            result = subprocess.run(cmd, input=plan, text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 1)
+        report = json.loads(result.stdout)
+        self.assertEqual((report['succeeded'], report['integration']), (2, 'timeout'))
+        self.assertEqual(report['usage']['calls'], 2)
+        self.assertNotIn('combined_patch', report)
+
+    @staticmethod
+    def edits():
+        return [dict(line=8, replacement='return (x + WINDOW - 1) // WINDOW'),
+                dict(line=8, replacement='return (x + 3) % COUNT')]
+
     def test_live_session_and_final_totals(self):
-        first = dict(line=8, replacement='return (x + WINDOW - 1) // WINDOW')
-        second = dict(line=8, replacement='return (x + 3) % COUNT')
-        for actions, state in [([first, second], 'succeeded'), ([first, {}], 'failed'), ([STALL], 'cancelled')]:
+        first, second = self.edits()
+        for actions, state, pair in [([first, second], 'succeeded', None), ([first, {}], 'failed', None),
+                                     ([STALL], 'cancelled', None), ([first, second], 'succeeded', 'passed'),
+                                     ([first, second], 'failed', 'failed'), ([STALL], 'cancelled', 'skipped')]:
+            plan = self.plan if pair is None else self.pair_plan(3 if pair == 'failed' else 2)
             requests = []
-            with self.subTest(state=state), model_server(actions, requests=requests) as port:
-                with subprocess.Popen(self.command(port, 2), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            with self.subTest(state=state, pair=pair), model_server(actions, requests=requests) as port:
+                command = self.command(port, 2) + (['--verify-pair'] if pair is not None else [])
+                with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, text=True) as child:
                     try:
-                        child.stdin.write(self.plan)
+                        child.stdin.write(plan)
                         child.stdin.close()
                         child.stdin = None
                         url = child.stderr.readline().strip()
@@ -81,7 +136,8 @@ class WatchedBatch(unittest.TestCase):
                         while True:
                             self.assertLess(time.monotonic(), deadline)
                             raw = get('/frame', {'X-CatDolphin-Watch': key})
-                            for marker in [b'billing_ticks', b'later_slot', b'fixture', b'.py', b'patch', b'goal']:
+                            for marker in [b'billing_ticks', b'later_slot', b'fixture', b'.py', b'patch', b'goal',
+                                           b'workflow', b'combined', b'private', b'return ']:
                                 self.assertNotIn(marker, raw)
                             response = json.loads(raw)
                             if response['state'] == 'finished':
@@ -97,7 +153,14 @@ class WatchedBatch(unittest.TestCase):
                 ledger = response['frame']['ledger']
                 self.assertEqual(ledger['active'], 0)
                 self.assertEqual(ledger['runs'][0]['state'], state)
-                self.assertEqual(ledger['totals'], json.loads(stdout)['usage'])
+                report = json.loads(stdout)
+                self.assertEqual(ledger['totals'], report['usage'])
+                if pair is not None:
+                    self.assertEqual(report['integration'], pair)
+                    self.assertEqual('combined_patch' in report, pair == 'passed')
+                    if state != 'cancelled':
+                        self.assertEqual([r['state'] for r in ledger['runs'][1:]], ['succeeded'] * 2)
+                    self.assertNotIn('workflow', json.dumps(requests))
                 self.assertEqual(len(requests), len(actions))
                 self.assertEqual(child.returncode, {'cancelled':130, 'succeeded':0, 'failed':1}[state])
                 self.assertFalse(git(self.repo, 'status', '--porcelain'))

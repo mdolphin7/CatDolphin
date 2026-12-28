@@ -18,6 +18,7 @@ from watch import sanitize, serve
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('tasks', nargs='+', help='Two to eight distinct reviewed names, in order')
+    parser.add_argument('--verify-pair', action='store_true', help='Verify exactly two reviewed repairs together')
     parser.add_argument('--repo', type=Path, required=True)
     parser.add_argument('--model', required=True)
     parser.add_argument('--port', type=int, required=True)
@@ -32,6 +33,8 @@ def arguments():
     if (not 2 <= len(args.tasks) <= 8 or len(set(args.tasks)) != len(args.tasks)
             or any(not re.fullmatch('[A-Za-z_][A-Za-z_0-9]{0,127}', name) for name in args.tasks)):
         parser.error('Expected two to eight distinct task names')
+    if args.verify_pair and len(args.tasks) != 2:
+        parser.error('Pair verification requires exactly two tasks')
     if (not 1 <= args.port <= 65535 or not 1 <= args.max_output_tokens <= 2**32-1
             or not 1 <= args.timeout_secs * len(args.tasks) <= 240
             or not 0 <= args.delay <= 10 or not 0 <= args.linger <= 180):
@@ -58,6 +61,8 @@ def run(args, server, root, interrupted):
                      '--max-output-tokens', str(args.max_output_tokens), '--timeout-secs', str(args.timeout_secs)]
     for name in args.tasks[1:]:
         command.extend(['--also', name])
+    if args.verify_pair:
+        command.append('--verify-pair')
     previous = []
 
     def sample():
