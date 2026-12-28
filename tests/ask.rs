@@ -1231,21 +1231,20 @@ class Case(unittest.TestCase):
     }
     interrupt_repair(root);
     for (success, budget) in [(false, None), (false, Some(12)), (true, Some(16))] {
-        let mut replies = vec![
-            if success {
-                "return 1 / (x - 42)"
-            } else {
-                "return 1 / (x - 43)"
-            },
-            "return x + entries - 2",
-            if success {
-                "return x if x >= 42 else expression"
-            } else {
-                "return abs(x) + 1"
-            },
-        ];
+        let mut replies = vec![if success {
+            "return 1 / (x - 42)"
+        } else {
+            "return 1 / (x - 43)"
+        }];
         if success {
-            replies.push("return(x + 1)");
+            replies.extend([
+                "return x + entries - 2",
+                "return x if x >= 42 else expression",
+                "return(x + 1)",
+            ]);
+        } else {
+            // This would pass the positive assertion if calls were allowed.
+            replies.extend(["return abs(x) + 1", "return x + entries - 2"]);
         }
         let count = replies.len();
         let (port, server) = serve(
@@ -1322,6 +1321,14 @@ class Case(unittest.TestCase):
             };
             assert!(String::from_utf8_lossy(&out.stderr).contains(reason));
             assert!(requests[1].to_string().contains("Test fixture failed"));
+            let feedback = requests[2]["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(feedback["role"], "user");
+            assert!(
+                feedback["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Function calls are forbidden")
+            );
             assert!(
                 requests[0]
                     .to_string()
