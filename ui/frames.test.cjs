@@ -372,3 +372,23 @@ test('replaces recovery groups across batches and rejects excess tasks or attemp
   assert.match(nodes.recovery.textContent, /Visible checks failed/);
   assert.doesNotMatch(nodes.recovery.textContent, /Verified on first try: 2/);
 });
+
+test('unchanged edits are neither candidate checks nor repeats and legacy invalid edits stay distinct', async () => {
+  const nodes = viewer();
+  const data = report();
+  const first = data.tasks[0];
+  first.receipt.candidate_checks = 1;
+  for (const [code, label] of [['unchanged','Unchanged return line'], ['invalid_edit','Invalid edit']]) {
+    first.attempt_outcomes = [code, 'verified'];
+    const bytes = Buffer.from(JSON.stringify(data));
+    const {recovery} = parseImport(bytes.toString())[0].batch;
+    assert.equal(recovery.groups[0].first, code);
+    assert.equal(recovery.recovered, 1);
+    assert.equal(recovery.repeated, 0);
+    await nodes.file.onchange({target:{files:[{size:bytes.length, arrayBuffer:async () => bytes}]}});
+    assert.ok(nodes.recovery.textContent.includes(label));
+  }
+  first.attempt_outcomes = ['unchanged', 'verified'];
+  first.receipt.candidate_checks = 2;
+  assert.throws(() => parseImport(JSON.stringify(data)));
+});

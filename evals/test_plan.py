@@ -635,6 +635,42 @@ class PlanTest(unittest.TestCase):
         for marker in ['private_marker', 'private_hour', 'abs(x)', 'return 0']:
             self.assertNotIn(marker, out.stdout)
 
+    def test_unchanged_edits_spend_attempts_without_checks_or_compaction(self):
+        unchanged = dict(line=2, replacement='return x + 1')
+        edits = [unchanged, unchanged, dict(line=2, replacement='  return x + 1'),
+                 dict(line=2, replacement='return (x + 1) % 24'),
+                 dict(line=1, replacement='return x + 1'), dict(line=2, replacement='\treturn x + 1'),
+                 dict(line=2, replacement='return x'), dict(line=2, replacement='return x')]
+        requests = []
+        args = ['--also', 'step', '--attempts', '4', '--compact-repeats']
+        with model_server(edits, requests=requests) as port:
+            out = self.invoke(self.plan, 'hour', port, args)
+        self.assertNotEqual(out.returncode, 0)
+        report = json.loads(out.stdout)
+        hour, step = report['tasks']
+        self.assertEqual(hour['attempt_outcomes'], ['unchanged'] * 3 + ['verified'])
+        self.assertEqual(hour['receipt']['candidate_checks'], 1)
+        self.assertEqual(hour['receipt']['holdout_checks'], 1)
+        self.assertEqual(step['attempt_outcomes'], ['invalid_edit', 'invalid_edit', 'visible_failed', 'repeated'])
+        self.assertEqual(step['failure_reason'], 'attempt_budget')
+        self.assertEqual((report['usage']['calls'], report['retries'], report['compacted_retries']), (8, 6, 0))
+        self.assertEqual(len(requests[3]['messages']), 8)
+        self.assertEqual(requests[1]['messages'][-1], requests[5]['messages'][-1])
+        self.assertFalse(git(self.root, 'status', '--porcelain'))
+
+    def test_unchanged_edits_respect_usage_and_output_limits(self):
+        edit = dict(line=2, replacement='return x + 1')
+        for known in [False, True]:
+            with model_server([edit, edit], report_usage=known) as port:
+                out = self.invoke(self.plan, 'hour', port, ['--also','step','--max-output-tokens','3'])
+            self.assertNotEqual(out.returncode, 0)
+            report = json.loads(out.stdout)
+            self.assertEqual(report['usage']['unreported_calls'], 0 if known else 2)
+            for task in report['tasks']:
+                self.assertEqual(task['attempt_outcomes'], ['unchanged' if known else 'missing_usage'])
+                self.assertEqual(task['failure_reason'], 'output_budget' if known else 'missing_usage')
+                self.assertIsNone(task['receipt'])
+
     def test_no_attempt_for_selection_failure_or_exhausted_tokens(self):
         self.plan['tasks'][0]['symbol'] = 'absent'
         with model_server([dict(line=2, replacement='return x + 3')]) as port:

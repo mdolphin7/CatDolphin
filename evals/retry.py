@@ -122,6 +122,8 @@ def measure(cli, frozen, names, cap, options, *, evidence=None):
                    calls=usage['calls'], retries=history['retries'], invalid=usage['invalid_calls'],
                    unreported=usage['unreported_calls'], tokens=usage['input'] + usage['output'],
                    seconds=round(time.monotonic() - start, 3))
+    for code in ('invalid_edit', 'unchanged', 'repeated'):
+        summary[code] = sum(t['attempt_outcomes'].count(code) for t in tasks)
     if evidence is not None:
         evidence.update({t['name']: (t['attempt_outcomes'], t['receipt']) for t in tasks})
         if ('--compact-repeats' in options) != ('compacted_retries' in report):
