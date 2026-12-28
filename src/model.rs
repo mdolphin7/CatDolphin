@@ -1,11 +1,11 @@
 //! Shared loopback transport and accounting for bounded model calls.
 mod stream;
+use crate::CliResult as Result;
 use catdolphin::{Ledger, Usage};
 use reqwest::{Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::num::NonZeroU16;
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const RESPONSE_LIMIT: usize = 64 * 1024;
 #[derive(Serialize)]
 struct Request<'a> {
@@ -24,7 +24,7 @@ struct Completion {
     choices: Value,
     usage: Option<Report>,
     #[serde(skip)]
-    truncated: bool,
+    stream_error: Option<Box<dyn std::error::Error>>,
 }
 // Decode directly so duplicate counters fail before an object map can overwrite them.
 #[derive(Deserialize)]
@@ -52,6 +52,10 @@ impl Counts {
 struct Details {
     cached_tokens: Option<u32>,
 }
+pub(crate) fn valid_name(name: &str) -> bool {
+    name.len() <= 256 && !name.trim().is_empty() && !name.chars().any(char::is_control)
+}
+
 struct Model {
     client: Client,
     endpoint: String,
@@ -87,22 +91,21 @@ impl Model {
         }
         let mut remaining = RESPONSE_LIMIT;
         let mut data = Vec::new();
-        let mut stream = stream::Stream::default();
+        let mut events = stream::Stream::default();
         while let Some(chunk) = r.chunk().await? {
             remaining = remaining
                 .checked_sub(chunk.len())
                 .ok_or("response too large")?;
-            if body.stream {
-                if stream.push(&chunk)? {
-                    return Ok(stream.finish(true));
+            if stream {
+                match events.push(&chunk) {
+                    Ok(false) => continue,
+                    result => return events.finish(result),
                 }
-            } else {
-                data.extend_from_slice(&chunk);
             }
+            data.extend_from_slice(&chunk);
         }
-        if body.stream {
-            // Keep a decoded usage trailer on clean EOF, but never run a partial action.
-            return Ok(stream.finish(false));
+        if stream {
+            return events.finish(Ok(false));
         }
         Ok(serde_json::from_slice(&data).map_err(|_| "invalid completion")?)
     }
@@ -156,8 +159,8 @@ impl Completion {
             return Err("model exceeded requested output tokens".into());
         }
 
-        if self.truncated {
-            return Err("stream ended before [DONE]".into());
+        if let Some(error) = self.stream_error {
+            return Err(error);
         }
         let choice = self.choices.get(0).ok_or("missing model choice")?;
         // Some local servers omit this field. An explicit non-stop result
