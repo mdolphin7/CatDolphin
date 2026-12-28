@@ -35,6 +35,7 @@ pub(super) struct Check {
     #[serde(default)]
     pub failure: String,
     failed_line: Option<usize>,
+    return_line: Option<usize>,
 }
 
 impl Check {
@@ -234,7 +235,20 @@ impl<'a> Project<'a> {
         check_head(&self.spec.repo, &self.base).await
     }
     // A schema example is a hint only. Never redirect a submitted edit.
-    pub fn example_line(&self) -> usize {
+    pub fn example_line(&self, baseline: &Check) -> usize {
+        if self.spec.symbol.is_some() {
+            return baseline
+                .return_line
+                .filter(|n| {
+                    n.checked_sub(1)
+                        .and_then(|i| self.source.lines().nth(i))
+                        .is_some_and(is_return)
+                })
+                .unwrap_or(2);
+        }
+        self.unscoped_example_line()
+    }
+    fn unscoped_example_line(&self) -> usize {
         let mut lines = self
             .source
             .lines()
@@ -459,7 +473,7 @@ mod tests {
             ),
         ] {
             project.source = source.into();
-            assert_eq!(project.example_line(), expected);
+            assert_eq!(project.unscoped_example_line(), expected);
         }
         project.source = original;
         project.ensure_current().await?;

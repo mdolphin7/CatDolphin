@@ -66,6 +66,29 @@ def reject(fd, reason):
     sys.exit(0)
 
 
+def unique_return(target, source_bytes):
+    # Ignore nested scopes and require a standalone, single-line statement.
+    pending = list(target.body)
+    found = None
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Return):
+            if found is not None or node.lineno != node.end_lineno:
+                return None
+            found = node
+        else:
+            pending.extend(ast.iter_child_nodes(node))
+    if found is not None:
+        line = source_bytes.split(b'\n')[found.lineno - 1]
+        tail = line[found.end_col_offset:].lstrip()
+        if not line[:found.col_offset].strip() and (not tail or tail.startswith(b'#')):
+            return found.lineno
+    return None
+
+
+hint = None
 changed = int(sys.stdin.buffer.readline())
 required_modules = json.loads(sys.stdin.buffer.readline())
 baseline = sys.stdin.buffer.read()
@@ -82,6 +105,8 @@ if symbol:
                   and node.lineno <= changed <= node.end_lineno]
         if owners != [target]:
             reject(1, 'Edit outside the approved function.')
+    else:
+        hint = unique_return(target, baseline)
     del functions, target
 if changed:
     try:
@@ -151,6 +176,8 @@ if (os.path.realpath(source) not in loaded or os.path.realpath(test) not in load
     sys.exit(2)
 report = dict(tests=len(ids), suite=hashlib.sha256(json.dumps(ids).encode()).hexdigest(),
               failures=len(result.failures), passed=result.wasSuccessful())
+if hint is not None:
+    report['return_line'] = hint
 if result.errors:
     report['errors'] = len(result.errors)
     report['failure'] = 'Exception during tests. Check variable names and operations.'
