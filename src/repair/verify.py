@@ -67,6 +67,7 @@ def reject(fd, reason):
 
 
 changed = int(sys.stdin.buffer.readline())
+required_modules = json.loads(sys.stdin.buffer.readline())
 baseline = sys.stdin.buffer.read()
 sys.stdin.close()
 if symbol:
@@ -144,6 +145,7 @@ if result.errors and result.testsRun != len(ids):
 loaded = {os.path.realpath(m.__file__) for m in list(sys.modules.values())
           if getattr(m, '__file__', None)}
 if (os.path.realpath(source) not in loaded or os.path.realpath(test) not in loaded
+        or any(os.path.realpath(path) not in loaded for path in required_modules)
         or not ids or len(ids) != result.testsRun or result.skipped
         or result.expectedFailures or result.unexpectedSuccesses):
     sys.exit(2)

@@ -9,13 +9,15 @@ STALL = object()
 
 
 @contextmanager
-def model_server(actions, *, report_usage=True):
+def model_server(actions, *, report_usage=True, requests=None):
     actions = iter(actions)
 
     class Model(BaseHTTPRequestHandler):
         def do_POST(self):
             self.connection.settimeout(5)
-            self.rfile.read(int(self.headers['Content-Length']))
+            body = self.rfile.read(int(self.headers['Content-Length']))
+            if requests is not None:
+                requests.append(json.loads(body))
             action = next(actions)
             if action is STALL:
                 # Wait for client cancellation, bounded by the socket timeout.
