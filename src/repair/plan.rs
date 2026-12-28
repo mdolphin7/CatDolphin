@@ -23,6 +23,8 @@ struct Task {
     holdout: String,
     #[serde(default)]
     holdout_modules: Vec<String>,
+    #[serde(default)]
+    shared_modules: Vec<String>,
 }
 
 // Both the repository root and src are on the isolated Python import path.
@@ -33,6 +35,23 @@ fn module_key(path: &str) -> String {
         .to_ascii_lowercase();
     let path = path.strip_prefix("src/").unwrap_or(&path);
     path.strip_suffix("/__init__").unwrap_or(path).to_owned()
+}
+
+fn module_keys(paths: &[String]) -> Result<HashSet<String>> {
+    let mut keys = HashSet::new();
+    for path in paths {
+        if !valid_path(path)
+            || !path
+                .strip_suffix(".py")
+                .unwrap_or(path)
+                .split('/')
+                .all(crate::ask::identifier)
+            || !keys.insert(module_key(path))
+        {
+            return Err("invalid or duplicate dependency".into());
+        }
+    }
+    Ok(keys)
 }
 
 // Serde also accepts positional arrays for structs. Only allow named fields.
@@ -56,6 +75,7 @@ pub(super) fn select(spec: &Repair, text: &str) -> Result<Vec<(String, Repair)>>
     let mut visible = HashSet::new();
     let mut private = HashSet::new();
     let mut modules = HashSet::new();
+    let mut shared = HashSet::new();
     for raw in plan.tasks {
         let task: Task = object(raw.get())?;
         if !crate::ask::identifier(&task.name)
@@ -67,25 +87,13 @@ pub(super) fn select(spec: &Repair, text: &str) -> Result<Vec<(String, Repair)>>
             || !valid_path(&task.file)
             || !valid_path(&task.test)
             || !valid_path(&task.holdout)
-            || task.holdout_modules.len() > 4
+            || task.holdout_modules.len() + task.shared_modules.len() > 4
             || task.file.eq_ignore_ascii_case(&task.test)
         {
             return Err("invalid or duplicate task".into());
         }
-        let mut local = HashSet::new();
-        for path in &task.holdout_modules {
-            if !valid_path(path)
-                || !path
-                    .strip_suffix(".py")
-                    .unwrap_or(path)
-                    .split('/')
-                    .all(crate::ask::identifier)
-                || !local.insert(module_key(path))
-            {
-                return Err("invalid or duplicate holdout module".into());
-            }
-        }
-        modules.extend(local);
+        modules.extend(module_keys(&task.holdout_modules)?);
+        shared.extend(module_keys(&task.shared_modules)?);
         visible.insert(task.file.to_ascii_lowercase());
         visible.insert(task.test.to_ascii_lowercase());
         private.insert(task.holdout.to_ascii_lowercase());
@@ -93,12 +101,16 @@ pub(super) fn select(spec: &Repair, text: &str) -> Result<Vec<(String, Repair)>>
             return Err("invalid or duplicate task".into());
         }
     }
+    if !modules.is_disjoint(&shared) {
+        return Err("private module cannot be shared".into());
+    }
+    modules.extend(shared);
     if visible
         .iter()
         .chain(&private)
         .any(|p| modules.contains(&module_key(p)))
     {
-        return Err("holdout module overlaps another input".into());
+        return Err("dependency overlaps another input".into());
     }
     if !private.is_disjoint(&visible) {
         return Err("holdout overlaps a visible input".into());
@@ -114,6 +126,7 @@ pub(super) fn select(spec: &Repair, text: &str) -> Result<Vec<(String, Repair)>>
             test: Some(task.test),
             holdout: Some(task.holdout),
             holdout_modules: task.holdout_modules,
+            shared_modules: task.shared_modules,
             goal: task.goal,
             symbol: Some(task.symbol),
             also: Vec::new(),

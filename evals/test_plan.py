@@ -349,3 +349,57 @@ class PlanTest(unittest.TestCase):
         ledger = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
         self.assertEqual(ledger['totals']['calls'], 1)
         self.assertEqual(ledger['runs'][0]['state'], 'failed')
+
+    def test_repair_with_shared_policy_and_private_downstream_check(self):
+        (self.root/'policy.py').write_text('HOURS = 24\n# shared file marker\n')
+        (self.root/'hour.py').write_text('from policy import HOURS\ndef next_hour(x):\n    return x + 1\n')
+        (self.root/'rates.py').write_text('from hour import next_hour\ndef price(x):\n    return next_hour(x) * 7\n')
+        (self.root/'cart.py').write_text('from rates import price\ndef total(x):\n    return price(x) + 3\n')
+        (self.root/'private_hour.py').write_text(
+            'from cart import total\nimport unittest\nclass Hidden(unittest.TestCase):\n'
+            '    def test_total(self):\n        self.assertEqual(total(4), 38)\n')
+        self.plan['base'] = self.commit()
+        policy = self.root/'policy.py'
+        policy.write_text('HOURS = 25\n')
+        first = self.plan['tasks'][0]
+        first['holdout_modules'] = ['rates.py', 'cart.py']
+        absent = self.invoke(self.plan)
+        self.assertTrue(absent.returncode and not absent.stdout)
+        first['shared_modules'] = ['policy.py']
+        requests = []
+        with model_server([dict(line=3, replacement='return (x + 1) % HOURS')], requests=requests) as port:
+            out = self.invoke(self.plan, port=port)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        receipt = json.loads(out.stdout)
+        self.assertEqual(receipt['holdout_checks'], 1)
+        self.assertEqual(receipt['file'], 'hour.py')
+        self.assertIn('+    return (x + 1) % HOURS', receipt['patch'])
+        self.assertEqual(policy.read_text(), 'HOURS = 25\n')
+        self.assertEqual(len(requests), 1)
+        self.assertIn('"line":3', requests[0]['messages'][0]['content'])
+        for marker in ['shared file marker', 'from rates', 'from cart', 'test_total']:
+            self.assertNotIn(marker, json.dumps(requests) + out.stdout)
+
+    def test_shared_modules_respect_plan_wide_privacy_and_total_limit(self):
+        first, second = self.plan['tasks']
+        first['holdout_modules'] = ['private_lib.py']
+        for paths in [['src/PRIVATE_LIB.py'], ['x.py', 'X.py'], ['step.py'], ['private_hour.py'],
+                      ['../bad.py'], ['test_hour.py']]:
+            second['shared_modules'] = paths
+            out = self.invoke(self.plan)
+            self.assertTrue(out.returncode and not out.stdout, paths)
+        second['shared_modules'] = []
+        first['shared_modules'] = [f'm{i}.py' for i in range(4)]
+        self.assertNotEqual(self.invoke(self.plan).returncode, 0)
+        self.assertFalse(json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))['runs'])
+
+    def test_shared_module_loaded_only_by_holdout_is_rejected(self):
+        (self.root/'helper.py').write_text('value = 5\n')
+        hidden = self.root/'private_hour.py'
+        hidden.write_text('import helper\n' + hidden.read_text())
+        self.plan['base'] = self.commit()
+        self.plan['tasks'][0]['shared_modules'] = ['helper.py']
+        out = self.invoke(self.plan)
+        self.assertTrue(out.returncode and not out.stdout)
+        ledger = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+        self.assertEqual(ledger['totals']['calls'] + ledger['totals']['unreported_calls'], 0)
