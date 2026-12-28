@@ -96,23 +96,29 @@ impl Replay<'_> {
     }
 }
 
-async fn verify_pair([mut a, mut b]: [Box<Replay<'_>>; 2]) -> Result<bool> {
+async fn verify_pair([mut a, mut b]: [Box<Replay<'_>>; 2]) -> Result<Option<String>> {
     if a.line == b.line || a.visible.0.source != b.visible.0.source {
         return Err("inconsistent pair snapshots".into());
     }
+    let original_source = std::mem::take(&mut a.visible.0.source);
     let first = a.rebase(&b.expected)?;
     let second = b.rebase(&a.expected)?;
     if first.1 != second.1 {
         return Err("pair order mismatch".into());
     }
-    for (task, (patch, expected, line)) in [(a, first), (b, second)] {
-        for (mut suite, original) in [task.visible, task.hidden] {
-            if !suite.accepts(&original, (&patch, &expected, line)).await? {
-                return Ok(false);
+    for (task, (patch, expected, line)) in [(&mut a, &first), (&mut b, &second)] {
+        for (suite, original) in [&mut task.visible, &mut task.hidden] {
+            if !suite.accepts(original, (patch, expected, *line)).await? {
+                return Ok(None);
             }
         }
     }
-    Ok(true)
+    a.visible.0.source = original_source;
+    a.visible
+        .0
+        .combined_patch(&first.1, [a.line, b.line])
+        .await
+        .map(Some)
 }
 
 // Each verified patch replaces one line. Shared unchanged context alone is harmless.
@@ -235,6 +241,7 @@ async fn run(
     }
     let spec = &tasks[0].1;
     let base = spec.expect_head.as_deref().ok_or("missing plan revision")?;
+    let mut combined_patch = None;
     let mut integration = "skipped";
     if spec.verify_pair && failed == 0 && !cancelled {
         let pair = replays.try_into().map_err(|_| "missing pair snapshots")?;
@@ -247,8 +254,8 @@ async fn run(
                 return Ok(Outcome::Cancelled);
             }
             result = timeout(remaining, verify_pair(pair)) => match result {
-                Ok(Ok(true)) => "passed",
-                Ok(Ok(false)) => "failed",
+                Ok(Ok(Some(patch))) => { combined_patch = Some(patch); "passed" },
+                Ok(Ok(None)) => "failed",
                 Ok(Err(_)) => "error",
                 Err(_) => "timeout",
             }
@@ -274,6 +281,13 @@ async fn run(
     });
     if spec.verify_pair {
         report["integration"] = json!(integration);
+    }
+    if let Some(patch) = combined_patch {
+        if interrupt.is_finished() {
+            interrupt.await??;
+            return Ok(Outcome::Cancelled);
+        }
+        report["combined_patch"] = json!(patch);
     }
     // A bounded write can complete after Ctrl-C. Never admit that report.
     let delivered = crate::publish_json(&report);

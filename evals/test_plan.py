@@ -193,6 +193,9 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(bool(out.returncode), invalid, out.stderr)
             report = json.loads(out.stdout)
             self.assertEqual(report['integration'], 'skipped' if invalid else 'passed')
+            self.assertEqual('combined_patch' in report, not invalid)
+            if not invalid:
+                self.assertEqual(report['combined_patch'].count('@@ -'), 1)
             self.assertEqual(report['usage']['calls'], 2)
             self.assertEqual(len(report['patch_overlaps']), 0 if invalid else 1)
             self.assertNotIn('test_private_marker', out.stdout)
@@ -203,6 +206,7 @@ class PlanTest(unittest.TestCase):
         path = self.root/'hour.py'
         path.write_text(path.read_text().replace('    return', '\treturn'))
         self.plan['base'] = self.commit()
+        patches = []
         for first, second in [('hour', 'step'), ('step', 'hour')]:
             reports = []
             for flags in [[], ['--verify-pair']]:
@@ -212,12 +216,40 @@ class PlanTest(unittest.TestCase):
                 reports.append(json.loads(out.stdout))
             plain, pair = reports
             self.assertEqual(pair['integration'], 'passed')
+            self.assertNotIn('combined_patch', plain)
+            patches.append(pair['combined_patch'])
+            self.assertEqual(patches[-1].count('+\treturn '), 2)
             self.assertEqual(plain['usage'], pair['usage'])
             for original, verified in zip(plain['tasks'], pair['tasks']):
                 self.assertEqual(original['usage'], verified['usage'])
                 self.assertEqual(original['receipt'] | {'run_id': verified['run_id']}, verified['receipt'])
                 self.assertIn('+\treturn ', verified['receipt']['patch'])
             edits.reverse()
+        self.assertEqual(patches[0], patches[1])
+
+    def test_pair_patch_replays_on_the_original_without_exposing_gap_or_holdout(self):
+        edits = self.pair_fixture()
+        path = self.root/'hour.py'
+        source = path.read_text().replace('def add_two', '\n\n\n# unseen_gap\n\n\n\ndef add_two')
+        path.write_text(source)
+        self.plan['base'] = self.commit()
+        path.write_text('uncommitted')
+        edits[1]['line'] += 7
+        with model_server(edits) as port:
+            out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--verify-pair'])
+        self.assertEqual(out.returncode, 0, out.stderr)
+        patch = json.loads(out.stdout)['combined_patch']
+        self.assertEqual(patch.count('@@ -'), 2)
+        self.assertNotIn('unseen_gap', patch)
+        self.assertNotIn('test_private_marker', patch)
+        with tempfile.TemporaryDirectory() as tmp:
+            git(tmp, 'init', '-q', '--template=')
+            copy = Path(tmp)/'hour.py'
+            copy.write_text(source)
+            subprocess.run(['git', 'apply', '-'], cwd=tmp, input=patch, text=True, check=True, timeout=5)
+            expected = source.replace('return x + 1', edits[0]['replacement'], 1)
+            self.assertEqual(copy.read_text(), expected.replace('return x + 1', edits[1]['replacement']))
+        self.assertEqual(path.read_text(), 'uncommitted')
 
     def test_pair_catches_independent_regression_only_when_requested(self):
         edits = self.pair_fixture('if add_two(1) == 3 and next_hour(23) == 0:\n'
@@ -229,6 +261,7 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(bool(out.returncode), verify)
             self.assertEqual(report['succeeded'], 2)
             self.assertEqual(report.get('integration'), 'failed' if verify else None)
+            self.assertNotIn('combined_patch', report)
             self.assertEqual(report['usage']['calls'], 2)
         status = json.loads(subprocess.check_output(self.cli+['status'], timeout=5))
         self.assertEqual([r['state'] for r in status['runs'][-3:]], ['failed','succeeded','succeeded'])
@@ -241,6 +274,7 @@ class PlanTest(unittest.TestCase):
             out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--verify-pair'])
         self.assertNotEqual(out.returncode, 0)
         self.assertEqual(json.loads(out.stdout)['integration'], 'error')
+        self.assertNotIn('combined_patch', json.loads(out.stdout))
 
     def test_pair_interrupt_and_stale_head_withhold_output(self):
         edits = self.pair_fixture('if add_two(1) == 3 and next_hour(23) == 0:\n'

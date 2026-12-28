@@ -24,7 +24,7 @@ Check the exit status and the top-level `integration` field. The [offline viewer
 
 The host retains the verified snapshots only in memory. It rebuilds each edit against the other individually tested version and requires identical final bytes in both orders. Each suite gets its own temporary directory with patch replay, source comparison, the existing sandbox and return-expression validation. The test count and identities must match that suite's original baseline. Verification stops on the first failure and sends no feedback to the model. It uses the remaining time within twice the per-task allowance. The final HEAD check remains separate. A stale commit or interruption during integration withholds the report.
 
-The checkout is untouched. Even a passing result leaves two original proposals for review. Adjacent changes can require new diff context before application. Passing the selected tests does not establish project-wide compatibility.
+The checkout is untouched. A passing result includes a [combined patch](phase-44.md) alongside both original proposals. Passing the selected tests does not establish project-wide compatibility.
 
 ## Offline verification
 

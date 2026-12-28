@@ -252,6 +252,7 @@ test('pair failure overrides two individual successes without retaining patches'
   assert.throws(read);
   for (const status of ['failed','passed','error','timeout']) {
     data.integration = status;
+    if (status === 'passed') data.combined_patch = 'private combined patch';
     const f = read();
     assert.equal(f.ledger.runs[0].state, status === 'passed' ? 'succeeded' : 'failed');
     assert.equal(f.batch.integration, status);
