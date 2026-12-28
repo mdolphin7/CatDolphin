@@ -1,0 +1,38 @@
+//! Shared bounded output for local Git and sandbox commands.
+use crate::CliResult as Result;
+use std::{path::Path, process::Stdio};
+use tokio::{io::AsyncReadExt, process::Command};
+
+pub(crate) async fn capture(cmd: &mut Command, root: &Path, limit: usize) -> Result<String> {
+    cmd.env_clear();
+    if let Some(parent) = root.canonicalize()?.parent() {
+        cmd.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+    let mut child = cmd
+        .current_dir(root)
+        .env("PATH", "/usr/bin:/bin")
+        .env("LC_ALL", "C")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut data = Vec::new();
+    child
+        .stdout
+        .take()
+        .ok_or("no output pipe")?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut data)
+        .await?;
+    if data.len() > limit {
+        return Err("process output too large".into());
+    }
+    if !child.wait().await?.success() {
+        return Err("Git or isolated test runner failed".into());
+    }
+    Ok(String::from_utf8(data)?)
+}

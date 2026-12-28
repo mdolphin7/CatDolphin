@@ -1,4 +1,5 @@
 //! Bounded local Q&A. The model sees numbered excerpts and cannot choose paths.
+mod repo;
 mod snapshot;
 mod source;
 use crate::{CliResult as Result, finish_run, model::Session};
@@ -29,11 +30,17 @@ const EDIT_EXAMPLE: &str = r#"Example: to change x to 8 on line 1, reply {"actio
 pub struct Ask {
     #[command(flatten)]
     query: Query,
+    /// Search source code at a trusted Git root's HEAD. Emits JSON.
+    #[arg(long, conflicts_with_all = ["file", "across", "compare", "memory", "project", "propose", "verbatim"])]
+    repo: Option<PathBuf>,
+    /// Literal symbol or error text. Defaults to a backtick-delimited term or snake_case symbol in the question.
+    #[arg(long, requires = "repo")]
+    focus: Option<String>,
     /// Search two to four files together in one session. Emits JSON.
     #[arg(long, conflicts_with_all = ["compare", "memory", "project", "propose"])]
     across: bool,
     /// One UTF-8 file, at most 256 KiB each. Repeat with --compare or --across.
-    #[arg(long, required = true)]
+    #[arg(long, required_unless_present = "repo")]
     file: Vec<PathBuf>,
     /// Select a single project note to send with this question.
     #[arg(long, requires = "project")]
@@ -130,6 +137,9 @@ impl Ask {
     }
 
     pub fn check_outputs(&self) -> Result<()> {
+        if self.repo.is_some() {
+            return Ok(());
+        }
         let count = self.file.len();
         if self.across {
             if !(2..=4).contains(&count) {
@@ -212,6 +222,9 @@ impl Ask {
 
     pub fn execute(mut self, ledger: &mut Ledger, as_json: bool) -> Result<()> {
         self.query.validate()?;
+        if let Some(root) = &self.repo {
+            return repo::ask(root, self.focus.as_deref(), self.query, ledger);
+        }
         if self.across {
             return self.across(ledger);
         }

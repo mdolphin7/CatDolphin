@@ -3,6 +3,7 @@ mod dashboard;
 mod dispatch;
 mod model;
 mod output;
+mod process;
 mod repair;
 use catdolphin::{Ledger, MemoryKey, Outcome, Status, Usage};
 use clap::{CommandFactory, Parser, Subcommand};
@@ -103,7 +104,7 @@ enum QueueAction {
 enum Command {
     /// Read one synthetic numeric lookup from stdin without opening a ledger.
     Worker,
-    /// Ask about selected files or compare two complete lines with checked citations.
+    /// Ask about selected files or a trusted Git snapshot with checked citations.
     Ask(ask::Ask),
     /// Learn a setting from three explicit JSON source strings using a loopback model.
     Teach(ask::Teach),
