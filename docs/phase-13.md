@@ -25,7 +25,7 @@ Open the printed HTTP address in a recent browser on this computer. Keep the ter
 
 ## Limits
 
-This is a local synthetic exercise for a single trusted user. It has no authentication. Other local processes can access it. Never expose or forward the port. No real account, model or external delivery is connected. The two input patterns accept 1–12 integer percentages in chronological order. Each session allows 100 distinct request IDs. Each CLI call has an eight-second timeout. At most six connections are handled concurrently.
+This is a local synthetic exercise for a single trusted user. It has no authentication. Other local processes can access it. Never expose or forward the port. No real account, model or external delivery is connected. The two input patterns accept 1–12 integer percentages in chronological order. Each session allows 100 distinct request IDs. Each CLI call has an eight-second timeout. At most six connections are handled concurrently. Headers and body share a five-second read deadline. Shutdown interrupts outstanding reads and waits for any CLI work already in progress.
 
 A new temporary ledger under the release directory has its own report and reply policies. Normal exit removes it. Forced termination may leave files behind. Tabs using the same instance share run metadata. Only the tab that received a draft keeps its text in memory until refresh. Request latency includes local HTTP and CLI work. If a result is lost, retry the unchanged input in the same tab before submitting another task to reuse its request ID.
 

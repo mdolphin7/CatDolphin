@@ -1,11 +1,14 @@
 """Temporary, loopback-only task entry for synthetic percentages."""
+import io
 import json
 import os
 import re
+import socket
 import subprocess
 import tempfile
 from socketserver import ThreadingMixIn
-from threading import BoundedSemaphore, Lock
+from threading import Lock
+from time import monotonic
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -74,15 +77,35 @@ class Session:
         return self.invoke('dashboard')['ledger']['runs']
 
 
+class RequestReader(io.RawIOBase):
+    """Share one deadline across all reads, including buffered header lines."""
+    def __init__(self, connection, deadline):
+        self.connection = connection
+        self.deadline = deadline
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        remaining = self.deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        self.connection.settimeout(remaining)
+        return self.connection.recv_into(buffer)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
     def setup(self):
         super().setup()
-        self.connection.settimeout(5)
+        self.rfile.close()
+        self.deadline = monotonic() + self.server.read_budget
+        self.rfile = io.BufferedReader(RequestReader(self.connection, self.deadline))
 
     def respond(self, status, body=b'', mime='application/json'):
+        self.connection.settimeout(5)
         self.send_response(status)
         self.send_header('Content-Type', mime + '; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
@@ -94,10 +117,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def local(self):
-        return self.headers.get_all('Host') == [self.server.host]
+        return not self.server.closing and self.headers.get_all('Host') == [self.server.host]
 
     def do_GET(self):
-        if not self.local():
+        if monotonic() >= self.deadline or not self.local():
             return self.respond(403)
         if self.path in ASSETS:
             name, mime = ASSETS[self.path]
@@ -122,7 +145,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(413)
         try:
             raw = self.rfile.read(int(sizes[0]))
-            if len(raw) != int(sizes[0]):
+            if self.server.closing or monotonic() >= self.deadline or len(raw) != int(sizes[0]):
                 raise ValueError
             receipt = self.server.session.submit(json.loads(raw.decode('utf8'), object_pairs_hook=unique))
         except OverflowError:
@@ -140,24 +163,42 @@ class LocalServer(ThreadingMixIn, HTTPServer):
     # Browsers may open an idle connection before fetching assets. Keep the
     # accept loop free and wait for active handlers before deleting the ledger.
     def __init__(self, address, handler):
-        self.slots = BoundedSemaphore(6)
+        self.connections = set()
+        self.closing = False
+        self.lock = Lock()
+        self.read_budget = 5
         super().__init__(address, handler)
 
     def process_request(self, request, address):
-        if not self.slots.acquire(blocking=False):
-            self.shutdown_request(request)
-            return
+        with self.lock:
+            if self.closing or len(self.connections) >= 6:
+                self.shutdown_request(request)
+                return
+            self.connections.add(request)
         try:
             super().process_request(request, address)
         except Exception:
-            self.slots.release()
+            with self.lock:
+                self.connections.discard(request)
             raise
 
     def process_request_thread(self, request, address):
         try:
             super().process_request_thread(request, address)
         finally:
-            self.slots.release()
+            with self.lock:
+                self.connections.discard(request)
+
+    def server_close(self):
+        # Wake incomplete reads before ThreadingMixIn joins the handlers.
+        with self.lock:
+            self.closing = True
+            for connection in self.connections:
+                try:
+                    connection.shutdown(socket.SHUT_RD)
+                except OSError:
+                    pass  # Handler already closed this socket.
+        super().server_close()
 
 
 def serve(root):

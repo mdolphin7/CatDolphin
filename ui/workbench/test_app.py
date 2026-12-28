@@ -1,8 +1,10 @@
 import http.client
 import json
+import socket
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 from app import CLI, serve
@@ -92,7 +94,6 @@ class LocalTest(unittest.TestCase):
         self.assertIn('42%',receipt['text'])
 
     def test_history_does_not_wait_for_idle_preconnect(self):
-        from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=1) as pool:
             idle = http.client.HTTPConnection(self.server.host, timeout=8)
             idle.connect()
@@ -102,7 +103,6 @@ class LocalTest(unittest.TestCase):
                 idle.close()
 
     def test_concurrent_retries_share_the_last_slot(self):
-        from concurrent.futures import ThreadPoolExecutor
         self.server.session.keys = {format(n, '032x') for n in range(99)}
         gate = threading.Barrier(4)
         def submit(_):
@@ -125,3 +125,45 @@ class LocalTest(unittest.TestCase):
         expected='Draft report. Observations 3. Range 0% to 100%. Latest 75%.'
         for n,text in enumerate(['周报：０％、１００％、７５％','帮我写一份周报 0%, 100%, 75%', '进度报告：\n0%\n100%\n75%', 'Report: 0 100 75'],10):
             self.assertEqual(submit(n,text,200)['text'],expected)
+
+    def test_fragmented_body_shares_header_deadline_and_releases_slot(self):
+        self.server.read_budget = 0.5
+        body = json.dumps(dict(id='b'*32, text='reply 50')).encode()
+        host = self.server.host
+        headers = (f'POST /tasks HTTP/1.0\r\nHost: {host}\r\nOrigin: http://{host}\r\n'
+                   f'Content-Type: application/json\r\nContent-Length: {len(body)}\r\n')
+        released = threading.Event()
+        original = self.server.process_request_thread
+
+        def observe(*args):
+            original(*args)
+            released.set()
+
+        with patch.object(self.server, 'process_request_thread', side_effect=observe):
+            with socket.create_connection(self.server.server_address, timeout=2) as client:
+                client.sendall(headers.encode())
+                for part in [b'\r\n', *(body[i:i+1] for i in range(12))]:
+                    if released.wait(0.1):
+                        break
+                    try:
+                        client.sendall(part)
+                    except (BrokenPipeError, ConnectionResetError):
+                        break
+                self.assertTrue(released.wait(0.2))
+                self.assertFalse(self.server.connections)
+        self.assertEqual(self.request('/runs'), [])
+
+    def test_close_wakes_incomplete_headers(self):
+        ready = threading.Event()
+        original = self.server.finish_request
+        def entered(*args):
+            ready.set()
+            return original(*args)
+        with patch.object(self.server, 'finish_request', side_effect=entered):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                with socket.create_connection(self.server.server_address, timeout=2) as client:
+                    client.sendall(b'GET /runs HTTP/1.0\r\nHost: ')
+                    self.assertTrue(ready.wait(2))
+                    self.server.shutdown()
+                    pool.submit(self.server.server_close).result(timeout=2)
+                    self.assertFalse(self.server.connections)
