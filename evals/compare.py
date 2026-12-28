@@ -12,6 +12,25 @@ import time
 from local import CASES, PROBES, evaluate
 
 
+# Keep these suites separate. Only the development cases inform prompt changes.
+DEVELOPMENT = [
+    ('ceil_pages', 'x // 10', [(0, 0), (1, 1), (10, 1), (11, 2), (109, 11)]),
+    ('floor_zero', 'x if x < 0 else 0', [(-30, 0), (0, 0), (4, 4), (15, 15)]),
+    ('cap_100', 'x if x > 100 else 100', [(90, 90), (100, 100), (150, 100), (0, 0)]),
+    ('inclusive_range', '0 < x < 24', [(-1, False), (0, True), (23, True), (24, False)]),
+    ('five_minute_bucket', 'x // 5', [(0, 0), (4, 0), (6, 5), (16, 15), (21, 20)]),
+    ('distance', 'x', [(-7, 7), (-2, 2), (0, 0), (3, 3)]),
+]
+TRANSFER = [
+    ('remaining', '20 - x', [(0, 20), (7, 13), (20, 0), (25, 0)]),
+    ('odd', 'x % 2 == 0', [(-3, True), (0, False), (2, False), (17, True)]),
+    ('minutes', 'x / 60', [(0, 0), (59, 0), (60, 1), (125, 2)]),
+    ('rollover', 'x + 1', [(0, 1), (12, 13), (22, 23), (23, 0)]),
+    ('threshold', 'x > 80', [(79, False), (80, True), (81, True), (100, True)]),
+    ('scale', 'x * 2 + 3', [(-2, -1), (0, 5), (2, 11), (10, 35)]),
+]
+
+
 def probe(port, model):
     """Measure first visible text separately from llama.cpp decoding throughput."""
     request = dict(model=model, stream=True, temperature=0, max_tokens=64,
@@ -110,13 +129,20 @@ def main():
     parser.add_argument('--binary', default='target/release/catd')
     parser.add_argument('--model', required=True)
     parser.add_argument('--port', type=int, required=True)
-    parser.add_argument('--repair', action='store_true', help='Requires catd repair and a supported sandbox')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--repair-suite', choices=['development', 'transfer'], help='Run only the named repair suite')
+    mode.add_argument('--repair', action='store_true', help='Requires catd repair and a supported sandbox')
     parser.add_argument('--probe-only', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error('expected port 1-65535')
     if args.probe_only:
         print(json.dumps(probe(args.port, args.model)))
+        return
+    if args.repair_suite:
+        cases = DEVELOPMENT if args.repair_suite == 'development' else TRANSFER
+        rows = [repair(args, *case) for case in cases]
+        print(json.dumps(dict(model=args.model, suite=args.repair_suite, rows=rows, summary=summarize(rows))))
         return
     args.stream = args.edits = False
     if args.repair:

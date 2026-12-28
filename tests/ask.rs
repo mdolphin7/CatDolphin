@@ -1296,6 +1296,12 @@ class Case(unittest.TestCase):
         if success {
             assert!(requests[1].to_string().contains("Test discovery failed"));
             assert!(requests[2].to_string().contains("2 != 3"));
+            assert!(
+                requests[2]["messages"].as_array().unwrap().last().unwrap()["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("self.assertEqual(inc(2),3) failed with")
+            );
             let result: Value = serde_json::from_slice(&out.stdout).unwrap();
             assert!(requests[3].to_string().contains("Exception during tests"));
             assert_eq!(result["attempts"], 4);
@@ -1314,6 +1320,11 @@ class Case(unittest.TestCase):
             };
             assert!(String::from_utf8_lossy(&out.stderr).contains(reason));
             assert!(requests[1].to_string().contains("Test fixture failed"));
+            assert!(
+                requests[0]
+                    .to_string()
+                    .contains("self.assertEqual(inc(2),3) failed with")
+            );
             assert!(out.stdout.is_empty());
         }
     }

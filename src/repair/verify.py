@@ -43,9 +43,13 @@ def validate(baseline, line):
                ast.Not, ast.BinOp, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv,
                ast.Mod, ast.Compare, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE,
                ast.BoolOp, ast.And, ast.Or, ast.IfExp)
-    if after.value is None or any(not isinstance(n, allowed) for n in ast.walk(after.value)):
+    if after.value is None:
         raise ValueError('unsupported expression')
     for node in ast.walk(after.value):
+        if isinstance(node, ast.Call):
+            reject(1, 'Function calls are forbidden. Rewrite the logic with arithmetic or a conditional expression.')
+        if not isinstance(node, allowed):
+            raise ValueError('unsupported expression')
         if isinstance(node, ast.Constant) and type(node.value) not in (bool, int, float):
             raise ValueError('expected numeric or boolean constant')
     if ast.dump(before) == ast.dump(after):
@@ -96,8 +100,21 @@ def names(suite):
             yield item.id()
 
 
+class Result(unittest.TestResult):
+    failed_line = None
+
+    def addFailure(self, test_case, err):
+        if not self.failures:
+            frame = err[2]
+            while frame:
+                if os.path.realpath(frame.tb_frame.f_code.co_filename) == os.path.realpath(test):
+                    self.failed_line = frame.tb_lineno
+                frame = frame.tb_next
+        super().addFailure(test_case, err)
+
+
 ids = sorted(names(suite))
-result = unittest.TestResult()
+result = Result()
 suite.run(result)
 # A failing setUpClass or setUpModule can prevent every test from starting.
 if result.errors and result.testsRun != len(ids):
@@ -115,4 +132,6 @@ if result.errors:
     report['failure'] = 'Exception during tests. Check variable names and operations.'
 elif result.failures:
     report['failure'] = result.failures[0][1].splitlines()[-1][:256]
+    if result.failed_line:
+        report['failed_line'] = result.failed_line
 os.write(output, json.dumps(report).encode())
