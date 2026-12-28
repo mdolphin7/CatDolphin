@@ -2599,6 +2599,8 @@ class Dynamic(unittest.TestCase):
                 "fixture",
                 "--port",
                 &port.to_string(),
+                "--attempts",
+                "3",
                 "--max-output-tokens",
                 &tokens.to_string(),
             ])
@@ -2635,11 +2637,16 @@ class Dynamic(unittest.TestCase):
     assert_eq!(server.join().unwrap().len(), 1);
     assert!(!out.status.success() && out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains("suite changed"));
-    for (db, tokens) in [("exhausted", 4), ("recovered", 8)] {
+    for (db, tokens) in [("exhausted", 4), ("recovered", 8), ("repeat", 12)] {
         let mut replies = vec![reply(
             json!({"line":2,"replacement":"return x if x != 23 else 0"}),
         )];
-        if tokens == 8 {
+        if tokens == 12 {
+            replies.push(reply(
+                json!({"line":2,"replacement":"    return x if x != 23 else 0"}),
+            ));
+        }
+        if tokens >= 8 {
             replies.push(reply(json!({"line":2,"replacement":"return (x + 1) % 24"})));
         }
         let (port, server) = serve(replies, root.join("clock.py"), None);
@@ -2669,7 +2676,14 @@ class Dynamic(unittest.TestCase):
                 "{}",
                 String::from_utf8_lossy(&out.stderr)
             );
-            assert_eq!(requests[1]["max_tokens"], 4);
+            assert_eq!(requests.last().unwrap()["max_tokens"], 4);
+            if tokens == 12 {
+                assert!(
+                    requests[2]
+                        .to_string()
+                        .contains("This patch already failed")
+                );
+            }
             assert!(
                 requests[1]
                     .to_string()
@@ -2678,7 +2692,10 @@ class Dynamic(unittest.TestCase):
             let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
             assert_eq!(receipt["tests"], 1);
             assert_eq!(receipt["holdout_tests"], 2);
-            assert_eq!(receipt["attempts"], 2);
+            assert_eq!(receipt["attempts"], tokens / 4);
+            assert_eq!(receipt["candidate_checks"], 2);
+            assert_eq!(receipt["holdout_checks"], 2);
+            assert_eq!(status.totals.calls, u64::from(tokens / 4));
             assert!(
                 receipt["patch"]
                     .as_str()

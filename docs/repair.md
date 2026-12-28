@@ -32,3 +32,5 @@ Optional independent validation is available with [repair --holdout](phase-18.md
 To reject a changed commit between lookup and repair, use [the optional --expect-head check](phase-18b.md).
 
 For multiple reviewed tasks in one trusted synthetic checkout, see [repair plans](phase-20.md).
+
+[Repeated patches](phase-21.md) spend a model attempt but skip duplicate sandbox work within the same run.
