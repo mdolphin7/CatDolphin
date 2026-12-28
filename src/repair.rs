@@ -93,7 +93,7 @@ impl Receipt {
 // Only host-defined codes may reach a batch report. Never forward raw errors.
 #[derive(Default)]
 struct Progress {
-    dispatched: u32,
+    outcomes: Vec<&'static str>,
     reason: &'static str,
 }
 
@@ -198,10 +198,16 @@ impl Repair {
             progress.reason = "output_budget";
             if session.has_tokens() {
                 progress.reason = "model";
-                progress.dispatched += 1;
+                // Set a default before awaiting a cancellable call.
+                progress.outcomes.push("incomplete");
             }
             let (step, text) = session.next(ledger, &messages, false).await?;
+            let outcome = progress
+                .outcomes
+                .last_mut()
+                .ok_or("unexpected model turn")?;
             if self.plan_stdin && session.unreported_calls() != 0 {
+                *outcome = "missing_usage";
                 progress.reason = "missing_usage";
                 return Err("approved repair requires complete usage".into());
             }
@@ -213,18 +219,21 @@ impl Repair {
                 .as_ref()
                 .is_some_and(|(patch, ..)| failed.contains(patch))
             {
+                *outcome = "repeated";
                 feedback = "This patch already failed. Choose a different expression that works across the full input range.".into();
             } else if let Some((patch, expected, line)) = proposal {
                 let candidate = (patch.as_str(), expected.as_str(), line);
                 progress.reason = "verification";
                 let check = project.verify(Some(candidate)).await?;
                 if check.rejected {
+                    *outcome = "rejected";
                     feedback = format!("{} {feedback}", check.failure);
                 } else {
                     if check.tests != baseline.tests || check.suite != baseline.suite {
                         return Err("test suite changed".into());
                     }
                     if !check.passed || check.failures != 0 || check.errors != 0 {
+                        *outcome = "visible_failed";
                         feedback = format!(
                             "Tests still fail: {}. Revise the original source. Try a different expression that satisfies all assertions.",
                             check.diagnostic(&project.tests)
@@ -232,9 +241,11 @@ impl Repair {
                     } else if let Some((suite, original)) = &mut holdout
                         && !suite.accepts(original, candidate).await?
                     {
+                        *outcome = "independent_failed";
                         feedback = "Independent assertions failed. Revise the general rule without special-casing examples.".into();
                     } else {
                         project.ensure_current().await?;
+                        *outcome = "verified";
                         return Ok(Receipt {
                             run_id: id,
                             base: project.base,
@@ -253,6 +264,8 @@ impl Repair {
                     }
                 }
                 failed.push(patch);
+            } else {
+                *outcome = "invalid_edit";
             }
             messages.push(json!({"role":"assistant","content":text}));
             messages.push(json!({"role":"user","content":feedback}));
