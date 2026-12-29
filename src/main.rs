@@ -129,6 +129,9 @@ enum Command {
         /// Compare rule outcomes with this full reviewed baseline commit ID.
         #[arg(long)]
         since: Option<String>,
+        /// Insert a reviewed commit between --since and HEAD. Repeat at most twice, in order.
+        #[arg(long, requires = "since")]
+        checkpoint: Vec<String>,
         /// Repeat with LEFT:lt:RIGHT, LEFT:le:RIGHT or LEFT:eq:RIGHT.
         #[arg(long, required = true)]
         rule: Vec<ask::Rule>,
@@ -341,10 +344,11 @@ fn run(cli: Cli) -> CliResult<()> {
         repo,
         lookup_head,
         since,
+        checkpoint,
         rule,
     } = &cli.command
     {
-        return ask::check_constants(repo, lookup_head, since.as_deref(), rule);
+        return ask::check_constants(repo, lookup_head, since.as_deref(), checkpoint, rule);
     }
     if let Command::Changes { repo, base } = &cli.command {
         return ask::changes(repo, base);

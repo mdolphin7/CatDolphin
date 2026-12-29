@@ -35,3 +35,5 @@ Both commits share a ten-second deadline and 64 KiB Git output budget. The comma
 Two four-rule scenarios in both Git object formats matched independent single-commit checks. Removing a protocol setting changed a persistent violation to unknown. Four additional synthetic cases covered a new violation, a fix, unchanged compliance and persistent failure.
 
 In a separate comparison, six deterministic checks took 0.67 seconds in one run. Five had changed assignments suitable for model questions. Each question included the unchanged threshold explicitly. Qwen3-4B-Instruct-2507 used 10 calls and 2,182 tokens in 3.07 seconds. It classified three changes correctly, misclassified a persistent violation and lacked citations once. Qwen3-1.7B used 10 calls and 2,201 tokens in 1.86 seconds. All five replies lacked the required citations. No manual corrections were made. The deterministic result checks only the selected numeric relations.
+
+To see temporary violations and evidence gaps between endpoints, [add reviewed checkpoints](phase-68.md).
