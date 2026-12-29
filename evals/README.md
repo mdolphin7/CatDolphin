@@ -50,3 +50,5 @@ Compare the same retries with and without [duplicate reply compaction](../docs/p
 Compare two offline controls with a [bounded handoff simulation](../docs/phase-51.md).
 
 Check for lost successes and qualification costs in the [grouping strategy experiment](../docs/phase-58.md).
+
+For composed repairs and all-in token counts per verified pair, see [two-stage workflows](../docs/phase-77.md).
