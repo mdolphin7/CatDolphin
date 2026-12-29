@@ -105,6 +105,17 @@ class ChainCitations(unittest.TestCase):
         self.assertFalse(requests)
         self.assertEqual(self.totals()['calls'], 0)
 
+    def test_later_search_can_establish_prefix_for_a_duplicate_row(self):
+        self.commit(**{'test_fee.py': 'from fee import price\n\n\n\nassert price(2) == 7\n# scale\n'})
+        lookup = json.loads(subprocess.check_output(self.cli + ['locate', 'scale', '--repo', self.root, '--callers']))
+        lines = [i for i, r in enumerate(lookup['retrieved'], 1) if (r['path'], r['line']) in
+                 [('base.py', 2), ('test_fee.py', 5)]]
+        self.assertEqual(len(lines), 2)
+        with model_server([READ, dict(action='answer', text='claim', lines=lines)]) as port:
+            out = self.ask(port, '--callers', STRICT)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(sum(r['cited'] for r in json.loads(out.stdout)['retrieved']), 2)
+
     def test_ambiguous_module_with_noncanonical_definition(self):
         requests = []
         (self.root/'src').mkdir()
