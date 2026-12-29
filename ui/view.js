@@ -95,10 +95,16 @@ function drawRecovery(batch) {
   panel.replaceChildren();
   panel.hidden = !batch;
   if (!batch) return;
-  const {immediate, recovered, repeated, recoveredAfterRepeat, groups} = batch.recovery;
+  const {immediate, recovered, repeated, recoveredAfterRepeat, unchanged, groups} = batch.recovery;
   panel.append(element('h2', 'Repair outcomes · This batch only'),
     element('p', 'Verified on first try: ' + immediate + ' · Recovered on retry: ' + recovered +
       ' · Repeated proposals: ' + repeated + ' · Recovered after a repeat: ' + recoveredAfterRepeat));
+  if (unchanged.consecutive) {
+    panel.append(element('p', 'Tasks with consecutive unchanged edits: ' + unchanged.consecutive +
+      ' · Later verified: ' + unchanged.recovered));
+    if (unchanged.only) panel.append(element('small', 'Tasks with only unchanged edits across multiple attempts: ' +
+      unchanged.only + ' · ' + unchanged.calls + ' calls · ' + number(unchanged.tokens) + ' reported tokens'));
+  }
   if (!groups.length) return;
   panel.append(element('small', 'Grouped by first unsuccessful attempt. Tokens cover the entire task. ' +
     'A successful final retry counts as a recovery. Limit counts include only tasks that failed when their budget ran out. ' +

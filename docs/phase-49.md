@@ -26,3 +26,5 @@ Two offline models ran the same four new synthetic tasks with a four-attempt lim
 Both models repeated one proposal three times after an independent failure. The larger model also recovered from a rejected edit on another task. A separate scripted case verified on the fourth attempt after two repeats. These observations do not justify cutting the retry budget.
 
 An independent calculation agreed with the viewer on 71 individually loaded reports. WebKit checks at 1,230, 375 and 320 CSS pixels covered replacement, errors, history, privacy and layout. Analysis added no model calls. The earlier conditional-expression reminder increased usage without increasing verified repairs and remains disabled.
+
+See [consecutive unchanged edits](phase-78.md) to identify tasks that spent multiple calls without changing a line.
