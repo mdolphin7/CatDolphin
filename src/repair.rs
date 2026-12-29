@@ -169,7 +169,7 @@ impl Repair {
             tokio::select! {
                 biased;
                 signal = tokio::signal::ctrl_c() => signal.map(|_| None).map_err(Into::into),
-                result = tokio::time::timeout(deadline, self.solve(ledger, id, &mut progress)) => {
+                result = tokio::time::timeout(deadline, self.solve(ledger, id, &mut progress, false)) => {
                     result.map_err(|_| "repair timed out")?.map(Some)
                 }
             }
@@ -187,6 +187,7 @@ impl Repair {
         ledger: &mut Ledger,
         id: i64,
         progress: &mut Progress,
+        reviewed_batch: bool,
     ) -> Result<Receipt<'_>> {
         progress.reason = "selection";
         let mut project = Project::load(self).await?;
@@ -265,7 +266,7 @@ impl Repair {
             let mut feedback =
                 "Invalid or unchanged edit. Replace an existing return line with a different expression. Check every assertion.".to_owned();
             let proposal = edit.and_then(|mut e| {
-                if self.verify_pair && step > 1 {
+                if reviewed_batch && holdout.is_some() && step > 1 {
                     e.restore_return();
                 }
                 project.proposal(e)

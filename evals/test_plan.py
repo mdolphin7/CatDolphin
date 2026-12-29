@@ -254,6 +254,44 @@ class PlanTest(unittest.TestCase):
         for marker in ['combined.py', 'dirty checkout', 'test_hidden_sum']:
             self.assertNotIn(marker, json.dumps(requests) + out.stdout + out.stderr)
 
+    def test_reviewed_batch_restores_only_retries_and_keeps_patches_separate(self):
+        bare = dict(line=2, replacement='0 if x == 23 else x + 1')
+        second = dict(line=2, replacement='return x + 2')
+        requests = []
+        with model_server([bare, bare, second], requests=requests) as port:
+            out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--record-experience'])
+        self.assertEqual(out.returncode, 0, out.stderr)
+        report = json.loads(out.stdout)
+        first = report['tasks'][0]
+        self.assertEqual(first['attempt_outcomes'], ['invalid_edit', 'verified'])
+        self.assertEqual(first['receipt']['holdout_checks'], 1)
+        self.assertIn('+    return 0 if x == 23 else x + 1', first['receipt']['patch'])
+        self.assertEqual((report['usage']['calls'], report['retries']), (3, 1))
+        self.assertNotIn('combined_patch', report)
+        self.assertNotIn('integration', report)
+        self.assertNotIn('private_marker', json.dumps(requests))
+        self.assertFalse(git(self.root, 'status', '--porcelain'))
+
+    def test_single_task_still_requires_return_on_retry(self):
+        bare = dict(line=2, replacement='0 if x == 23 else x + 1')
+        with model_server([{}, bare]) as port:
+            out = self.invoke(self.plan, port=port)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertFalse(out.stdout)
+
+    def test_batch_recovery_keeps_independent_checks_and_duplicate_accounting(self):
+        wrong = dict(line=2, replacement='0 if x == 23 else 1')
+        edits = [{}, wrong, wrong, dict(line=2, replacement='return (x + 1) % 24'),
+                 dict(line=2, replacement='return x + 2')]
+        with model_server(edits) as port:
+            out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--attempts', '4', '--compact-repeats'])
+        self.assertEqual(out.returncode, 0, out.stderr)
+        report = json.loads(out.stdout)
+        first = report['tasks'][0]
+        self.assertEqual(first['attempt_outcomes'], ['invalid_edit', 'independent_failed', 'repeated', 'verified'])
+        self.assertEqual(first['receipt']['holdout_checks'], 2)
+        self.assertEqual((report['usage']['calls'], report['retries'], report['compacted_retries']), (5, 3, 1))
+
     def test_pair_retry_recovers_bare_conditional_and_replays_verified_statement(self):
         _, second = self.cross_file_fixture()
         conditional = dict(line=2, replacement='0 if x == 23 else x + 1')
