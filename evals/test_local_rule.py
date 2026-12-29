@@ -202,6 +202,18 @@ class Extra(unittest.TestCase):
         self.assertIn('unique approved source/test match', out.stderr)
         self.assertEqual(self.status(), ['failed', 'failed'])
 
+    def test_shadowing_parent_modules_are_rejected_in_both_import_roots(self):
+        for name in ('policy.py', 'src/policy/__init__.py', 'src/policy.py', 'policy/__init__.py'):
+            shadow = self.repo/name
+            shadow.parent.mkdir(parents=True, exist_ok=True)
+            shadow.write_text('OTHER = 1\n')
+            self.commit()
+            out = self.invoke()
+            self.assertTrue(out.returncode and not out.stdout)
+            self.assertIn('unsupported subtraction contract', out.stderr)
+            shadow.unlink()
+        self.assertEqual(self.status(), ['failed'] * 4)
+
     def test_interrupt_at_run_start_cannot_strand_local_run(self):
         self.assertEqual(self.status(), [])
         cmd = self.cli + ['repair', 'parcel_fee', '--repo', self.repo, *self.flags]

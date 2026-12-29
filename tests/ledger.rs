@@ -752,3 +752,24 @@ fn read_only_experience_groups_interleaved_children_by_parent_in_finish_order() 
     );
     assert_eq!(reader.status().unwrap().totals.calls, 7);
 }
+
+#[test]
+fn cancellation_after_staging_commits_only_the_cancelled_finish() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = Ledger::open(tmp.path().join("ledger")).unwrap();
+    let id = db.start("local_repair", None).unwrap();
+    let outcome = db
+        .finish_cancellable(id, Outcome::Succeeded, || true)
+        .unwrap();
+    assert_eq!(outcome, Outcome::Cancelled);
+    assert_eq!(db.status().unwrap().runs[0].state, "cancelled");
+    let entries = db.events(0, 10).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(matches!(
+        entries[1].event,
+        Event::Finished {
+            outcome: Outcome::Cancelled,
+            ..
+        }
+    ));
+}

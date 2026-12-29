@@ -326,7 +326,14 @@ impl<'a> Project<'a> {
             .and_then(|s| s.split_once(" import "))
             .ok_or(mismatch)?
             .0;
-        let paths = crate::ask::module_paths(module).ok_or(mismatch)?;
+        let mut paths = crate::ask::module_paths(module).ok_or(mismatch)?.to_vec();
+        if !paths.contains(path) {
+            return Err(mismatch.into());
+        }
+        // A parent module or package can also change how the setting resolves.
+        for (end, _) in module.match_indices('.') {
+            paths.extend(crate::ask::module_paths(&module[..end]).ok_or(mismatch)?);
+        }
         let (unit, value) = setting
             .strip_suffix("\n")
             .and_then(|s| s.split_once(" = "))

@@ -260,12 +260,13 @@ impl Repair {
         if !local {
             return finish_run(ledger, id, publication)?.ok_or_else(|| "repair interrupted".into());
         }
-        let outcome = ledger.finish_deciding(id, || match publication {
-            _ if cancelled.load(Ordering::SeqCst) => Outcome::Cancelled,
+        let requested = match publication {
             Ok(Some(())) => Outcome::Succeeded,
             Ok(None) => Outcome::Cancelled,
             Err(_) => Outcome::Failed,
-        })?;
+        };
+        let outcome =
+            ledger.finish_cancellable(id, requested, || cancelled.load(Ordering::SeqCst))?;
         if outcome == Outcome::Cancelled {
             return Err("repair interrupted".into());
         }
