@@ -93,16 +93,15 @@ def measure(cli, frozen, names, cap, options, *, evidence=None, trace=None):
         raise ValueError('inconsistent batch')
     approved = {t['name']: t for t in plan['tasks']}
     usage = history['usage']
-    complete = not usage['unreported_calls'] and not usage['invalid_calls']
+    incomplete = []
     passed, costs = [], {}
     for task in tasks:
         name, receipt = task['name'], task['receipt']
         u = task['usage']
         calls = u['calls']
         costs[name] = dict(calls=calls, tokens=u['input'] + u['output'])
-        if (calls + u['unreported_calls'] != len(task['attempt_outcomes'])
-                or len(task['attempt_outcomes']) > cap or u['output'] > 1024):
-            complete = False
+        known = (not u['unreported_calls'] and not u['invalid_calls']
+                 and calls == len(task['attempt_outcomes']) <= cap and u['output'] <= 1024)
         if task['state'] == 'succeeded':
             if not (receipt and receipt['run_id'] == task['run_id'] and receipt['base'] == base
                     and all(receipt[k] == approved[name][k] for k in ('file', 'test'))
@@ -113,15 +112,20 @@ def measure(cli, frozen, names, cap, options, *, evidence=None, trace=None):
                 raise ValueError('invalid verification receipt')
             passed.append(name)
         elif not (task['state'] == 'failed' and receipt is None
-                  and task['failure_reason'] == 'attempt_budget' and calls == cap):
-            complete = False
+                  and ((task['failure_reason'] == 'attempt_budget' and calls == cap)
+                       or (task['failure_reason'] == 'output_budget' and 2 <= calls < cap and u['output'] == 1024))):
+            known = False
+        if not known:
+            incomplete.append(name)
     if (len(passed) != history['succeeded'] or len(tasks) - len(passed) != history['failed']
             or any(sum(t['usage'][key] for t in tasks) != value for key, value in usage.items())):
         raise ValueError('inconsistent successes')
-    summary = dict(attempts=cap, passed=passed, costs=costs, complete=complete,
+    summary = dict(attempts=cap, passed=passed, costs=costs, complete=not incomplete,
                    calls=usage['calls'], retries=history['retries'], invalid=usage['invalid_calls'],
                    unreported=usage['unreported_calls'], tokens=usage['input'] + usage['output'],
                    seconds=round(time.monotonic() - start, 3))
+    if incomplete:
+        summary['incomplete_tasks'] = incomplete
     for code in ('invalid_edit', 'unchanged', 'repeated'):
         summary[code] = sum(t['attempt_outcomes'].count(code) for t in tasks)
     if evidence is not None:
