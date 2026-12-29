@@ -314,16 +314,19 @@ impl<'a> Project<'a> {
         }
     }
     // Match only the complete, reviewed three-line module and one literal setting.
-    pub(super) fn subtraction(&self) -> Result<Edit> {
+    pub(super) async fn subtraction(&self) -> Result<Edit> {
         let mismatch = "unsupported subtraction contract";
         let symbol = self.spec.symbol.as_deref().ok_or(mismatch)?;
         let [(path, setting)] = self.modules.as_slice() else {
             return Err(mismatch.into());
         };
-        let module = path.strip_suffix(".py").ok_or(mismatch)?.replace('/', ".");
-        let mut imports = std::iter::once(module.as_str())
-            .chain(module.strip_prefix("src."))
-            .flat_map(|name| std::iter::once(name).chain(name.strip_suffix(".__init__")));
+        let module = self
+            .source
+            .strip_prefix("from ")
+            .and_then(|s| s.split_once(" import "))
+            .ok_or(mismatch)?
+            .0;
+        let paths = crate::ask::module_paths(module).ok_or(mismatch)?;
         let (unit, value) = setting
             .strip_suffix("\n")
             .and_then(|s| s.split_once(" = "))
@@ -339,13 +342,22 @@ impl<'a> Project<'a> {
                 != format!(
                     "Subtract {unit} from x with a minimum result of 0. Input x is a plain integer."
                 )
-            || !imports.any(|name| {
-                self.source
-                    == format!(
-                        "from {name} import {unit}\ndef {symbol}(x):\n    return x - {unit}\n"
-                    )
-            })
+            || self.source
+                != format!("from {module} import {unit}\ndef {symbol}(x):\n    return x - {unit}\n")
         {
+            return Err(mismatch.into());
+        }
+        // A package or alternate source root could shadow the reviewed setting.
+        let mut args = vec![
+            "ls-tree",
+            "--full-tree",
+            "--name-only",
+            "-z",
+            &self.base,
+            "--",
+        ];
+        args.extend(paths.iter().map(String::as_str));
+        if git(&self.spec.repo, &args).await? != format!("{path}\0") {
             return Err(mismatch.into());
         }
         Ok(Edit {

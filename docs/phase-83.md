@@ -17,6 +17,7 @@ leading zeros and an uppercase identifier starting with a letter. The entire
 source must match this three-line form with a final newline. The import, symbol
 and identifier must agree with the selected task and shared setting. The
 import may omit the source root (src) and the package initializer suffix.
+Competing module and package paths for the setting at that commit are rejected.
 
 ~~~python
 from policy.parcel_fee import DISCOUNT
@@ -29,7 +30,7 @@ zero. The CLI checks the original failure, replays the patch in isolation,
 validates the return expression and runs the visible and independent suites.
 A mismatch, failed check, timeout or changed HEAD during verification withholds
 the patch. An interruption during output can leave bytes on stdout. Discard
-all output on a nonzero exit. No edit is written to the checkout.
+all output on a nonzero exit, even after the local checks passed message. No edit is written to the checkout.
 
 A successful JSON receipt includes `local_rule` and one local attempt. The
 ledger records a `local_repair` run without model usage events. No model,

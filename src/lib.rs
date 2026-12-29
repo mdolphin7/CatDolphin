@@ -400,10 +400,22 @@ impl Ledger {
         outcome: Outcome,
         unreported_calls: Option<u32>,
     ) -> Result<()> {
+        self.finish_deciding(id, unreported_calls, || outcome)
+            .map(drop)
+    }
+
+    /// Decide the terminal state after waiting for the write lock.
+    pub fn finish_deciding(
+        &mut self,
+        id: i64,
+        unreported_calls: Option<u32>,
+        decide: impl FnOnce() -> Outcome,
+    ) -> Result<Outcome> {
         let tx = self.0.transaction_with_behavior(Immediate)?;
+        let outcome = decide();
         Self::finish_in(&tx, id, outcome, unreported_calls)?;
         tx.commit()?;
-        Ok(())
+        Ok(outcome)
     }
 
     fn finish_in(

@@ -3,7 +3,7 @@ mod batch;
 mod plan;
 mod workspace;
 use crate::{CliResult as Result, finish_run, model::Session};
-use catdolphin::Ledger;
+use catdolphin::{Ledger, Outcome};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{num::NonZeroU16, path::PathBuf, time::Duration};
@@ -124,6 +124,11 @@ struct Receipt<'a> {
 
 impl Receipt<'_> {
     fn publish(self, as_json: bool) -> Result<()> {
+        if self.local_rule.is_some() {
+            crate::output::warn(
+                "Local checks passed. Wait for a successful exit before using output.\n".into(),
+            );
+        }
         if as_json {
             return crate::publish_json(&self);
         }
@@ -181,7 +186,16 @@ impl Repair {
                 .enable_all()
                 .build()?
         };
-        let mut interrupt = rt.spawn(tokio::signal::ctrl_c());
+        // Register before creating a run, then keep the same listener through delivery.
+        let mut listener = Box::pin(tokio::signal::ctrl_c());
+        rt.block_on(async {
+            tokio::select! {
+                biased;
+                result = &mut listener => result.and(Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "repair interrupted"))),
+                _ = std::future::ready(()) => Ok(()),
+            }
+        })?;
+        let mut interrupt = rt.spawn(listener);
         let id = ledger.start(if local { "local_repair" } else { "repair" }, None)?;
         let deadline = Duration::from_secs(self.timeout_secs);
         let mut progress = Progress::default();
@@ -194,6 +208,7 @@ impl Repair {
                     match solved {
                         Err(_) if local => Err(match progress.reason {
                             "selection" => "reviewed snapshot stale or unavailable",
+                            "pair" => "check for a unique approved source/test match",
                             "contract" => "unsupported subtraction contract",
                             "visible" => "local candidate failed visible checks",
                             "hidden" => "local candidate failed independent checks",
@@ -210,12 +225,19 @@ impl Repair {
             None => result,
         }
         .and_then(|receipt| receipt.map(|r| r.publish(as_json)).transpose());
-        let publication = if local && interrupt.is_finished() {
-            Ok(None)
-        } else {
-            publication
-        };
-        finish_run(ledger, id, publication)?.ok_or_else(|| "repair interrupted".into())
+        if !local {
+            return finish_run(ledger, id, publication)?.ok_or_else(|| "repair interrupted".into());
+        }
+        let outcome = ledger.finish_deciding(id, None, || match publication {
+            _ if interrupt.is_finished() => Outcome::Cancelled,
+            Ok(Some(())) => Outcome::Succeeded,
+            Ok(None) => Outcome::Cancelled,
+            Err(_) => Outcome::Failed,
+        })?;
+        if outcome == Outcome::Cancelled {
+            return Err("repair interrupted".into());
+        }
+        publication.map(|_| ())
     }
 
     async fn solve(
@@ -228,6 +250,9 @@ impl Repair {
         progress.reason = "selection";
         let mut project = Project::load(self).await?;
         if let Some(symbol) = &self.symbol {
+            if self.local_rule.is_some() {
+                progress.reason = "pair";
+            }
             crate::ask::confirm_pair(
                 &self.repo,
                 &project.base,
@@ -237,12 +262,12 @@ impl Repair {
             )
             .await?;
         }
-        progress.reason = "contract";
-        let local_edit = self
-            .local_rule
-            .as_ref()
-            .map(|_| project.subtraction())
-            .transpose()?;
+        let local_edit = if self.local_rule.is_some() {
+            progress.reason = "contract";
+            Some(project.subtraction().await?)
+        } else {
+            None
+        };
         progress.reason = "baseline";
         let mut holdout = project.holdout().await?;
         let baseline = project.verify(None).await?;

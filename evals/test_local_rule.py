@@ -1,6 +1,8 @@
 import json
 import os
+import select
 import signal
+import sqlite3
 from pathlib import Path
 import subprocess
 import tempfile
@@ -183,7 +185,51 @@ class Extra(unittest.TestCase):
         self.assertFalse(out.stdout)
         self.assertIn('unsupported subtraction contract', out.stderr)
 
-    def test_interrupt_while_delivering_receipt_cancels_local_run(self):
+    def test_shadowing_package_and_ambiguous_test_are_rejected(self):
+        task = self.plan['tasks'][0]
+        shadow = self.repo/'policy/parcel_fee/__init__.py'
+        shadow.parent.mkdir()
+        shadow.write_text('DISCOUNT = 11j\n')
+        self.commit()
+        out = self.invoke()
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertIn('unsupported subtraction contract', out.stderr)
+        shadow.unlink()
+        (self.repo/'spec/test_other.py').write_bytes((self.repo/task['test']).read_bytes())
+        self.commit()
+        out = self.invoke()
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertIn('unique approved source/test match', out.stderr)
+        self.assertEqual(self.status(), ['failed', 'failed'])
+
+    def test_interrupt_at_run_start_cannot_strand_local_run(self):
+        self.assertEqual(self.status(), [])
+        cmd = self.cli + ['repair', 'parcel_fee', '--repo', self.repo, *self.flags]
+        with sqlite3.connect(self.repo.parent/'ledger') as db, subprocess.Popen(
+                cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
+            try:
+                child.stdin.write(json.dumps(self.plan))
+                child.stdin.close()
+                child.stdin = None
+                deadline = time.monotonic() + 5
+                while not db.execute('SELECT count(*) FROM runs').fetchone()[0]:
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.002)
+                child.send_signal(signal.SIGINT)
+                stdout, _ = child.communicate(timeout=8)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        self.assertTrue(child.returncode and not stdout)
+        self.assertEqual(self.status(), ['cancelled'])
+
+    def test_interrupt_while_delivering_or_waiting_for_finish_lock(self):
+        for phase in ('delivery', 'lock'):
+            with self.subTest(phase=phase):
+                self.interrupt_delivery(phase)
+        self.assertEqual(self.status(), ['cancelled', 'cancelled'])
+
+    def interrupt_delivery(self, phase):
         reader, writer = os.pipe()
         try:
             os.set_blocking(writer, False)
@@ -199,18 +245,26 @@ class Extra(unittest.TestCase):
                     child.stdin.write(json.dumps(self.plan))
                     child.stdin.close()
                     child.stdin = None
-                    time.sleep(1.5)
-                    self.assertIsNone(child.poll())
-                    child.send_signal(signal.SIGINT)
-                    time.sleep(.1)
-                    while size:
-                        size -= len(os.read(reader, size))
+                    self.assertTrue(select.select([child.stderr], [], [], 10)[0])
+                    self.assertIn('Local checks passed', child.stderr.readline())
+                    with sqlite3.connect(self.repo.parent/'ledger') as db:
+                        if phase == 'lock':
+                            db.execute('BEGIN IMMEDIATE')
+                        else:
+                            child.send_signal(signal.SIGINT)
+                            time.sleep(.1)
+                        while size:
+                            size -= len(os.read(reader, size))
+                        if phase == 'lock':
+                            self.assertTrue(select.select([reader], [], [], 4)[0])
+                            self.assertTrue(os.read(reader, 4096))
+                            child.send_signal(signal.SIGINT)
+                            time.sleep(.1)
                     child.communicate(timeout=6)
                 finally:
                     if child.poll() is None:
                         child.kill()
             self.assertNotEqual(child.returncode, 0)
-            self.assertEqual(self.status(), ['cancelled'])
         finally:
             os.close(reader)
             os.close(writer)

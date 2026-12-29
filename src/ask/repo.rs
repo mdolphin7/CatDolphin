@@ -363,6 +363,10 @@ fn imported_paths(row: &Row, suffix: &str) -> Option<[String; 4]> {
         .trim_end()
         .strip_prefix("from ")?
         .strip_suffix(suffix)?;
+    module_paths(module)
+}
+
+pub(crate) fn module_paths(module: &str) -> Option<[String; 4]> {
     if !module.split('.').all(identifier) {
         return None;
     }
