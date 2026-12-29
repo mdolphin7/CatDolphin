@@ -149,3 +149,65 @@ class InferFocus(unittest.TestCase):
             self.assertIn('requires Python', self.ask(port, JS, '--callers').stderr)
             self.assertEqual(self.ask(port, JS, '--focus', 'invoiceTotal').returncode, 2)
         self.assertFalse(requests)
+
+    def test_whole_identifier_distinguishes_context_and_hides_distant_substrings(self):
+        (self.repo/'cost.py').write_bytes(
+            b'inactive_seats\r\nactive_seats2\r\n$active_seats\r\nactive_seats\r\n'
+            b'active_seats_old\r\ninactive_seats + obj.active_seats(x)\r\nactive_seats$\r\n')
+        (self.repo/'noise.py').write_text('inactive_seats = 300\n')
+        (self.repo/'.hidden.py').write_text('active_seats = 400\n')
+        base = self.commit()
+        (self.repo/'cost.py').write_text('DIRTY')
+        (self.repo/'untracked.py').write_text('active_seats = 500')
+        requests = []
+        with model_server([READ, dict(ANSWER, lines=[4])] * 2, requests=requests) as port:
+            ordinary = self.ask(port, question='What is active_seats?')
+            out = self.ask(port, '--whole-identifier', question='What is active_seats?')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('noise.py', ordinary.stdout)
+        data = json.loads(out.stdout)
+        self.assertEqual(data['base'], base)
+        self.assertEqual([r['matched'] for r in data['retrieved']], [False, False, False, True, False, True, False])
+        self.assertEqual([r['line'] for r in data['retrieved'] if r['cited']], [4])
+        for marker in ['noise.py', '.hidden.py', 'DIRTY', 'untracked.py']:
+            self.assertNotIn(marker, out.stdout + json.dumps(requests[2:]))
+
+    def test_whole_identifier_git_boundaries_and_inference(self):
+        (self.repo/'other.ts').write_text('$itemPrice itemPrice$raw éitemPrice itemPrice中\n')
+        (self.repo/'app.js').write_text('function itemPrice(x) {return x;}')
+        self.commit()
+        with model_server([READ, dict(ANSWER, lines=[1])] * 2) as port:
+            inferred = self.ask(port, JS, '--whole-identifier', question='Item price?')
+            explicit = self.ask(port, '--focus', 'itemPrice', '--whole-identifier', question='Item price?')
+        self.assertEqual(inferred.returncode, 0, inferred.stderr)
+        rows = json.loads(inferred.stdout)['retrieved']
+        self.assertEqual(rows, json.loads(explicit.stdout)['retrieved'])
+        self.assertEqual({r['path'] for r in rows}, {'app.js'})
+        self.assertTrue(all(r['matched'] for r in rows))
+
+    def test_whole_identifier_rejects_invalid_terms_and_conflicting_modes(self):
+        base = self.commit()
+        requests = []
+        with model_server([], requests=requests) as port:
+            for term in ['weight', 'parcel', 'parcel.*', 'a|b', '9x', 'π', 'x' * 257, 'a b', '$name', '--help']:
+                out = self.ask(port, '--whole-identifier', '--focus=' + term)
+                self.assertNotEqual(out.returncode, 0)
+                self.assertFalse(out.stdout)
+            for flags in [('--callers',), ('--require-chain-citations',), ('--expect-head', base),
+                          ('--callers', '--require-chain-citations'),
+                          ('--changes-since', base, '--expect-head', base)]:
+                self.assertEqual(self.ask(port, '--whole-identifier', *flags).returncode, 2)
+        self.assertFalse(requests)
+
+    def test_conflicting_lookup_cannot_silently_drop_revision_guard(self):
+        base = self.commit()
+        (self.repo/'cost.py').write_text('def parcel_weight(x):\n    return x // 7\n')
+        self.commit()
+        requests = []
+        with model_server([], requests=requests) as port:
+            for flags in [(INFER,), ('--focus', 'parcel_weight'), (INFER, '--whole-identifier')]:
+                out = self.ask(port, '--expect-head', base, *flags)
+                self.assertNotEqual(out.returncode, 0)
+                self.assertIn('--expect-head', out.stderr)
+                self.assertFalse(out.stdout)
+        self.assertFalse(requests)

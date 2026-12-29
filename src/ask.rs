@@ -41,6 +41,9 @@ pub struct Ask {
     #[arg(long, value_enum, num_args = 0..=1, require_equals = true, default_missing_value = "python",
           requires = "repo", conflicts_with_all = ["focus", "changes_since"])]
     infer_focus: Option<repo::Language>,
+    /// Require a whole ASCII identifier instead of a substring in repository questions.
+    #[arg(long, requires = "repo", conflicts_with_all = ["file", "callers", "require_chain_citations", "changes_since", "expect_head"])]
+    whole_identifier: bool,
     /// Follow direct Python return wrappers to their callers and tests.
     #[arg(long, requires = "repo")]
     callers: bool,
@@ -239,15 +242,29 @@ impl Ask {
 
     pub fn execute(mut self, ledger: &mut Ledger, as_json: bool) -> Result<()> {
         self.query.validate()?;
+        // Clap can waive a requirement when another flag conflicts with it.
+        if self.expect_head.is_some() || self.changes_since.is_some() {
+            let (Some(root), Some(base), Some(tip)) =
+                (&self.repo, &self.changes_since, &self.expect_head)
+            else {
+                return Err(
+                    "--repo, --expect-head and --changes-since must be used together".into(),
+                );
+            };
+            return repo::ask_changes(root, base, tip, self.query, ledger);
+        }
         if let Some(root) = &self.repo {
-            if let (Some(base), Some(tip)) = (&self.changes_since, &self.expect_head) {
-                return repo::ask_changes(root, base, tip, self.query, ledger);
-            }
             return repo::ask(
                 root,
                 self.focus.as_deref(),
                 self.infer_focus,
-                self.callers,
+                if self.whole_identifier {
+                    repo::Mode::Whole
+                } else if self.callers {
+                    repo::Mode::Callers
+                } else {
+                    repo::Mode::Literal
+                },
                 self.require_chain_citations,
                 self.query,
                 ledger,

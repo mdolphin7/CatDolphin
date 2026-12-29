@@ -29,3 +29,5 @@ On a 126-file synthetic repository, Qwen3-4B-Instruct-2507 identified floor divi
 To follow Python wrappers to downstream tests, see [caller evidence](phase-26.md). To find candidate Python implementation and test pairs without a model, see [local candidate lookup](phase-17b.md).
 
 To ask using adjacent English words without supplying the exact Python name, try [--infer-focus](phase-59.md).
+
+To exclude longer names that contain the search term, try [whole identifier search](phase-61.md).
