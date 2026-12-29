@@ -169,21 +169,37 @@ impl Repair {
             }
             self = selected.remove(0).1;
         }
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
         let local = self.local_rule.is_some();
+        // Keep the interrupt listener running while local receipt delivery blocks.
+        let rt = if local {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()?
+        } else {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+        };
+        let mut interrupt = rt.spawn(tokio::signal::ctrl_c());
         let id = ledger.start(if local { "local_repair" } else { "repair" }, None)?;
         let deadline = Duration::from_secs(self.timeout_secs);
         let mut progress = Progress::default();
         let result: Result<Option<Receipt<'_>>> = rt.block_on(async {
             tokio::select! {
                 biased;
-                signal = tokio::signal::ctrl_c() => signal.map(|_| None).map_err(Into::into),
+                signal = &mut interrupt => { signal??; Ok(None) },
                 result = tokio::time::timeout(deadline, self.solve(ledger, id, &mut progress, false)) => {
                     let solved = result.map_err(|_| "repair timed out")?;
                     match solved {
-                        Err(_) if local => Err("local repair did not verify".into()),
+                        Err(_) if local => Err(match progress.reason {
+                            "selection" => "reviewed snapshot stale or unavailable",
+                            "contract" => "unsupported subtraction contract",
+                            "visible" => "local candidate failed visible checks",
+                            "hidden" => "local candidate failed independent checks",
+                            "revision" => "HEAD changed or unavailable during verification",
+                            _ => "local baseline did not verify",
+                        }.into()),
                         other => other.map(Some),
                     }
                 }
@@ -194,6 +210,11 @@ impl Repair {
             None => result,
         }
         .and_then(|receipt| receipt.map(|r| r.publish(as_json)).transpose());
+        let publication = if local && interrupt.is_finished() {
+            Ok(None)
+        } else {
+            publication
+        };
         finish_run(ledger, id, publication)?.ok_or_else(|| "repair interrupted".into())
     }
 
@@ -216,6 +237,7 @@ impl Repair {
             )
             .await?;
         }
+        progress.reason = "contract";
         let local_edit = self
             .local_rule
             .as_ref()
@@ -235,13 +257,17 @@ impl Repair {
         }
         if let Some(edit) = local_edit {
             let (suite, original) = holdout.as_mut().ok_or("missing independent suite")?;
+            progress.reason = "visible";
             let (patch, expected, line) = project.proposal(edit)?;
             let candidate = (patch.as_str(), expected.as_str(), line);
-            if !project.accepts(&baseline, candidate).await?
-                || !suite.accepts(original, candidate).await?
-            {
+            if !project.accepts(&baseline, candidate).await? {
                 return Err("local candidate failed".into());
             }
+            progress.reason = "hidden";
+            if !suite.accepts(original, candidate).await? {
+                return Err("local candidate failed".into());
+            }
+            progress.reason = "revision";
             project.ensure_current().await?;
             return Ok(Receipt {
                 replay: None,

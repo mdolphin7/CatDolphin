@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import tempfile
@@ -19,6 +20,8 @@ class LocalRuleTest(unittest.TestCase):
         self.repo.mkdir()
         self.cli = [os.environ['CATD_REPAIR_BINARY'], '--json', '--db', root/'ledger']
         self.plan = retry.fixture(self.repo, reuse.HELD + reuse.NEGATIVE)
+        for task in self.plan['tasks']:
+            task['goal'] += ' Input x is a plain integer.'
         self.flags = ['--plan-stdin', '--local-rule', 'subtract-floor-zero']
 
     def invoke(self, name='parcel_fee', extra=()):
@@ -61,17 +64,20 @@ class LocalRuleTest(unittest.TestCase):
             out = self.invoke(name)
             self.assertNotEqual(out.returncode, 0)
             self.assertFalse(out.stdout)
+            self.assertIn('unsupported subtraction contract', out.stderr)
         for task in self.plan['tasks'][2:]:
             unit = task['goal'].split()[1]
-            task['goal'] = f'Subtract {unit} from x with a minimum result of 0.'
+            task['goal'] = f'Subtract {unit} from x with a minimum result of 0. Input x is a plain integer.'
             out = self.invoke(task['name'])
             self.assertNotEqual(out.returncode, 0)
             self.assertFalse(out.stdout)
-            self.assertNotIn('independent', out.stderr)
+            self.assertIn('visible checks' if task['name'] == 'floor_fee' else 'independent checks', out.stderr)
+            self.assertNotIn('test_invisible', out.stderr)
         self.plan['base'] = '0' * len(self.plan['base'])
         out = self.invoke()
         self.assertNotEqual(out.returncode, 0)
         self.assertFalse(out.stdout)
+        self.assertIn('snapshot stale', out.stderr)
         self.assertEqual(self.status(), ['failed'] * 5)
         self.assertFalse(retry.git(self.repo, 'status', '--porcelain'))
 
@@ -153,9 +159,58 @@ class LocalRuleTest(unittest.TestCase):
                     self.fail('independent candidate was not staged')
                 (self.repo/'marker.txt').write_text('new commit')
                 self.commit()
-                stdout, _ = child.communicate(timeout=10)
+                stdout, stderr = child.communicate(timeout=10)
             finally:
                 if child.poll() is None:
                     child.kill()
         self.assertTrue(child.returncode and not stdout)
+        self.assertIn('HEAD changed', stderr)
         self.assertEqual(self.status(), ['failed'])
+
+    def test_no_ordering_assumption_for_subtraction_only_inputs(self):
+        task = self.plan['tasks'][0]
+        task['goal'] = 'Subtract DISCOUNT from x with a minimum result of 0.'
+        visible = self.repo/task['test']
+        visible.write_text(visible.read_text() + '''
+class Amount:
+    def __sub__(self, value): return 13 - value
+class Extra(unittest.TestCase):
+    def test_amount(self): self.assertEqual(parcel_fee(Amount()), 2)
+''')
+        self.commit()
+        out = self.invoke()
+        self.assertNotEqual(out.returncode, 0)
+        self.assertFalse(out.stdout)
+        self.assertIn('unsupported subtraction contract', out.stderr)
+
+    def test_interrupt_while_delivering_receipt_cancels_local_run(self):
+        reader, writer = os.pipe()
+        try:
+            os.set_blocking(writer, False)
+            size = 0
+            try:
+                while True:
+                    size += os.write(writer, b'x' * 4096)
+            except BlockingIOError:
+                os.set_blocking(writer, True)
+            cmd = self.cli + ['repair', 'parcel_fee', '--repo', self.repo, *self.flags]
+            with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=writer, stderr=subprocess.PIPE, text=True) as child:
+                try:
+                    child.stdin.write(json.dumps(self.plan))
+                    child.stdin.close()
+                    child.stdin = None
+                    time.sleep(1.5)
+                    self.assertIsNone(child.poll())
+                    child.send_signal(signal.SIGINT)
+                    time.sleep(.1)
+                    while size:
+                        size -= len(os.read(reader, size))
+                    child.communicate(timeout=6)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+            self.assertNotEqual(child.returncode, 0)
+            self.assertEqual(self.status(), ['cancelled'])
+        finally:
+            os.close(reader)
+            os.close(writer)

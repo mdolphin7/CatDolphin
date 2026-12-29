@@ -335,7 +335,10 @@ impl<'a> Project<'a> {
             || value.is_empty()
             || value.starts_with('0')
             || !value.bytes().all(|c| c.is_ascii_digit())
-            || self.spec.goal != format!("Subtract {unit} from x with a minimum result of 0.")
+            || self.spec.goal
+                != format!(
+                    "Subtract {unit} from x with a minimum result of 0. Input x is a plain integer."
+                )
             || !imports.any(|name| {
                 self.source
                     == format!(

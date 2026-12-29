@@ -10,8 +10,8 @@ catd --json repair parcel_fee --plan-stdin --local-rule subtract-floor-zero \
   --repo /absolute/path/to/fixture --timeout-secs 45 < reviewed.json
 ~~~
 
-The task goal must be exactly `Subtract DISCOUNT from x with a minimum result of 0.`
-for the example below. The single shared module `policy/parcel_fee.py` must contain
+The task goal must be exactly `Subtract DISCOUNT from x with a minimum result of 0. Input x is a plain integer.`
+for the example below. The operator must confirm the input type before choosing this rule. The single shared module `policy/parcel_fee.py` must contain
 only `DISCOUNT = 11` followed by a newline. Use a positive decimal integer without
 leading zeros and an uppercase identifier starting with a letter. The entire
 source must match this three-line form with a final newline. The import, symbol
@@ -27,8 +27,9 @@ def parcel_fee(x):
 The candidate returns the difference when x exceeds the allowance, otherwise
 zero. The CLI checks the original failure, replays the patch in isolation,
 validates the return expression and runs the visible and independent suites.
-A mismatch, failed check, interruption, timeout or changed HEAD withholds the
-patch. Check exit status before using stdout. No edit is written to the checkout.
+A mismatch, failed check, timeout or changed HEAD during verification withholds
+the patch. An interruption during output can leave bytes on stdout. Discard
+all output on a nonzero exit. No edit is written to the checkout.
 
 A successful JSON receipt includes `local_rule` and one local attempt. The
 ledger records a `local_repair` run without model usage events. No model,
@@ -46,10 +47,10 @@ additional patch application check without applying changes.
 
 | Route | Verified | Model calls | Reported model tokens | Seconds |
 | --- | --- | --- | --- | --- |
-| Qwen3 4B Instruct 2507 | 8/8 | 16 | 4,258 | 13.87 |
-| Local, same inputs | 8/8 | 0 | 0 | 5.49 |
-| Qwen3 1.7B | 8/8 | 16 | 4,330 | 9.01 |
-| Local, same inputs | 8/8 | 0 | 0 | 6.01 |
+| Qwen3 4B Instruct 2507 | 8/8 | 16 | 4,370 | 11.51 |
+| Local, same inputs | 8/8 | 0 | 0 | 5.12 |
+| Qwen3 1.7B | 8/8 | 16 | 4,442 | 9.18 |
+| Local, same inputs | 8/8 | 0 | 0 | 5.78 |
 
 These are hand-selected matching tasks. Qualification and automatic routing
 are outside this comparison. A conflicting private requirement rejected the
