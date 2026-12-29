@@ -81,7 +81,7 @@ impl Edit {
     fn restore_return(&mut self) {
         let text = self.replacement.trim_start();
         if text.len() <= 512 - "return ".len()
-            && !text.starts_with("return")
+            && !workspace::is_return(text)
             && text
                 .split_once(" if ")
                 .is_some_and(|(_, tail)| tail.contains(" else "))
@@ -377,6 +377,10 @@ mod tests {
         };
         let expression = "x if x >= 0 else 0";
         assert_eq!(restore(expression), "return x if x >= 0 else 0");
+        assert_eq!(
+            restore("return_value if return_value >= 0 else 0"),
+            "return return_value if return_value >= 0 else 0"
+        );
         for input in [
             "return(x if x else 0)",
             "x + 1",
