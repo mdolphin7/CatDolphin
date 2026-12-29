@@ -265,8 +265,17 @@ impl Repair {
             Ok(None) => Outcome::Cancelled,
             Err(_) => Outcome::Failed,
         };
-        let outcome =
-            ledger.finish_cancellable(id, requested, || cancelled.load(Ordering::SeqCst))?;
+        let mut finish =
+            || ledger.finish_cancellable(id, requested, || cancelled.load(Ordering::SeqCst));
+        let outcome = match finish() {
+            Err(catdolphin::Error::Db(e)) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => {
+                finish().map_err(|_| {
+                    let state = if cancelled.load(Ordering::SeqCst) { "cancelled" } else { "failed" };
+                    format!("could not finalize local run {id}. Discard output. If still running, use catd finish {id} {state} with the same --db")
+                })?
+            }
+            result => result?,
+        };
         if outcome == Outcome::Cancelled {
             return Err("repair interrupted".into());
         }

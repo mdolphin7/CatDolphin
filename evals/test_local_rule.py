@@ -265,7 +265,7 @@ class Extra(unittest.TestCase):
                     with sqlite3.connect(self.repo.parent/'ledger') as db:
                         if phase == 'lock':
                             db.execute('BEGIN IMMEDIATE')
-                        elif phase == 'reader':
+                        elif phase in ('reader', 'exhausted'):
                             db.execute('BEGIN')
                             self.assertEqual(db.execute("SELECT count(*) FROM runs WHERE state='running'").fetchone()[0], 1)
                         else:
@@ -277,7 +277,12 @@ class Extra(unittest.TestCase):
                             self.assertTrue(select.select([reader], [], [], 4)[0])
                             self.assertTrue(os.read(reader, 4096))
                             child.send_signal(signal.SIGINT)
-                            time.sleep(.1)
+                            if phase == 'exhausted':
+                                _, error = child.communicate(timeout=14)
+                                self.assertNotEqual(child.returncode, 0)
+                                self.assertIn('catd finish 1 cancelled', error)
+                                return
+                            time.sleep(5.4 if phase == 'reader' else .1)
                     child.communicate(timeout=6)
                 finally:
                     if child.poll() is None:
@@ -381,3 +386,22 @@ class Private(unittest.TestCase):
             self.assertTrue(out.returncode and not out.stdout)
             self.assertIn('local baseline did not verify', out.stderr)
         self.assertEqual(self.status(), ['failed', 'failed'])
+
+    def test_persistent_lock_gives_recovery_command(self):
+        self.interrupt_delivery('exhausted')
+        subprocess.check_output(self.cli + ['finish', '1', 'cancelled'], timeout=5)
+        self.assertEqual(self.status(), ['cancelled'])
+
+    def test_suite_directories_cannot_shadow_reviewed_import(self):
+        task = self.plan['tasks'][0]
+        for suite in ('test', 'holdout'):
+            for name in ('policy.py', 'policy/parcel_fee.py', 'policy/parcel_fee/__init__.py'):
+                shadow = (self.repo/task[suite]).parent/name
+                shadow.parent.mkdir(parents=True, exist_ok=True)
+                shadow.write_text('DISCOUNT = 12\n')
+                self.commit()
+                out = self.invoke()
+                self.assertTrue(out.returncode and not out.stdout)
+                self.assertIn('unsupported subtraction contract', out.stderr)
+                shadow.unlink()
+        self.assertEqual(self.status(), ['failed'] * 6)

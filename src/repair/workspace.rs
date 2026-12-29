@@ -334,6 +334,15 @@ impl<'a> Project<'a> {
         for (end, _) in module.match_indices('.') {
             paths.extend(crate::ask::module_paths(&module[..end]).ok_or(mismatch)?);
         }
+        // unittest discovery also prepends each suite's directory to sys.path.
+        let roots = paths.len();
+        for test in [&self.test, self.spec.holdout.as_ref().ok_or(mismatch)?] {
+            if let Some((dir, _)) = test.rsplit_once('/') {
+                for i in (0..roots).step_by(2) {
+                    paths.push(format!("{dir}/{}", paths[i]));
+                }
+            }
+        }
         let (unit, value) = setting
             .strip_suffix("\n")
             .and_then(|s| s.split_once(" = "))
