@@ -308,3 +308,60 @@ fn change_questions_require_two_explicit_pins() {
     let db = catdolphin::Ledger::open(r.join("ledger")).unwrap();
     assert!(db.status().unwrap().runs.is_empty());
 }
+
+#[test]
+fn constant_rules_detect_drift_and_report_only_the_selected_settings() {
+    let dir = repo();
+    let root = dir.path();
+    fs::write(root.join("server.py"), "LIMIT = 16\nPRIVATE = 123456\n").unwrap();
+    fs::write(
+        root.join("app.ts"),
+        "export const jobs = 16;\nexport const min = 2;\n",
+    )
+    .unwrap();
+    let first = commit(root);
+    let run = |base: &str| {
+        Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", "unused")
+            .args([
+                "check-constants",
+                "--repo",
+                ".",
+                "--lookup-head",
+                base,
+                "--rule",
+                "jobs:le:LIMIT",
+                "--rule",
+                "min:lt:jobs",
+            ])
+            .output()
+            .unwrap()
+    };
+    fs::write(root.join("server.py"), "LIMIT = 8\n").unwrap();
+    let out = run(&first);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("PRIVATE"));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["satisfied"], 2);
+    assert_eq!(report["settings"]["LIMIT"]["value"], 16);
+    let second = commit(root);
+    let stale = run(&first);
+    assert!(!stale.status.success() && stale.stdout.is_empty());
+    let out = run(&second);
+    assert!(!out.status.success());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["violated"], 1);
+    assert_eq!(report["satisfied"], 1);
+    fs::write(root.join("server.py"), "LIMIT = 4 + 4\n").unwrap();
+    let out = run(&commit(root));
+    assert!(!out.status.success());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["unknown"], 1);
+    assert_eq!(report["satisfied"], 1);
+    assert!(!root.join("unused").exists());
+}

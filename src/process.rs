@@ -8,6 +8,22 @@ pub(crate) async fn capture(cmd: &mut Command, root: &Path, limit: usize) -> Res
 }
 
 pub(crate) async fn capture_bytes(cmd: &mut Command, root: &Path, limit: usize) -> Result<Vec<u8>> {
+    bounded_output(cmd, root, limit, false).await
+}
+
+// git grep exits 1 with empty stdout when no lines matched.
+pub(crate) async fn grep_output(cmd: &mut Command, root: &Path, limit: usize) -> Result<String> {
+    Ok(String::from_utf8(
+        bounded_output(cmd, root, limit, true).await?,
+    )?)
+}
+
+async fn bounded_output(
+    cmd: &mut Command,
+    root: &Path,
+    limit: usize,
+    allow_no_match: bool,
+) -> Result<Vec<u8>> {
     cmd.env_clear();
     if let Some(parent) = root.canonicalize()?.parent() {
         cmd.env("GIT_CEILING_DIRECTORIES", parent);
@@ -35,7 +51,8 @@ pub(crate) async fn capture_bytes(cmd: &mut Command, root: &Path, limit: usize) 
     if data.len() > limit {
         return Err("process output too large".into());
     }
-    if !child.wait().await?.success() {
+    let status = child.wait().await?;
+    if !(status.success() || (allow_no_match && status.code() == Some(1) && data.is_empty())) {
         return Err("Git or isolated test runner failed".into());
     }
     Ok(data)

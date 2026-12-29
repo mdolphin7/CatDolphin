@@ -1,6 +1,8 @@
 //! Bounded local Q&A. The model sees numbered excerpts and cannot choose paths.
 mod repo;
-pub(crate) use repo::{IntegerMode, LookupOptions, changes, confirm_pair, identifier, locate};
+pub(crate) use repo::{
+    IntegerMode, LookupOptions, Rule, changes, check_constants, confirm_pair, identifier, locate,
+};
 mod snapshot;
 mod source;
 use crate::{CliResult as Result, finish_run, model::Session};
