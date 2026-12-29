@@ -353,3 +353,31 @@ class Private(unittest.TestCase):
         self.assertTrue(out.returncode and not out.stdout)
         self.assertIn('local baseline did not verify', out.stderr)
         self.assertEqual(self.status(), ['failed'])
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Linux sandbox limits new threads')
+    def test_raw_thread_alias_is_not_a_single_threaded_suite(self):
+        visible = self.repo/self.plan['tasks'][0]['test']
+        visible.write_text(visible.read_text() + '''
+    def test_worker(self):
+        import _thread, threading
+        done = threading.Event()
+        _thread.start_new(done.set, ())
+        self.assertTrue(done.wait(2))
+''')
+        self.commit()
+        out = self.invoke()
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertIn('local baseline did not verify', out.stderr)
+        self.assertEqual(self.status(), ['failed'])
+
+    def test_local_suites_cannot_temporarily_change_profiling(self):
+        visible = self.repo/self.plan['tasks'][0]['test']
+        original = visible.read_text()
+        for extra in ['import sys; sys.setprofile(sys.getprofile())',
+                      '    def test_profile(self): import sys; sys.setprofile(sys.getprofile())']:
+            visible.write_text(original + extra + '\n')
+            self.commit()
+            out = self.invoke()
+            self.assertTrue(out.returncode and not out.stdout)
+            self.assertIn('local baseline did not verify', out.stderr)
+        self.assertEqual(self.status(), ['failed', 'failed'])

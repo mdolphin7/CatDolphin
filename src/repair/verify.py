@@ -170,11 +170,18 @@ if local_rule:
     policy_path = os.path.realpath(setting)
     valid = True
     seen = False
+    starters = tuple(getattr(_thread, name) for name in ('start_new', 'start_new_thread', 'start_joinable_thread')
+                     if hasattr(_thread, name))
+
+    def audit(event, args):
+        global valid
+        if event == 'sys.setprofile' or event.startswith('_thread.start_'):
+            valid = False
 
     def observe(frame, event, arg):
         global seen, valid
         # Only single-threaded suites can supply evidence for a local rule.
-        if event == 'c_call' and arg is _thread.start_new_thread:
+        if event == 'c_call' and any(arg is starter for starter in starters):
             valid = False
         if event != 'call' or frame.f_code.co_name != symbol or os.path.realpath(frame.f_code.co_filename) != source_path:
             return
@@ -194,6 +201,8 @@ if local_rule:
         sys.exit(2)
     threading.setprofile(reject_worker)
     sys.setprofile(observe)
+    # Install after our own registration. Any change before the verdict invalidates it.
+    sys.addaudithook(audit)
 
 del baseline, changed
 sys.path[:0] = ['src', '.']
