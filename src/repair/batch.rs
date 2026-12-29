@@ -159,6 +159,15 @@ fn overlaps(edits: &[(&str, &str, usize)]) -> Vec<serde_json::Value> {
     warnings
 }
 
+fn task_budget(seconds: u64, preflight: bool, index: usize, elapsed: Duration) -> Duration {
+    let limit = Duration::from_secs(seconds);
+    if preflight && index == 0 {
+        limit.saturating_sub(elapsed)
+    } else {
+        limit
+    }
+}
+
 async fn run(
     ledger: &mut Ledger,
     parent: i64,
@@ -188,10 +197,12 @@ async fn run(
     for (name, spec) in tasks {
         let start = Instant::now();
         let id = ledger.start("repair", Some(parent))?;
-        let mut budget = Duration::from_secs(spec.timeout_secs);
-        if first.preflight_integration && ids.is_empty() {
-            budget = budget.saturating_sub(started.elapsed());
-        }
+        let budget = task_budget(
+            spec.timeout_secs,
+            first.preflight_integration,
+            ids.len(),
+            started.elapsed(),
+        );
         let mut progress = super::Progress::default();
         let result = tokio::select! {
             biased;
@@ -356,6 +367,18 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_first_task_pays_for_preflight() {
+        let elapsed = Duration::from_millis(750);
+        assert_eq!(task_budget(1, true, 0, elapsed), Duration::from_millis(250));
+        assert_eq!(task_budget(1, true, 1, elapsed), Duration::from_secs(1));
+        assert_eq!(task_budget(1, false, 0, elapsed), Duration::from_secs(1));
+        assert_eq!(
+            task_budget(1, true, 0, Duration::from_secs(2)),
+            Duration::ZERO
+        );
+    }
 
     #[test]
     fn only_changes_inside_another_hunk_warn_in_selection_order() {

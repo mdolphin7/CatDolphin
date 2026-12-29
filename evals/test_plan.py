@@ -169,6 +169,53 @@ class PlanTest(unittest.TestCase):
         self.plan['base'] = self.commit()
         return [dict(line=2, replacement='return (x + 1) % 24'), dict(line=2, replacement='return x + 2')]
 
+    def test_preflight_timeout_and_interrupt_finish_only_the_parent(self):
+        self.cross_file_fixture()
+        # Hold Git's first read open in this disposable fixture only.
+        config = self.root/'.git/config'
+        config.rename(config.with_suffix('.original'))
+        os.mkfifo(config)
+        requests = []
+        with model_server([], requests=requests) as port:
+            for cancel in (False, True):
+                cmd = self.cli + ['repair', 'hour', '--also', 'step', '--verify-pair', '--preflight-integration',
+                                  '--repo', self.root, '--plan-stdin', '--model', 'fixture', '--port', str(port),
+                                  '--timeout-secs', '10' if cancel else '1']
+                with subprocess.Popen(cmd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE) as child:
+                    child.stdin.write(json.dumps(self.plan))
+                    child.stdin.close()
+                    child.stdin = None
+                    try:
+                        if cancel:
+                            deadline = time.monotonic() + 4
+                            while True:
+                                try:
+                                    writer = os.open(config, os.O_WRONLY | os.O_NONBLOCK)
+                                    break
+                                except OSError:
+                                    if time.monotonic() >= deadline:
+                                        raise
+                                    time.sleep(.01)
+                            try:
+                                child.send_signal(signal.SIGINT)
+                                stdout, stderr = child.communicate(timeout=4)
+                            finally:
+                                os.close(writer)
+                        else:
+                            stdout, stderr = child.communicate(timeout=5)
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                self.assertNotEqual(child.returncode, 0)
+                self.assertFalse(stdout)
+                self.assertIn('interrupted' if cancel else 'preflight timed out', stderr)
+                status = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+                self.assertEqual(status['active'], 0)
+                self.assertEqual(status['totals']['calls'], 0)
+                self.assertEqual([r['state'] for r in status['runs']], ['failed', 'cancelled'] if cancel else ['failed'])
+        self.assertFalse(requests)
+
     def test_preflight_requires_explicit_cross_file_pair(self):
         self.pair_fixture()
         for flags in [[], ['--also', 'step'], ['--also', 'step', '--verify-pair']]:
