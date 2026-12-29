@@ -35,3 +35,5 @@ The [paired preview](phase-63.md) gains an **integer_comparison** object. Its **
 Eight earlier synthetic pairs gave the expected order in both directions. The check also rejected eight unsupported numeric or duplicate definitions and five uncertain contexts including strings, decorators and rebindings.
 
 On four additional projects the literal check returned all four expected orders without manual correction or inference. Separate paired questions on the same commits used eight calls and 1,829 tokens with Qwen3-4B-Instruct-2507. It got three orders right but described 2,048 as less than 1,024. Qwen3-1.7B used eight calls and 1,812 tokens. The citation guard withheld all four replies. The literal comparisons took 0.27 and 0.25 seconds in the two runs. The corresponding model questions took 3.24 and 1.59 seconds. These measurements cover only the small fixtures above.
+
+For files containing several assignments, use [constant comparison](phase-65.md).
