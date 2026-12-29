@@ -2,7 +2,7 @@
 pub mod delegation;
 mod experience;
 mod memory;
-pub use experience::{RepairHistory, RepairSummary, RetryLimit};
+pub use experience::{RepairBreakdown, RepairHistory, RepairSummary, RetryLimit};
 pub mod queue;
 pub mod skill;
 pub mod worker;
@@ -94,6 +94,23 @@ pub struct Totals {
     pub known_cost_microusd: u64,
     pub unpriced_calls: u64,
 }
+impl Totals {
+    fn include(&mut self, u: &Self) -> Result<()> {
+        self.calls += u.calls;
+        self.unreported_calls += u.unreported_calls;
+        self.invalid_calls += u.invalid_calls;
+        self.input += u.input;
+        self.output += u.output;
+        self.cached += u.cached;
+        self.known_cost_microusd = self
+            .known_cost_microusd
+            .checked_add(u.known_cost_microusd)
+            .ok_or(Error::Invalid("cost total overflow"))?;
+        self.unpriced_calls += u.unpriced_calls;
+        Ok(())
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct Run {
     pub id: i64,
@@ -236,18 +253,36 @@ impl Ledger {
     }
 
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
+        Self::open_mode(path.as_ref(), false)
+    }
+
+    /// Inspect an existing ledger without creating or upgrading it.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_mode(path.as_ref(), true)
+    }
+
+    fn open_mode(path: &Path, read_only: bool) -> Result<Self> {
         Self::validate_path(path)?;
-        let mut db = Connection::open(path)?;
+        let mut db = if read_only {
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
+        } else {
+            Connection::open(path)?
+        };
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
-        let tx = db.transaction_with_behavior(Immediate)?;
+        let tx = if read_only {
+            db.transaction()?
+        } else {
+            db.transaction_with_behavior(Immediate)?
+        };
         let app_id = tx.pragma_query_value(None, "application_id", |row| row.get::<_, i64>(0))?;
         if app_id != 0 && app_id != APPLICATION_ID {
             return Err(Error::Invalid("database belongs to another application"));
         }
         match version(&tx)? {
-            0 if app_id == 0 && definitions(&tx)?.is_empty() => tx.execute_batch(SCHEMA)?,
+            0 if !read_only && app_id == 0 && definitions(&tx)?.is_empty() => {
+                tx.execute_batch(SCHEMA)?
+            }
             0 => {
                 return Err(Error::Invalid(
                     "refusing to initialize a nonempty or marked database",
@@ -257,7 +292,7 @@ impl Ledger {
             v @ (3..=7) if app_id == APPLICATION_ID => validate_schema(&tx, v)?,
             v => return Err(Error::Version(v)),
         }
-        if app_id == 0 {
+        if !read_only && app_id == 0 {
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         }
         tx.commit()?;
@@ -515,18 +550,7 @@ impl Ledger {
             }
             let u = &run.usage;
             s.runs_without_usage += usize::from(u.calls == 0);
-            s.totals.calls += u.calls;
-            s.totals.unreported_calls += u.unreported_calls;
-            s.totals.invalid_calls += u.invalid_calls;
-            s.totals.input += u.input;
-            s.totals.output += u.output;
-            s.totals.cached += u.cached;
-            s.totals.known_cost_microusd = s
-                .totals
-                .known_cost_microusd
-                .checked_add(u.known_cost_microusd)
-                .ok_or(Error::Invalid("cost total overflow"))?;
-            s.totals.unpriced_calls += u.unpriced_calls;
+            s.totals.include(u)?;
             s.runs.push(run);
         }
         Ok(s)

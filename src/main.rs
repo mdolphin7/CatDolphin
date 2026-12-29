@@ -156,6 +156,9 @@ enum Command {
         /// Replay lower per-task attempt limits using existing ledger events.
         #[arg(long, conflicts_with = "clear")]
         retry_limits: bool,
+        /// Include a summary for each recorded batch, newest completed first.
+        #[arg(long, conflicts_with = "clear")]
+        by_batch: bool,
     },
     /// Put a note from stdin, get its value or forget it in one project.
     Memory {
@@ -374,6 +377,17 @@ fn run(cli: Cli) -> CliResult<()> {
             .ok_or("no data directory, use --db")?
             .join("catdolphin/ledger.sqlite3"),
     };
+    if let Command::Experience {
+        repo,
+        by_batch: true,
+        retry_limits,
+        clear: false,
+    } = &cli.command
+    {
+        let history = catdolphin::RepairHistory::new(repo)?;
+        let ledger = Ledger::open_read_only(&path)?;
+        return publish_json(&history.by_batch(&ledger, *retry_limits)?);
+    }
     Ledger::validate_path(&path)?;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         let mut builder = std::fs::DirBuilder::new();
@@ -406,6 +420,7 @@ fn run(cli: Cli) -> CliResult<()> {
             repo,
             clear,
             retry_limits,
+            ..
         } => {
             let history = catdolphin::RepairHistory::new(&repo)?;
             if clear {

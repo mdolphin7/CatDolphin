@@ -942,6 +942,14 @@ class PlanTest(unittest.TestCase):
         return json.loads(subprocess.check_output(
             self.cli + ['experience', '--repo', self.root, *options], timeout=5))
 
+    def test_by_batch_never_initializes_a_missing_ledger(self):
+        path = self.root.parent/'missing'/'ledger'
+        out = subprocess.run([self.cli[0], '--db', path, 'experience', '--repo', self.root, '--by-batch'],
+                             capture_output=True, timeout=5)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertFalse(out.stdout)
+        self.assertFalse(path.parent.exists())
+
     def test_experience_only_tracks_delivered_opted_in_batches(self):
         self.assertNotEqual(self.invoke(self.plan, extra=['--record-experience']).returncode, 0)
         hour = dict(line=2, replacement='return (x + 1) % 24')
@@ -968,7 +976,29 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(history['usage']['calls'], 4)
         self.assertEqual(history['usage']['unreported_calls'], 2)
         self.assertEqual(history['failed'], 3)
+        self.assertNotIn('by_batch', history)
+        detail = self.experience('--by-batch')
+        rows = detail.pop('by_batch')
+        self.assertEqual(detail, history)
+        self.assertEqual([row['batches'] for row in rows], [[i] for i in history['batches']])
+        self.assertEqual(rows[0]['usage'], json.loads(out.stdout)['usage'])
+        self.assertEqual(rows[1]['usage'], report['usage'])
+        for field in ('succeeded', 'failed', 'failed_without_call', 'retries',
+                      'recovered_after_retry', 'failed_after_retry'):
+            self.assertEqual(sum(row[field] for row in rows), history[field])
+        for field, total in history['usage'].items():
+            self.assertEqual(sum(row['usage'][field] for row in rows), total)
+        for marker in ('hour', 'step', 'fixture', 'patch', 'private_marker', 'return ', str(self.root)):
+            self.assertNotIn(marker, json.dumps(rows))
+        replay = self.experience('--by-batch', '--retry-limits')
+        self.assertEqual(replay.pop('by_batch'), rows)
+        self.assertEqual(replay, self.experience('--retry-limits'))
+        denied = subprocess.run(self.cli + ['experience', '--repo', self.root, '--by-batch', '--clear'],
+                                capture_output=True, timeout=5)
+        self.assertEqual(denied.returncode, 2)
+        self.assertEqual(self.experience(), history)
         self.assertTrue(self.experience('--clear')['deleted'])
+        self.assertEqual(self.experience('--by-batch')['by_batch'], [])
         self.assertFalse(self.experience()['batches'])
         ledger = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
         self.assertEqual(ledger['totals']['calls'], 6)

@@ -23,6 +23,39 @@ pub struct RepairSummary {
     pub retry_limits: Option<Vec<RetryLimit>>,
 }
 
+/// The same validated window plus one single-batch summary per parent, newest first.
+#[derive(Serialize)]
+pub struct RepairBreakdown {
+    #[serde(flatten)]
+    pub summary: RepairSummary,
+    pub by_batch: Vec<RepairSummary>,
+}
+
+impl RepairSummary {
+    fn count(&mut self, run: &Run) -> Result<()> {
+        let calls = run.usage.calls + run.usage.unreported_calls;
+        let passed = run.state == "succeeded";
+        if calls > 4 || (passed && (calls == 0 || run.usage.unreported_calls != 0)) {
+            return Err(INVALID);
+        }
+        if passed {
+            self.succeeded += 1;
+        } else {
+            self.failed += 1;
+            self.failed_without_call += usize::from(calls == 0);
+        }
+        if calls > 1 {
+            self.retries += calls - 1;
+            if passed {
+                self.recovered_after_retry += 1;
+            } else {
+                self.failed_after_retry += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Observed suffix discarded if each task had stopped after this many calls.
 #[derive(Default, Serialize)]
 pub struct RetryLimit {
@@ -106,15 +139,33 @@ impl RepairHistory {
     }
 
     pub fn summary(&self, ledger: &Ledger) -> Result<RepairSummary> {
-        self.read(ledger, false)
+        Ok(self.read(ledger, false)?.0)
     }
 
     /// Replay observed calls without changing the budget or the project history.
     pub fn retry_limits(&self, ledger: &Ledger) -> Result<RepairSummary> {
-        self.read(ledger, true)
+        Ok(self.read(ledger, true)?.0)
     }
 
-    fn read(&self, ledger: &Ledger, replay: bool) -> Result<RepairSummary> {
+    /// Group the same snapshot by parent. Optional retry replay covers the full window.
+    pub fn by_batch(&self, ledger: &Ledger, replay: bool) -> Result<RepairBreakdown> {
+        let (summary, runs) = self.read(ledger, replay)?;
+        let mut by_batch = Vec::with_capacity(summary.batches.len());
+        for &id in &summary.batches {
+            let mut batch = RepairSummary {
+                batches: vec![id],
+                ..Default::default()
+            };
+            for run in runs.iter().filter(|run| run.parent == Some(id)) {
+                batch.count(run)?;
+                batch.usage.include(&run.usage)?;
+            }
+            by_batch.push(batch);
+        }
+        Ok(RepairBreakdown { summary, by_batch })
+    }
+
+    fn read(&self, ledger: &Ledger, replay: bool) -> Result<(RepairSummary, Vec<Run>)> {
         // A concurrent clear and inspection must each see a consistent window.
         let tx = ledger.0.unchecked_transaction()?;
         let batches = self.entries(ledger.recall(&self.0)?)?;
@@ -123,7 +174,7 @@ impl RepairHistory {
             result.retry_limits = Some(replay_limits(&tx, &runs)?);
         }
         tx.commit()?;
-        Ok(result)
+        Ok((result, runs))
     }
 
     fn collect(
@@ -144,25 +195,7 @@ impl RepairHistory {
             ..Default::default()
         };
         for run in &status.runs {
-            let calls = run.usage.calls + run.usage.unreported_calls;
-            let passed = run.state == "succeeded";
-            if calls > 4 || (passed && (calls == 0 || run.usage.unreported_calls != 0)) {
-                return Err(INVALID);
-            }
-            if passed {
-                summary.succeeded += 1;
-            } else {
-                summary.failed += 1;
-                summary.failed_without_call += usize::from(calls == 0);
-            }
-            if calls > 1 {
-                summary.retries += calls - 1;
-                if passed {
-                    summary.recovered_after_retry += 1;
-                } else {
-                    summary.failed_after_retry += 1;
-                }
-            }
+            summary.count(run)?;
         }
         Ok((summary, status.runs))
     }
