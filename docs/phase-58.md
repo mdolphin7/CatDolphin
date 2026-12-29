@@ -12,7 +12,7 @@ Each project starts with two seed repairs. At least one verified seed must use o
 
 Each project has four development tasks and four separate held-out tasks. Controls run with their original goals. Eligible projects repeat those tasks with the reminder. Each task gets four attempts, 1,024 output tokens and 45 seconds. Independent checks cover inputs 0 through 55 through a downstream wrapper. All arms use the same pinned checkout within a project and separate temporary ledgers.
 
-- Check **lost** and **gained** in each comparison. Any observed loss sets **regression** even when the total number of successes stays constant. A null regression means there was insufficient evidence to rule out losses.
+- Check **lost** and **gained** in each comparison. Any observed loss sets **regression** even when the total number of successes stays constant. A task listed in **incomplete_tasks** in either batch is excluded from both lists. Other confirmed losses still count. A null regression means there was insufficient evidence to rule out losses.
 - **token_delta_with_seed** adds the project's seed tokens once to the two hinted batches and subtracts both controls. Positive values mean higher cost. Incomplete batches or skipped comparisons leave the project delta null.
 - **reported_tokens** and **actual_calls** include all measured arms. Cached input counts once. Calls without usage count toward calls. Inspect **complete**, **invalid** and **unreported** before interpreting totals. Each batch also reports retries, repeated proposals, elapsed seconds and per-task calls and tokens.
 

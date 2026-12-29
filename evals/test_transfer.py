@@ -15,7 +15,16 @@ class TransferTest(unittest.TestCase):
         before = dict(complete=True, passed=['first'], tokens=100)
         after = dict(complete=True, passed=['second'], tokens=90)
         self.assertEqual(transfer.compare(before, after), dict(lost=['first'], gained=['second'], token_delta=-10))
-        self.assertIsNone(transfer.compare(before, dict(after, complete=False)))
+        unknown = dict(after, complete=False, incomplete_tasks=['first', 'second'])
+        self.assertEqual(transfer.compare(before, unknown), dict(lost=[], gained=[], token_delta=None))
+
+    def test_unrelated_missing_usage_preserves_confirmed_loss(self):
+        before = dict(complete=True, passed=['first', 'other'], tokens=100)
+        after = dict(complete=True, passed=[], tokens=90)
+        incomplete = dict(complete=False, incomplete_tasks=['other'])
+        for control, hinted in [(dict(before, **incomplete), after), (before, dict(after, **incomplete))]:
+            self.assertEqual(transfer.compare(control, hinted),
+                             dict(lost=['first'], gained=[], token_delta=None))
 
     def test_only_a_recognized_verified_seed_can_qualify(self):
         edit = '+    return (x + DAYS - 1) // DAYS'
@@ -71,6 +80,9 @@ class TransferTest(unittest.TestCase):
             self.assertEqual((report['complete'], report['eligible']), (known, known))
             self.assertEqual(report['token_delta_with_seed'], 20 if known else None)
             self.assertEqual(report['actual_calls'], len(requests))
+            if not known:
+                for batch in report['batches'].values():
+                    self.assertEqual(batch['incomplete_tasks'], list(batch['costs']))
             self.assertEqual(len(requests), 10 if known else 6)
             self.assertEqual(sum(transfer.HINT in json.dumps(r) for r in requests), 4 if known else 0)
             for marker in ['test_invisible', 'independent/', 'chain.', tmp]:

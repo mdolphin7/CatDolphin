@@ -79,11 +79,11 @@ def qualifies(evidence):
 
 
 def compare(control, hinted):
-    if not control['complete'] or not hinted['complete']:
-        return None
-    before, after = set(control['passed']), set(hinted['passed'])
+    unknown = set(control.get('incomplete_tasks', ())) | set(hinted.get('incomplete_tasks', ()))
+    before, after = set(control['passed']) - unknown, set(hinted['passed']) - unknown
+    complete = control['complete'] and hinted['complete']
     return dict(lost=sorted(before - after), gained=sorted(after - before),
-                token_delta=hinted['tokens'] - control['tokens'])
+                token_delta=hinted['tokens'] - control['tokens'] if complete else None)
 
 
 def project(args, tmp, development, held):
@@ -116,7 +116,7 @@ def project(args, tmp, development, held):
     delta = None
     if eligible and complete:
         delta = seed['tokens'] + sum(c['token_delta'] for c in comparisons.values())
-    regression = any(c['lost'] for c in comparisons.values() if c)
+    regression = any(c['lost'] for c in comparisons.values())
     if not regression and delta is None:
         regression = None
     return dict(regression=regression, batches=batches, comparisons=comparisons, complete=complete, eligible=eligible,
