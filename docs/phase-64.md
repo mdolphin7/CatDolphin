@@ -26,7 +26,7 @@ The [paired preview](phase-63.md) gains an **integer_comparison** object. Its **
 ## Scope and limits
 
 - The command checks literal text only. It cannot determine units, runtime values or whether replay will succeed. It runs no repository code, opens no ledger and makes no model calls. The flag is available only on locate with --also-focus.
-- Both identifiers must be unique whole-name hits in the eligible text search. Each must identify a separate file starting with the exact zero-argument header form above. JavaScript, TypeScript and TSX also accept the export function form without async. The indented return must be the next line, with one space before the number. Python omits the semicolon. JavaScript and TypeScript require the semicolon and a closing brace on its own line.
+- Both identifiers must be unique whole-name hits in the eligible text search. Reserved or forbidden binding names are rejected. Each name must identify a separate file starting with the exact zero-argument header form above. JavaScript, TypeScript and TSX also accept the export function form without async. The indented return must be the next line, with one space before the number. Python omits the semicolon. JavaScript and TypeScript require the semicolon and a closing brace on its own line.
 - Use canonical nonnegative decimal digits from 0 through 9007199254740991. Leading zeros, expressions, wrappers, comments, extra lines and other content are rejected. LF and CRLF are supported.
 - Complete committed files are checked at the preview commit, with at most 1,024 bytes per file within the shared 64 KiB Git output and ten-second lookup limits. Use [--lookup-head](phase-62.md) to require the reviewed commit. Keep previews private.
 

@@ -443,3 +443,20 @@ class InferFocus(unittest.TestCase):
             self.assertEqual(self.locate('retention_days', '--compare-integers', *flags).returncode, 2)
         self.assertEqual(self.ask(1, '--focus', *args).returncode, 2)
         self.assertFalse(Path(self.cli[-1]).exists())
+
+    def test_integer_check_rejects_reserved_getter_names(self):
+        (self.repo/'cost.py').write_text('def threshold():\n    return 14\n')
+        for ext, names in [('py', ['class', '__debug__', 'False', 'async']),
+                           ('js', ['class', 'await', 'eval', 'arguments']),
+                           ('ts', ['enum', 'yield', 'interface', 'let'])]:
+            path = self.repo/f'other.{ext}'
+            for name in names:
+                with self.subTest(ext=ext, name=name):
+                    path.write_text(f'def {name}():\n    return 20\n' if ext == 'py' else
+                                    f'export function {name}() {{\n  return 20;\n}}\n')
+                    self.commit()
+                    out = self.locate('threshold', '--also-focus', name, '--compare-integers')
+                    self.assertNotEqual(out.returncode, 0)
+                    self.assertFalse(out.stdout)
+            path.unlink()
+        self.assertFalse(Path(self.cli[-1]).exists())

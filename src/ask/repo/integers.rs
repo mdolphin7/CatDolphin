@@ -18,6 +18,21 @@ struct Operand {
 }
 
 fn literal(blob: &str, name: &str, python: bool) -> Option<u64> {
+    // The CLI already validates ASCII identifiers. Module bindings have
+    // additional language-specific restrictions, including strict-mode JS.
+    let forbidden = if python {
+        "False None True __debug__ and as assert async await break class continue def del \
+         elif else except finally for from global if import in is lambda nonlocal not or \
+         pass raise return try while with yield"
+    } else {
+        "arguments await break case catch class const continue debugger default delete do \
+         else enum eval export extends false finally for function if implements import in \
+         instanceof interface let new null package private protected public return static \
+         super switch this throw true try typeof var void while with yield"
+    };
+    if forbidden.split_ascii_whitespace().any(|word| word == name) {
+        return None;
+    }
     let mut lines = blob.lines();
     let header = lines.next()?;
     let body = lines
