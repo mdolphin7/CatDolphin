@@ -48,3 +48,5 @@ To check a lower attempt limit on separate synthetic tasks, see [retry evaluatio
 Compare the same retries with and without [duplicate reply compaction](../docs/phase-48.md).
 
 Compare two offline controls with a [bounded handoff simulation](../docs/phase-51.md).
+
+Check for lost successes and qualification costs in the [grouping strategy experiment](../docs/phase-58.md).
