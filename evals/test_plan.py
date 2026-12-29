@@ -254,6 +254,35 @@ class PlanTest(unittest.TestCase):
         for marker in ['combined.py', 'dirty checkout', 'test_hidden_sum']:
             self.assertNotIn(marker, json.dumps(requests) + out.stdout + out.stderr)
 
+    def test_pair_retry_recovers_bare_conditional_and_replays_verified_statement(self):
+        _, second = self.cross_file_fixture()
+        conditional = dict(line=2, replacement='0 if x == 23 else x + 1')
+        requests = []
+        with model_server([conditional, conditional, second], requests=requests) as port:
+            out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--verify-pair'])
+        self.assertEqual(out.returncode, 0, out.stderr)
+        report = json.loads(out.stdout)
+        self.assertEqual(report['tasks'][0]['attempt_outcomes'], ['invalid_edit', 'verified'])
+        self.assertEqual(report['integration'], 'passed')
+        self.assertIn('+    return 0 if x == 23 else x + 1', report['combined_patch'])
+        self.assertEqual((report['usage']['calls'], report['retries']), (3, 1))
+        self.assertNotIn('private_marker', json.dumps(requests))
+        self.assertFalse(git(self.root, 'status', '--porcelain'))
+
+    def test_pair_retry_still_requires_safe_edit_and_independent_success(self):
+        _, second = self.cross_file_fixture()
+        wrong = dict(line=2, replacement='0 if x == 23 else 1')
+        call = dict(line=2, replacement='0 if x == 23 else abs(x)')
+        with model_server([{}, call, wrong, dict(wrong, replacement='return ' + wrong['replacement']), second]) as port:
+            out = self.invoke(self.plan, 'hour', port, ['--also', 'step', '--verify-pair', '--attempts', '4'])
+        self.assertEqual(out.returncode, 1)
+        report = json.loads(out.stdout)
+        self.assertEqual(report['tasks'][0]['attempt_outcomes'],
+                         ['invalid_edit', 'rejected', 'independent_failed', 'repeated'])
+        self.assertEqual(report['integration'], 'skipped')
+        self.assertNotIn('combined_patch', report)
+        self.assertEqual(report['usage']['calls'], 5)
+
     def test_cross_file_authorization_is_exact(self):
         self.cross_file_fixture()
         args = ['--also', 'step', '--verify-pair']

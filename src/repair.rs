@@ -75,6 +75,26 @@ struct Edit {
     replacement: String,
 }
 
+impl Edit {
+    // Some retries supply just a conditional expression. Keep the model's line
+    // and expression intact. Normal proposal, AST and suite checks still apply.
+    fn restore_return(&mut self) {
+        let text = self.replacement.trim_start();
+        if text.len() <= 512 - "return ".len()
+            && !text.starts_with("return")
+            && text
+                .split_once(" if ")
+                .is_some_and(|(_, tail)| tail.contains(" else "))
+            && self
+                .replacement
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b" _()+-*/%.<>=!".contains(&b))
+        {
+            self.replacement = format!("return {text}");
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct Receipt<'a> {
     #[serde(skip)]
@@ -244,7 +264,12 @@ impl Repair {
             let edit = serde_json::from_str::<Edit>(&text).map_err(|_| "invalid_edit");
             let mut feedback =
                 "Invalid or unchanged edit. Replace an existing return line with a different expression. Check every assertion.".to_owned();
-            let proposal = edit.and_then(|e| project.proposal(e));
+            let proposal = edit.and_then(|mut e| {
+                if self.verify_pair && step > 1 {
+                    e.restore_return();
+                }
+                project.proposal(e)
+            });
             if let Err(reason) = proposal {
                 *outcome = reason;
             } else if proposal
@@ -332,5 +357,36 @@ impl Repair {
         }
         progress.reason = "attempt_budget";
         Err("no verified repair within attempt budget".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Edit;
+
+    #[test]
+    fn restore_only_single_line_conditional_candidates() {
+        let restore = |replacement: &str| {
+            let mut edit = Edit {
+                line: 8,
+                replacement: replacement.into(),
+            };
+            edit.restore_return();
+            assert_eq!(edit.line, 8);
+            edit.replacement
+        };
+        let expression = "x if x >= 0 else 0";
+        assert_eq!(restore(expression), "return x if x >= 0 else 0");
+        for input in [
+            "return(x if x else 0)",
+            "x + 1",
+            "x if x",
+            "x if x else 0; pass",
+            "x if x else 0 # comment",
+            "x if x else 0\n",
+            "\tx if x else 0",
+        ] {
+            assert_eq!(restore(input), input);
+        }
     }
 }
