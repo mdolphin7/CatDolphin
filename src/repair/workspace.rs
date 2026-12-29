@@ -504,6 +504,7 @@ impl<'a> Project<'a> {
         writeln!(original, "{allow_hint}")?;
         let paths: Vec<_> = self.modules.iter().map(|(name, _)| name).collect();
         writeln!(original, "{}", serde_json::to_string(&paths)?)?;
+        writeln!(original, "{}", self.spec.local_rule.is_some())?;
         original.write_all(self.source.as_bytes())?;
         original.rewind()?;
         let mut cmd = sandbox(&root)?;

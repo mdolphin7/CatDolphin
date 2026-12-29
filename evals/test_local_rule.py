@@ -285,3 +285,25 @@ class Extra(unittest.TestCase):
         finally:
             os.close(reader)
             os.close(writer)
+
+    def test_independent_helper_cannot_shadow_separately_loaded_policy(self):
+        task = self.plan['tasks'][0]
+        source = self.repo/task['file']
+        source.write_text(source.read_text().replace('policy.parcel_fee', 'policy'))
+        task['shared_modules'] = ['src/policy.py']
+        (self.repo/'src').mkdir()
+        (self.repo/'src/policy.py').write_text('DISCOUNT = 11\n')
+        (self.repo/'independent/policy.py').write_text('DISCOUNT = 12\n')
+        task['holdout_modules'].append('independent/policy.py')
+        (self.repo/task['holdout']).write_text('''import unittest, src.policy
+from chain.parcel_fee import total
+class Private(unittest.TestCase):
+    def test_hidden(self):
+        self.assertEqual(total(0), 3)
+        self.assertEqual(total(13), 10)
+''')
+        self.commit()
+        out = self.invoke()
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertNotIn('test_hidden', out.stderr)
+        self.assertEqual(self.status(), ['failed'])
