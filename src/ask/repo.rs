@@ -18,6 +18,8 @@ struct Row {
     excerpt: String,
     matched: bool,
     cited: bool,
+    #[serde(skip)]
+    simple_prefix: bool,
 }
 
 fn focus(question: &str) -> Option<&str> {
@@ -116,6 +118,8 @@ async fn search_at(root: &Path, term: &str, base: &str, remaining: &mut usize) -
     // Parse NUL-delimited fields before looking for line breaks in source text.
     let mut rest = raw.as_str();
     let prefix = format!("{base}:");
+    let mut previous = None;
+    let mut simple_prefix = false;
     while !rest.is_empty() {
         rest = rest.strip_prefix("--\n").unwrap_or(rest);
         let (name, fields) = rest.split_once('\0').ok_or("invalid Git path")?;
@@ -127,6 +131,12 @@ async fn search_at(root: &Path, term: &str, base: &str, remaining: &mut usize) -
             .split_once('\n')
             .ok_or("missing Git record boundary")?;
         rest = tail;
+        // Remember gaps before dropping blank context. A strict caller question
+        // cannot establish lexical context from a grep window mid-file.
+        let line: usize = number.parse()?;
+        simple_prefix = (line == 1 || (simple_prefix && previous == Some((path, line - 1))))
+            && !text.contains(['\'', '"', '\\']);
+        previous = Some((path, line));
         if path.split('/').any(|part| part.starts_with('.')) || text.trim().is_empty() {
             continue;
         }
@@ -138,7 +148,8 @@ async fn search_at(root: &Path, term: &str, base: &str, remaining: &mut usize) -
         }
         rows.push(Row {
             path: path.into(),
-            line: number.parse()?,
+            line,
+            simple_prefix,
             excerpt: text.trim_end_matches('\r').into(),
             matched: text.contains(term),
             cited: false,
@@ -157,6 +168,8 @@ struct Candidate {
     test: String,
     import_line: usize,
     assertion_line: usize,
+    #[serde(skip)]
+    ambiguous_module: bool,
 }
 
 pub(crate) fn identifier(s: &str) -> bool {
@@ -232,6 +245,10 @@ fn candidates_in(rows: &[Row], name: &str, file: Option<&str>) -> (Vec<Candidate
                     test: test.clone(),
                     import_line: import.line,
                     assertion_line: call.line,
+                    ambiguous_module: file.is_some()
+                        && rows
+                            .iter()
+                            .any(|r| r.path != row.path && paths.contains(&r.path)),
                 });
             }
         }
@@ -281,6 +298,7 @@ pub(super) fn ask(
     root: &Path,
     literal: Option<&str>,
     follow: bool,
+    require_chain_citations: bool,
     mut query: Query,
     ledger: &mut Ledger,
 ) -> Result<()> {
@@ -288,6 +306,18 @@ pub(super) fn ask(
         .or_else(|| focus(&query.question))
         .ok_or("supply --focus with a symbol or error")?;
     let mut result = lookup(root, term, follow)?;
+    let required = if require_chain_citations {
+        Some(
+            result
+                .caller_trace
+                .as_ref()
+                .filter(|_| !result.candidates_truncated)
+                .and_then(|trace| trace.endpoints(&result.retrieved))
+                .ok_or("expected one complete visible caller chain to a test assertion")?,
+        )
+    } else {
+        None
+    };
     let context = result
         .retrieved
         .iter()
@@ -304,6 +334,18 @@ pub(super) fn ask(
             let Some(answer) = answer else {
                 return Ok(None);
             };
+            if let Some(indices) = required {
+                for index in indices {
+                    if !answer.evidence.iter().any(|item| {
+                        item.line == index + 1
+                            && context.lines().nth(index) == Some(item.excerpt.as_str())
+                    }) {
+                        return Err(
+                            "cite the complete source return and downstream assertion".into()
+                        );
+                    }
+                }
+            }
             for item in answer.evidence {
                 result.retrieved[item.line - 1].cited = true;
             }
@@ -327,6 +369,7 @@ mod tests {
             path: path.into(),
             line,
             excerpt: text.into(),
+            simple_prefix: true,
             matched: true,
             cited: false,
         }
