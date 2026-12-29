@@ -420,3 +420,50 @@ fn rule_history_separates_swapped_violations_and_unknowns() {
     }
     assert!(!root.join("unused").exists());
 }
+
+#[test]
+fn checkpoints_distinguish_current_compliance_from_sampled_history() {
+    let dir = repo();
+    let root = dir.path();
+    let pins = ["8", "12", "10"].map(|jobs| {
+        fs::write(
+            root.join("limits.py"),
+            format!("LIMIT = 10\nJOBS = {jobs}\n"),
+        )
+        .unwrap();
+        commit(root)
+    });
+    let run = |checkpoint: &str| {
+        Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", "unused")
+            .args([
+                "check-constants",
+                "--repo",
+                ".",
+                "--lookup-head",
+                &pins[2],
+                "--since",
+                &pins[0],
+                "--checkpoint",
+                checkpoint,
+                "--rule",
+                "JOBS:le:LIMIT",
+            ])
+            .output()
+            .unwrap()
+    };
+    let out = run(&pins[1]);
+    assert!(!out.status.success());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["head_passed"], true);
+    assert_eq!(report["passed"], false);
+    assert_eq!(
+        report["results"][0]["transitions"],
+        serde_json::json!(["introduced", "resolved"])
+    );
+    assert_eq!(report["samples"][1]["settings"]["JOBS"]["value"], 12);
+    let duplicate = run(&pins[0]);
+    assert!(!duplicate.status.success() && duplicate.stdout.is_empty());
+    assert!(!root.join("unused").exists());
+}

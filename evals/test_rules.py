@@ -27,11 +27,13 @@ class ConstantRules(unittest.TestCase):
         git(self.repo, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'case')
         return git(self.repo, 'rev-parse', 'HEAD')
 
-    def check(self, *rules, base=None, since=None):
+    def check(self, *rules, base=None, since=None, checkpoints=()):
         args = [os.environ['CATD_REPAIR_BINARY'], '--db', self.db, 'check-constants',
                 '--repo', self.repo, '--lookup-head', self.base if base is None else base]
         if since is not None:
             args.extend(['--since', since])
+        for checkpoint in checkpoints:
+            args.extend(['--checkpoint', checkpoint])
         for rule in rules:
             args.extend(['--rule', rule])
         out = subprocess.run(args, capture_output=True, text=True, timeout=15)
@@ -157,3 +159,55 @@ class ConstantRules(unittest.TestCase):
         out = self.check('count:eq:POOL', base=tip, since=old)
         self.assertNotEqual(out.returncode, 0)
         self.assertFalse(out.stdout)
+
+    def test_checkpoints_expose_transient_failures_recurrence_and_gaps(self):
+        pins = [self.base]
+        rules = ['count:le:POOL', 'payload:le:LIMIT']
+        reference = [json.loads(self.check(*rules).stdout)]
+        for count, payload in [(9, 30), (None, 30), (4, 60)]:
+            text = f'export const payload = {payload};\n'
+            if count is not None:
+                text += f'export const count = {count};\n'
+            (self.repo/'client.ts').write_text(text)
+            pins.append(self.commit())
+            reference.append(json.loads(self.check(*rules, base=pins[-1]).stdout))
+        (self.repo/'client.ts').write_text('DIRTY')
+        for order in [[0, 1, 2, 3], [0, 2, 1, 3]]:
+            out = self.check(*rules, base=pins[-1], since=self.base, checkpoints=[pins[i] for i in order[1:3]])
+            self.assertNotEqual(out.returncode, 0)
+            report = json.loads(out.stdout)
+            self.assertFalse(report['passed'])
+            self.assertFalse(report['head_passed'])
+            self.assertEqual(report['samples'], [dict(commit=pins[i], settings=reference[i]['settings']) for i in order])
+            for n, result in enumerate(report['results']):
+                self.assertEqual(result['rule'], reference[0]['results'][n]['rule'])
+                self.assertEqual(result['statuses'], [reference[i]['results'][n]['status'] for i in order])
+            self.assertEqual(report['results'][1]['transitions'], ['resolved', 'stable', 'introduced'])
+            expected = ['introduced', 'unknown', 'unknown'] if order[1] == 1 else ['unknown', 'unknown', 'resolved']
+            self.assertEqual(report['results'][0]['transitions'], expected)
+        for middle in pins[1:3]:
+            out = self.check(rules[0], base=pins[-1], since=self.base, checkpoints=[middle])
+            self.assertNotEqual(out.returncode, 0)
+            report = json.loads(out.stdout)
+            self.assertTrue(report['head_passed'])
+            self.assertFalse(report['passed'])
+        self.assertEqual(self.check('POOL:lt:LIMIT', base=pins[-1], since=self.base,
+                                    checkpoints=pins[1:3]).returncode, 0)
+        self.assertEqual(self.check(rules[0], base=pins[-1], since=self.base).returncode, 0)
+
+    def test_checkpoints_need_explicit_distinct_commits_with_one_shared_cap(self):
+        (self.repo/'noise.py').write_text('count = 3\n' * 320)
+        pins = []
+        for i in range(5):
+            (self.repo/'marker').write_text(str(i))
+            pins.append(self.commit())
+        start, a, b, c, tip = pins
+        rule = 'count:eq:POOL'
+        self.assertTrue(self.check(rule, base=tip, since=start).stdout)
+        for checkpoints in [[a, b, c], [a, a], [start], [tip], ['HEAD'], [a[:10]], ['0'*40],
+                            [a, git(self.repo, 'rev-parse', 'HEAD^{tree}')], [a, b]]:
+            out = self.check(rule, base=tip, since=start, checkpoints=checkpoints)
+            self.assertNotEqual(out.returncode, 0)
+            self.assertFalse(out.stdout)
+        self.assertEqual(self.check(rule, base=tip, checkpoints=[a]).returncode, 2)
+        self.assertFalse(self.check(rule, base=c, since=start, checkpoints=[a]).stdout)

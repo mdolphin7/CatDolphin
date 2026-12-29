@@ -101,6 +101,7 @@ async fn evaluate(
     root: &Path,
     expected: &str,
     since: Option<&str>,
+    checkpoints: &[String],
     rules: &[Rule],
 ) -> Result<serde_json::Value> {
     let base = head(root).await?;
@@ -114,17 +115,30 @@ async fn evaluate(
     names.sort_unstable();
     names.dedup();
     let mut remaining = SEARCH_BYTES;
-    let report = if let Some(previous) = since {
-        if previous == base {
-            return Err("expected two distinct commits".into());
+    let mut commits: Vec<_> = since
+        .into_iter()
+        .chain(checkpoints.iter().map(String::as_str))
+        .collect();
+    for (i, &id) in commits.iter().enumerate() {
+        if id == base || commits[..i].contains(&id) {
+            return Err(if checkpoints.is_empty() {
+                "expected two distinct commits"
+            } else {
+                "expected distinct commits"
+            }
+            .into());
         }
-        super::changes::validate_base(root, previous, &base, &mut remaining).await?;
-        let before = snapshot(root, previous, &names, &mut remaining).await?;
-        let after = snapshot(root, &base, &names, &mut remaining).await?;
-        transitions(previous, &base, rules, &before, &after)
-    } else {
-        let settings = snapshot(root, &base, &names, &mut remaining).await?;
-        summarize(&base, rules, &settings)
+        super::changes::validate_base(root, id, &base, &mut remaining).await?;
+    }
+    commits.push(&base);
+    let mut snapshots = Vec::new();
+    for id in commits {
+        snapshots.push((id, snapshot(root, id, &names, &mut remaining).await?));
+    }
+    let report = match snapshots.as_slice() {
+        [(id, settings)] => summarize(id, rules, settings),
+        [(old, before), (new, after)] => transitions(old, new, rules, before, after),
+        _ => timeline(&snapshots, rules),
     };
     if head(root).await? != expected {
         return Err("HEAD changed during review".into());
@@ -132,7 +146,7 @@ async fn evaluate(
     Ok(report)
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Status {
     Satisfied,
@@ -161,6 +175,42 @@ impl Rule {
     }
 }
 
+fn transition(old: Status, new: Status) -> &'static str {
+    use Status::*;
+    match (old, new) {
+        (Satisfied, Violated) => "introduced",
+        (Violated, Satisfied) => "resolved",
+        (Violated, Violated) => "persistent",
+        (Satisfied, Satisfied) => "stable",
+        (Unknown, _) | (_, Unknown) => "unknown",
+    }
+}
+
+fn timeline(snapshots: &[(&str, Settings<'_>)], rules: &[Rule]) -> serde_json::Value {
+    let mut passed = true;
+    let mut head_passed = true;
+    let mut results = Vec::new();
+    for rule in rules {
+        let statuses: Vec<_> = snapshots
+            .iter()
+            .map(|(_, settings)| rule.status(settings))
+            .collect();
+        let transitions: Vec<_> = statuses
+            .windows(2)
+            .map(|pair| transition(pair[0], pair[1]))
+            .collect();
+        passed &= statuses.iter().all(|s| *s == Status::Satisfied);
+        head_passed &= statuses.last() == Some(&Status::Satisfied);
+        results
+            .push(serde_json::json!({"rule":rule, "statuses":statuses, "transitions":transitions}));
+    }
+    let samples: Vec<_> = snapshots
+        .iter()
+        .map(|(commit, settings)| serde_json::json!({"commit":commit,"settings":settings}))
+        .collect();
+    serde_json::json!({"samples":samples,"results":results,"passed":passed,"head_passed":head_passed})
+}
+
 fn transitions(
     base: &str,
     head: &str,
@@ -168,7 +218,6 @@ fn transitions(
     before: &Settings<'_>,
     after: &Settings<'_>,
 ) -> serde_json::Value {
-    use Status::*;
     let mut counts = BTreeMap::from([
         ("introduced", 0),
         ("resolved", 0),
@@ -180,13 +229,7 @@ fn transitions(
     for rule in rules {
         let old = rule.status(before);
         let new = rule.status(after);
-        let transition = match (old, new) {
-            (Satisfied, Violated) => "introduced",
-            (Violated, Satisfied) => "resolved",
-            (Violated, Violated) => "persistent",
-            (Satisfied, Satisfied) => "stable",
-            (Unknown, _) | (_, Unknown) => "unknown",
-        };
+        let transition = transition(old, new);
         *counts.entry(transition).or_default() += 1;
         results.push(
             serde_json::json!({"rule":rule, "before":old, "after":new, "transition":transition}),
@@ -226,8 +269,12 @@ pub(crate) fn check_constants(
     root: &Path,
     expected: &str,
     since: Option<&str>,
+    checkpoints: &[String],
     rules: &[Rule],
 ) -> Result<()> {
+    if checkpoints.len() > 2 || (!checkpoints.is_empty() && since.is_none()) {
+        return Err("use --since with at most two checkpoints".into());
+    }
     if !(1..=8).contains(&rules.len()) {
         return Err("expected one to eight rules".into());
     }
@@ -249,7 +296,7 @@ pub(crate) fn check_constants(
         tokio::select! {
             biased;
             _ = tokio::signal::ctrl_c() => Err("interrupted".into()),
-            checked = tokio::time::timeout(Duration::from_secs(10), evaluate(root, expected, since, rules)) => checked?,
+            checked = tokio::time::timeout(Duration::from_secs(10), evaluate(root, expected, since, checkpoints, rules)) => checked?,
         }
     })?;
     crate::publish_json(&report)?;
