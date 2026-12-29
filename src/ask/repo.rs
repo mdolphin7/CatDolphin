@@ -8,6 +8,7 @@ use crate::process::capture;
 use catdolphin::Ledger;
 pub(super) use changes::ask_changes;
 pub(crate) use changes::changes;
+pub(crate) use integers::IntegerMode;
 use serde::Serialize;
 use serde_json::json;
 use std::{path::Path, process::Stdio, time::Duration};
@@ -114,7 +115,7 @@ async fn search(
     root: &Path,
     focus: Focus<'_>,
     options: &LookupOptions,
-    compare_integers: bool,
+    compare_integers: Option<IntegerMode>,
 ) -> Result<Lookup> {
     let base = head(root).await?;
     if options
@@ -159,11 +160,11 @@ async fn search(
     } else {
         None
     };
-    let integer_comparison = if compare_integers {
+    let integer_comparison = if let Some(mode) = compare_integers {
         let sides = comparison
             .as_ref()
             .ok_or("integer comparison requires --also-focus")?;
-        Some(integers::compare(root, &base, &rows, sides, &mut remaining).await?)
+        Some(integers::compare(root, &base, &rows, sides, &mut remaining, mode).await?)
     } else {
         None
     };
@@ -443,7 +444,7 @@ fn lookup(
     literal: Option<&str>,
     question: &str,
     options: &LookupOptions,
-    compare_integers: bool,
+    compare_integers: Option<IntegerMode>,
 ) -> Result<Lookup> {
     if let Some(other) = options.also_focus.as_deref()
         && literal.is_none_or(|term| term == other)
@@ -515,7 +516,7 @@ pub(crate) fn locate(
     root: &Path,
     term: &str,
     options: &LookupOptions,
-    compare_integers: bool,
+    compare_integers: Option<IntegerMode>,
 ) -> Result<()> {
     let result = lookup(root, Some(term), term, options, compare_integers)?;
     if let Some(expected) = &options.lookup_head
@@ -534,7 +535,7 @@ pub(super) fn ask(
     mut query: Query,
     ledger: &mut Ledger,
 ) -> Result<()> {
-    let mut result = lookup(root, literal, &query.question, options, false)?;
+    let mut result = lookup(root, literal, &query.question, options, None)?;
     let required = if require_chain_citations {
         Some(
             result

@@ -460,3 +460,49 @@ class InferFocus(unittest.TestCase):
                     self.assertFalse(out.stdout)
             path.unlink()
         self.assertFalse(Path(self.cli[-1]).exists())
+
+    def test_constant_comparisons_bind_pinned_lines_in_operator_order(self):
+        (self.repo/'cost.py').write_bytes(b'KEEP_DAYS = 14\r\n\r\nPOOL = 16\r\n')
+        (self.repo/'web.ts').write_text('export const count = 16;\nexport const delayDays = 20;\n')
+        base = self.commit()
+        (self.repo/'web.ts').write_text('DIRTY')
+        (self.repo/'extra.py').write_text('KEEP_DAYS = 100')
+        for left, right, order, values, lines in [
+                ('KEEP_DAYS', 'delayDays', 'lt', [14, 20], [1, 2]),
+                ('count', 'POOL', 'eq', [16, 16], [1, 3]),
+                ('POOL', 'KEEP_DAYS', 'gt', [16, 14], [3, 1]),
+                ('delayDays', 'count', 'gt', [20, 16], [2, 1])]:
+            args = [left, '--also-focus', right, '--lookup-head', base]
+            preview = json.loads(self.locate(*args).stdout)
+            self.assertFalse(self.locate(*args, '--compare-integers').stdout)
+            out = self.locate(*args, '--compare-integers=constants')
+            self.assertEqual(out.returncode, 0, out.stderr)
+            report = json.loads(out.stdout)
+            comparison = report.pop('integer_comparison')
+            self.assertEqual(report, preview)
+            self.assertEqual(comparison['order'], order)
+            operands = comparison['operands']
+            self.assertEqual([o['identifier'] for o in operands], [left, right])
+            self.assertEqual([o['value'] for o in operands], values)
+            self.assertEqual([report['retrieved'][o['evidence'] - 1]['line'] for o in operands], lines)
+        self.commit()
+        self.assertIn('HEAD differs', self.locate(*args, '--compare-integers=constants').stderr)
+        self.assertFalse(Path(self.cli[-1]).exists())
+
+    def test_constant_module_rejects_unseen_suffixes_and_duplicate_bindings(self):
+        args = ['LOW', '--also-focus', 'HIGH', '--compare-integers=constants']
+        prefix = 'LOW = 0\nHIGH = 5\nOTHER = 6\n' + '\n' * 10
+        for suffix in ['OTHER = 7', 'BAD = 1 + 2', 'UNSAFE = 9007199254740992', '# note',
+                       'Ａ = 5', '"""', '\n' * (1025 - len(prefix))]:
+            (self.repo/'cost.py').write_text(prefix + suffix)
+            self.commit()
+            self.assertEqual(self.locate(*args[:-1]).returncode, 0)
+            out = self.locate(*args)
+            self.assertNotEqual(out.returncode, 0)
+            self.assertFalse(out.stdout)
+        (self.repo/'cost.py').write_text(prefix.ljust(1024, '\n'))
+        self.commit()
+        self.assertEqual(self.locate(*args).returncode, 0)
+        self.assertEqual(self.locate('LOW', args[-1]).returncode, 2)
+        self.assertEqual(self.ask(1, '--focus', *args).returncode, 2)
+        self.assertFalse(Path(self.cli[-1]).exists())

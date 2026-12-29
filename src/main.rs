@@ -112,9 +112,10 @@ enum Command {
         literal: String,
         #[command(flatten)]
         lookup: ask::LookupOptions,
-        /// Compare two simple decimal return literals in input order, without running code.
-        #[arg(long, requires = "also_focus", conflicts_with_all = ["callers", "infer_focus"])]
-        compare_integers: bool,
+        /// Compare decimal literals in input order. Defaults to getters. Use =constants for policy modules.
+        #[arg(long, value_enum, num_args = 0..=1, require_equals = true, default_missing_value = "getters",
+              requires = "also_focus", conflicts_with_all = ["callers", "infer_focus"])]
+        compare_integers: Option<ask::IntegerMode>,
         #[arg(long)]
         repo: PathBuf,
     },
