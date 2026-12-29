@@ -211,3 +211,93 @@ class InferFocus(unittest.TestCase):
                 self.assertIn('--expect-head', out.stderr)
                 self.assertFalse(out.stdout)
         self.assertFalse(requests)
+
+    def locate(self, term, *flags):
+        return subprocess.run(self.cli + ['locate', term, '--repo', self.repo, *flags],
+                              text=True, capture_output=True, timeout=15)
+
+    def test_preview_matches_pinned_lookup_without_opening_a_ledger(self):
+        (self.repo/'old.py').write_text('old_parcel_weight = 100\n')
+        (self.repo/'fee.py').write_text('from cost import parcel_weight\ndef price(x):\n    return parcel_weight(x)\n')
+        (self.repo/'test_fee.py').write_text('from fee import price\nassert price(11) == 2\n')
+        (self.repo/'app.ts').write_text('export function invoiceTotal(x: number) {\n return x;\n}\n')
+        base = self.commit()
+        (self.repo/'cost.py').write_text('DIRTY')
+        (self.repo/'ignored.ts').write_text('function invoiceTotal() {}')
+        cases = [('parcel_weight', ['--whole-identifier']), (QUESTION, [INFER, '--whole-identifier']),
+                 (QUESTION, [INFER, '--callers']), ('Invoice total?', [JS, '--whole-identifier'])]
+        previews = []
+        for term, flags in cases:
+            out = self.locate(term, *flags)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertNotIn('DIRTY', out.stdout)
+            preview = json.loads(out.stdout)
+            self.assertEqual(preview['base'], base)
+            self.assertNotIn('run_id', preview)
+            self.assertFalse(any(r['cited'] for r in preview['retrieved']))
+            self.assertEqual(preview, json.loads(self.locate(term, *flags, '--lookup-head', base).stdout))
+            previews.append(preview)
+        self.assertFalse(Path(self.cli[-1]).exists())
+        with model_server([READ, ANSWER] * len(cases)) as port:
+            for (term, flags), preview in zip(cases, previews):
+                out = self.ask(port, *flags, '--lookup-head', base, question=term)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                data = json.loads(out.stdout)
+                for key in ('run_id', 'steps', 'text', 'unreported_calls'):
+                    del data[key]
+                for row in data['retrieved']:
+                    row['cited'] = False
+                self.assertEqual(preview, data)
+
+    def test_stale_pin_fails_before_discovery_or_inference(self):
+        base = self.commit()
+        (self.repo/'cost.py').write_text('moved = True\n')
+        current = self.commit()
+        requests = []
+        with model_server([], requests=requests) as port:
+            for pin in [base, current[:12], 'HEAD', current + '^', '']:
+                flags = [INFER, '--lookup-head', pin]
+                for out in [self.locate(QUESTION, *flags), self.ask(port, *flags)]:
+                    self.assertNotEqual(out.returncode, 0)
+                    self.assertFalse(out.stdout)
+                    self.assertIn('HEAD differs', out.stderr)
+            for extra in [('--changes-since', base, '--expect-head', current), ('--expect-head', current)]:
+                self.assertEqual(self.ask(port, '--lookup-head', current, *extra).returncode, 2)
+        self.assertFalse(requests)
+        self.assertEqual(json.loads(subprocess.check_output(self.cli + ['events'], timeout=5)), [])
+
+    def test_pin_rechecked_before_next_request_and_publication(self):
+        base = self.commit()
+        for step in (1, 2):
+            def replies():
+                for i, action in enumerate([READ, ANSWER], 1):
+                    if i == step:
+                        (self.repo/'marker').write_text(str(step))
+                        self.commit()
+                    yield action
+
+            requests = []
+            with model_server(replies(), requests=requests) as port:
+                out = self.ask(port, INFER, '--lookup-head', base)
+            self.assertNotEqual(out.returncode, 0)
+            self.assertFalse(out.stdout)
+            self.assertIn('HEAD changed', out.stderr)
+            self.assertEqual(len(requests), step)
+            base = git(self.repo, 'rev-parse', 'HEAD')
+        events = json.loads(subprocess.check_output(self.cli + ['events'], timeout=5))
+        self.assertEqual([e['outcome'] for e in events if e['kind'] == 'finished'], ['failed', 'failed'])
+        self.assertEqual(sum(e['kind'] == 'usage' for e in events), 3)
+
+    def test_incompatible_modes_cannot_drop_lookup_constraints(self):
+        base = self.commit()
+        file = ['--file', self.repo/'cost.py']
+        change = ['--repo', self.repo, '--changes-since', base, '--expect-head', base]
+        for flags in [file, change]:
+            for constraint in [['--lookup-head', base], ['--require-chain-citations'],
+                               [INFER], ['--whole-identifier'], ['--callers'], ['--focus', 'parcel_weight']]:
+                out = subprocess.run(self.cli + ['ask', QUESTION, '--model', 'fixture', *flags, *constraint],
+                                     capture_output=True, timeout=5)
+                self.assertEqual(out.returncode, 2, (flags, constraint))
+        for flags in [[JS, '--callers'], [INFER, '--whole-identifier', '--callers']]:
+            self.assertNotEqual(self.locate(QUESTION, *flags).returncode, 0)
+        self.assertFalse(Path(self.cli[-1]).exists())

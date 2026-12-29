@@ -1,6 +1,6 @@
 //! Bounded local Q&A. The model sees numbered excerpts and cannot choose paths.
 mod repo;
-pub(crate) use repo::{changes, confirm_pair, identifier, locate};
+pub(crate) use repo::{LookupOptions, changes, confirm_pair, identifier, locate};
 mod snapshot;
 mod source;
 use crate::{CliResult as Result, finish_run, model::Session};
@@ -35,32 +35,28 @@ pub struct Ask {
     #[arg(long, conflicts_with_all = ["file", "across", "compare", "memory", "project", "propose", "verbatim"])]
     repo: Option<PathBuf>,
     /// Literal symbol or error text. Defaults to a backtick-delimited term or snake_case symbol in the question.
-    #[arg(long, requires = "repo")]
+    #[arg(long, requires = "repo", conflicts_with_all = ["infer_focus", "file"])]
     focus: Option<String>,
-    /// Infer a function from adjacent words. Defaults to Python. Use =js for JavaScript and TypeScript.
-    #[arg(long, value_enum, num_args = 0..=1, require_equals = true, default_missing_value = "python",
-          requires = "repo", conflicts_with_all = ["focus", "changes_since"])]
-    infer_focus: Option<repo::Language>,
-    /// Require a whole ASCII identifier instead of a substring in repository questions.
-    #[arg(long, requires = "repo", conflicts_with_all = ["file", "callers", "require_chain_citations", "changes_since", "expect_head"])]
-    whole_identifier: bool,
-    /// Follow direct Python return wrappers to their callers and tests.
-    #[arg(long, requires = "repo")]
-    callers: bool,
+    #[command(flatten)]
+    lookup: LookupOptions,
     /// Publish only with citations to the source return and a downstream assertion.
-    #[arg(long, requires = "callers")]
+    #[arg(long, requires = "callers", conflicts_with_all = ["whole_identifier", "changes_since", "expect_head", "file"])]
     require_chain_citations: bool,
     /// Ask only about committed source changes from this reviewed full commit ID.
-    #[arg(long, requires_all = ["repo", "expect_head"], conflicts_with_all = ["focus", "callers"])]
+    #[arg(long, requires_all = ["repo", "expect_head"], conflicts_with_all = ["focus", "lookup_options"])]
     changes_since: Option<String>,
     /// Require this exact reviewed HEAD for a change question.
-    #[arg(long, requires = "changes_since")]
+    #[arg(long, requires = "changes_since", conflicts_with = "lookup_options")]
     expect_head: Option<String>,
     /// Search two to four files together in one session. Emits JSON.
     #[arg(long, conflicts_with_all = ["compare", "memory", "project", "propose"])]
     across: bool,
     /// One UTF-8 file, at most 256 KiB each. Repeat with --compare or --across.
-    #[arg(long, required_unless_present = "repo")]
+    #[arg(
+        long,
+        required_unless_present = "repo",
+        conflicts_with = "lookup_options"
+    )]
     file: Vec<PathBuf>,
     /// Select a single project note to send with this question.
     #[arg(long, requires = "project")]
@@ -257,14 +253,7 @@ impl Ask {
             return repo::ask(
                 root,
                 self.focus.as_deref(),
-                self.infer_focus,
-                if self.whole_identifier {
-                    repo::Mode::Whole
-                } else if self.callers {
-                    repo::Mode::Callers
-                } else {
-                    repo::Mode::Literal
-                },
+                &self.lookup,
                 self.require_chain_citations,
                 self.query,
                 ledger,
