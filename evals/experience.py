@@ -152,8 +152,9 @@ def evaluate(args, tmp, plan):
                 qualifies=all(qualifies(pairs) for pairs in groups.values()))
 
 
-def arguments(description):
-    parser = argparse.ArgumentParser(description=description)
+def arguments(description, *, parser=None):
+    if parser is None:
+        parser = argparse.ArgumentParser(description=description)
     parser.add_argument('--model', required=True)
     parser.add_argument('--port', type=int, required=True)
     args = parser.parse_args()

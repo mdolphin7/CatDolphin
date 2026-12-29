@@ -38,3 +38,5 @@ and an upper limit also passed both positive and both negative checks. No
 manual corrections were made. Total time includes probe execution. Model
 usage includes failed attempts and excludes the fixture's synthetic counters.
 This measures whether the rule transfers. It establishes no token savings.
+
+To measure the cost of retrying rejected proposals with a real local model, see [fallback evaluation](phase-81.md).
