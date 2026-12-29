@@ -291,11 +291,12 @@ impl Repair {
     ) -> Result<Receipt<'_>> {
         progress.reason = "selection";
         let mut project = Project::load(self).await?;
+        let mut local_edit = None;
         if let Some(symbol) = &self.symbol {
             if self.local_rule.is_some() {
                 progress.reason = "pair";
             }
-            crate::ask::confirm_pair(
+            let import_line = crate::ask::confirm_pair(
                 &self.repo,
                 &project.base,
                 symbol,
@@ -303,13 +304,11 @@ impl Repair {
                 &project.test,
             )
             .await?;
+            if self.local_rule.is_some() {
+                progress.reason = "contract";
+                local_edit = Some(project.subtraction(import_line).await?);
+            }
         }
-        let local_edit = if self.local_rule.is_some() {
-            progress.reason = "contract";
-            Some(project.subtraction().await?)
-        } else {
-            None
-        };
         progress.reason = "baseline";
         let mut holdout = project.holdout().await?;
         let baseline = project.verify(None).await?;

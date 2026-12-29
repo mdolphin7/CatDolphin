@@ -151,6 +151,42 @@ fn render_patch(path: &str, lines: &[&str], edits: &[(usize, &str)]) -> String {
     patch
 }
 
+fn shadows(entry: &str, paths: &[String]) -> bool {
+    let matches = |candidate: &str| paths.iter().any(|p| p.eq_ignore_ascii_case(candidate));
+    let entry = entry.to_ascii_lowercase();
+    let Some((base, ext)) = entry.rsplit_once('.') else {
+        return false;
+    };
+    let (dir, file) = base.split_at(base.rfind('/').map_or(0, |i| i + 1));
+    match ext {
+        "py" => matches(&entry),
+        "pyc" => {
+            if matches(&format!("{base}.py")) {
+                return true;
+            }
+            let Some(parent) = dir.strip_suffix("__pycache__/") else {
+                return false;
+            };
+            (parent.is_empty() || parent.ends_with('/'))
+                && file
+                    .split_once('.')
+                    .is_some_and(|(stem, _)| matches(&format!("{parent}{stem}.py")))
+        }
+        "so" | "pyd" => {
+            let stem = match file.split_once('.') {
+                Some((stem, tag))
+                    if tag == "abi3" || tag.starts_with("cpython-") || tag.starts_with("cp3") =>
+                {
+                    stem
+                }
+                _ => file,
+            };
+            matches(&format!("{dir}{stem}.py"))
+        }
+        _ => false,
+    }
+}
+
 impl<'a> Project<'a> {
     pub async fn load(spec: &'a Repair) -> Result<Self> {
         if !spec.repo.join(".git").exists() {
@@ -314,7 +350,7 @@ impl<'a> Project<'a> {
         }
     }
     // Match only the complete, reviewed three-line module and one literal setting.
-    pub(super) async fn subtraction(&self) -> Result<Edit> {
+    pub(super) async fn subtraction(&self, import_line: usize) -> Result<Edit> {
         let mismatch = "unsupported subtraction contract";
         let symbol = self.spec.symbol.as_deref().ok_or(mismatch)?;
         let [(path, setting)] = self.modules.as_slice() else {
@@ -326,13 +362,24 @@ impl<'a> Project<'a> {
             .and_then(|s| s.split_once(" import "))
             .ok_or(mismatch)?
             .0;
-        let mut paths = crate::ask::module_paths(module).ok_or(mismatch)?.to_vec();
-        if !paths.contains(path) {
-            return Err(mismatch.into());
-        }
-        // A parent module or package can also change how the setting resolves.
-        for (end, _) in module.match_indices('.') {
-            paths.extend(crate::ask::module_paths(&module[..end]).ok_or(mismatch)?);
+        let implementation = self
+            .tests
+            .lines()
+            .nth(import_line.checked_sub(1).ok_or(mismatch)?)
+            .and_then(|line| line.strip_prefix("from "))
+            .and_then(|s| s.split_once(" import "))
+            .ok_or(mismatch)?
+            .0;
+        let mut paths = Vec::new();
+        for (name, approved) in [(module, path), (implementation, &self.file)] {
+            let leaves = crate::ask::module_paths(name).ok_or(mismatch)?;
+            if !leaves.contains(approved) {
+                return Err(mismatch.into());
+            }
+            paths.extend(leaves);
+            for (end, _) in name.match_indices('.') {
+                paths.extend(crate::ask::module_paths(&name[..end]).ok_or(mismatch)?);
+            }
         }
         // unittest discovery also prepends each suite's directory to sys.path.
         let roots = paths.len();
@@ -369,21 +416,12 @@ impl<'a> Project<'a> {
             &["ls-tree", "-r", "--name-only", "-z", &self.base],
         )
         .await?;
-        for entry in tree.split_terminator('\0').filter(|entry| *entry != path) {
-            let (dir, file) = entry.split_at(entry.rfind('/').map_or(0, |i| i + 1));
-            let Some((stem, suffix)) = file.split_once('.') else {
+        for entry in tree.split_terminator('\0') {
+            if entry == path || entry == self.file {
                 continue;
-            };
-            let ext = suffix.rsplit('.').next().unwrap_or_default();
-            if matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "py" | "pyc" | "so" | "pyd"
-            ) {
-                let dir = dir.strip_suffix("__pycache__/").unwrap_or(dir);
-                let candidate = format!("{dir}{stem}.py");
-                if paths.iter().any(|p| p.eq_ignore_ascii_case(&candidate)) {
-                    return Err(mismatch.into());
-                }
+            }
+            if shadows(entry, &paths) {
+                return Err(mismatch.into());
             }
         }
         Ok(Edit {

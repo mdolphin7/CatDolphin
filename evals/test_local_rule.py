@@ -420,3 +420,29 @@ class Private(unittest.TestCase):
             self.assertIn('unsupported subtraction contract', out.stderr)
             shadow.unlink()
         self.assertEqual(self.status(), ['failed'] * len(names))
+
+    def test_dotted_source_sibling_is_not_a_shadow_but_source_package_is(self):
+        (self.repo/'policy/parcel_fee.notes.py').write_text('OTHER = 1\n')
+        self.commit()
+        self.assertEqual(self.invoke().returncode, 0)
+        shadow = self.repo/'billing/parcel_fee/__init__.py'
+        shadow.parent.mkdir()
+        shadow.write_text('OTHER = 2\n')
+        self.commit()
+        out = self.invoke()
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertIn('unsupported subtraction contract', out.stderr)
+
+    def test_cache_suffix_in_package_name_is_preserved(self):
+        task = self.plan['tasks'][0]
+        source = self.repo/task['file']
+        source.write_text(source.read_text().replace('policy.parcel_fee', 'rates__pycache__'))
+        task['shared_modules'] = ['rates__pycache__.py']
+        (self.repo/'rates__pycache__.py').write_text('DISCOUNT = 11\n')
+        shadow = self.repo/'rates__pycache__/__init__.py'
+        shadow.parent.mkdir()
+        shadow.write_text('DISCOUNT = 12\n')
+        self.commit()
+        out = self.invoke()
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertIn('unsupported subtraction contract', out.stderr)

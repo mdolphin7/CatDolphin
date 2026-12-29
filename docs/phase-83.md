@@ -18,7 +18,7 @@ source must match this three-line form with a final newline. The import, symbol
 and identifier must agree with the selected task and shared setting. The
 import may omit the source root (src) and the package initializer suffix.
 The local rule checks the pinned tree's file names for competing source,
-bytecode and native modules without loading them. It declines if the listing
+bytecode and native modules for both the implementation and setting without loading them. It declines if the listing
 exceeds 16 KiB or contains a conflict.
 
 ~~~python

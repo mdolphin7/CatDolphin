@@ -447,12 +447,12 @@ pub(crate) async fn confirm_pair(
     symbol: &str,
     file: &str,
     test: &str,
-) -> Result<()> {
+) -> Result<usize> {
     let mut remaining = SEARCH_BYTES;
     let rows = search_at(root, symbol, base, &mut remaining).await?;
     let (links, truncated) = candidates(&rows, symbol);
     if !truncated && matches!(links.as_slice(), [pair] if pair.file == file && pair.test == test) {
-        return Ok(());
+        return Ok(links[0].import_line);
     }
     Err("expected one candidate matching the approved paths".into())
 }
