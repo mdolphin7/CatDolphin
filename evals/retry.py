@@ -91,8 +91,26 @@ def measure(cli, frozen, names, cap, options, *, evidence=None, trace=None):
             or history['batches'] != [report['run_id']] or out.returncode != int(bool(report['failed']))
             or any(history[k] != report[k] for k in ('succeeded', 'failed', 'usage', 'retries'))):
         raise ValueError('inconsistent batch')
+    summary = summarize(plan, report, cap, start)
+    if evidence is not None:
+        evidence.update({t['name']: (t['attempt_outcomes'], t['receipt']) for t in tasks})
+        if ('--compact-repeats' in options) != ('compacted_retries' in report):
+            raise ValueError('unexpected compaction mode')
+        folded = report.get('compacted_retries', 0)
+        if type(folded) is not int or not 0 <= folded <= sum(
+                t['attempt_outcomes'][:-1].count('repeated') for t in tasks):
+            raise ValueError('inconsistent compaction count')
+        summary['compacted_retries'] = folded
+    if trace is not None:
+        for task in tasks:
+            trace[task['name']] = {key: task[key] for key in ('run_id', 'elapsed_ms', 'attempt_outcomes', 'usage')}
+    return summary, history['retry_limits']
+
+
+def summarize(plan, report, cap, start):
+    tasks, base = report['tasks'], plan['base']
     approved = {t['name']: t for t in plan['tasks']}
-    usage = history['usage']
+    usage = report['usage']
     incomplete = []
     passed, costs = [], {}
     for task in tasks:
@@ -117,30 +135,18 @@ def measure(cli, frozen, names, cap, options, *, evidence=None, trace=None):
             known = False
         if not known:
             incomplete.append(name)
-    if (len(passed) != history['succeeded'] or len(tasks) - len(passed) != history['failed']
+    if (len(passed) != report['succeeded'] or len(tasks) - len(passed) != report['failed']
             or any(sum(t['usage'][key] for t in tasks) != value for key, value in usage.items())):
         raise ValueError('inconsistent successes')
     summary = dict(attempts=cap, passed=passed, costs=costs, complete=not incomplete,
-                   calls=usage['calls'], retries=history['retries'], invalid=usage['invalid_calls'],
+                   calls=usage['calls'], retries=report['retries'], invalid=usage['invalid_calls'],
                    unreported=usage['unreported_calls'], tokens=usage['input'] + usage['output'],
                    seconds=round(time.monotonic() - start, 3))
     if incomplete:
         summary['incomplete_tasks'] = incomplete
     for code in ('invalid_edit', 'unchanged', 'repeated'):
         summary[code] = sum(t['attempt_outcomes'].count(code) for t in tasks)
-    if evidence is not None:
-        evidence.update({t['name']: (t['attempt_outcomes'], t['receipt']) for t in tasks})
-        if ('--compact-repeats' in options) != ('compacted_retries' in report):
-            raise ValueError('unexpected compaction mode')
-        folded = report.get('compacted_retries', 0)
-        if type(folded) is not int or not 0 <= folded <= sum(
-                t['attempt_outcomes'][:-1].count('repeated') for t in tasks):
-            raise ValueError('inconsistent compaction count')
-        summary['compacted_retries'] = folded
-    if trace is not None:
-        for task in tasks:
-            trace[task['name']] = {key: task[key] for key in ('run_id', 'elapsed_ms', 'attempt_outcomes', 'usage')}
-    return summary, history['retry_limits']
+    return summary
 
 
 def decide(control, limited):
