@@ -40,7 +40,7 @@ pub struct Ask {
     #[command(flatten)]
     lookup: LookupOptions,
     /// Publish only with citations to the source return and a downstream assertion.
-    #[arg(long, requires = "callers", conflicts_with_all = ["whole_identifier", "changes_since", "expect_head", "file"])]
+    #[arg(long, requires = "callers", conflicts_with_all = ["whole_identifier", "also_focus", "changes_since", "expect_head", "file"])]
     require_chain_citations: bool,
     /// Ask only about committed source changes from this reviewed full commit ID.
     #[arg(long, requires_all = ["repo", "expect_head"], conflicts_with_all = ["focus", "lookup_options"])]

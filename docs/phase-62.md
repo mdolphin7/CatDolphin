@@ -34,3 +34,5 @@ Eight disposable projects included four new cases, longer names and dirty workin
 | Qwen3-1.7B | 16 | 2,806 | 2.17 | 2.72 | 7/8 |
 
 Times exclude the separate previews. The smaller model sometimes returned only a number. Matching the preview establishes what evidence was available, without establishing that the answer was correct.
+
+[Compare two explicit identifiers](phase-63.md) with a single lookup and separate citations.
