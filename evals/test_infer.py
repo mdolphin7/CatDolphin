@@ -446,7 +446,7 @@ class InferFocus(unittest.TestCase):
 
     def test_integer_check_rejects_reserved_getter_names(self):
         (self.repo/'cost.py').write_text('def threshold():\n    return 14\n')
-        for ext, names in [('py', ['class', '__debug__', 'False', 'async']),
+        for ext, names in [('py', ['class', '__debug__', '__peg_parser__', 'False', 'async']),
                            ('js', ['class', 'await', 'eval', 'arguments']),
                            ('ts', ['enum', 'yield', 'interface', 'let'])]:
             path = self.repo/f'other.{ext}'
