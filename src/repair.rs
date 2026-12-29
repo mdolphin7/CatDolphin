@@ -172,6 +172,23 @@ impl Drop for LocalInterrupt {
     }
 }
 
+// Poll first so an interrupt during listener registration is covered by the flag.
+async fn interrupted(
+    listener: impl Future<Output = std::io::Result<()>>,
+    cancelled: &AtomicBool,
+) -> std::io::Result<()> {
+    let mut listener = std::pin::pin!(listener);
+    std::future::poll_fn(|cx| {
+        let signal = listener.as_mut().poll(cx);
+        if cancelled.load(Ordering::SeqCst) {
+            std::task::Poll::Ready(Ok(()))
+        } else {
+            signal
+        }
+    })
+    .await
+}
+
 impl Repair {
     pub fn execute(mut self, ledger: &mut Ledger, as_json: bool) -> Result<()> {
         if !cfg!(any(target_os = "macos", target_os = "linux")) {
@@ -216,8 +233,7 @@ impl Repair {
         let result: Result<Option<Receipt<'_>>> = rt.block_on(async {
             tokio::select! {
                 biased;
-                signal = tokio::signal::ctrl_c() => signal.map(|_| None).map_err(Into::into),
-                _ = std::future::ready(()), if cancelled.load(Ordering::SeqCst) => Ok(None),
+                signal = interrupted(tokio::signal::ctrl_c(), &cancelled) => signal.map(|_| None).map_err(Into::into),
                 result = tokio::time::timeout(deadline, self.solve(ledger, id, &mut progress, false)) => {
                     let solved = result.map_err(|_| "repair timed out")?;
                     match solved {
@@ -479,6 +495,20 @@ impl Repair {
 #[cfg(test)]
 mod tests {
     use super::Edit;
+
+    #[tokio::test]
+    async fn interrupt_during_registration_needs_no_second_signal() {
+        let flag = super::AtomicBool::new(false);
+        let listener = std::future::poll_fn(|_| {
+            flag.store(true, super::Ordering::SeqCst);
+            std::task::Poll::Pending
+        });
+        tokio::select! {
+            biased;
+            result = super::interrupted(listener, &flag) => result.unwrap(),
+            _ = std::future::ready(()) => panic!("missed startup interrupt"),
+        }
+    }
 
     #[test]
     fn restore_only_single_line_conditional_candidates() {
