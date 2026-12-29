@@ -252,6 +252,14 @@ fn adopt_only_matching_legacy_ledgers() {
         db.pragma_update(None, "user_version", version).unwrap();
         db.execute("INSERT INTO runs(label) VALUES ('legacy')", [])
             .unwrap();
+        let reader = Ledger::open_read_only(&path).unwrap();
+        assert_eq!(reader.status().unwrap().runs[0].label, "legacy");
+        assert_eq!(
+            db.pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0))
+                .unwrap(),
+            0
+        );
+        drop(reader);
         let ledger = Ledger::open(&path).unwrap();
         assert_eq!(ledger.status().unwrap().runs[0].label, "legacy");
         assert!(ledger.status_at(1).unwrap().runs.is_empty());
@@ -403,6 +411,15 @@ fn repair_experience_is_bounded_isolated_and_survives_restart() {
     let mut db = Ledger::open(&path).unwrap();
     let summary = history.summary(&db).unwrap();
     assert_eq!(summary.batches, ids[..4]);
+    let report = history.by_batch(&db, false).unwrap();
+    assert_eq!(report.by_batch.len(), 4);
+    for (batch, id) in report.by_batch.iter().zip(&ids) {
+        assert_eq!(batch.batches, [*id]);
+        assert_eq!(batch.succeeded, 2);
+        assert_eq!(batch.usage.cached, 120);
+        assert_eq!(batch.usage.known_cost_microusd, 250);
+    }
+    assert!(second.by_batch(&db, false).unwrap().by_batch.is_empty());
     assert_eq!(summary.succeeded, 8);
     let totals = summary.usage;
     assert_eq!(
@@ -424,6 +441,7 @@ fn repair_experience_is_bounded_isolated_and_survives_restart() {
     )
     .unwrap();
     assert!(second.summary(&db).is_err());
+    assert!(second.by_batch(&db, false).is_err());
     assert!(second.clear(&mut db).unwrap());
     assert_eq!(history.summary(&db).unwrap().succeeded, 8);
     assert!(history.clear(&mut db).unwrap());
@@ -473,6 +491,7 @@ fn failed_experience_update_rolls_back_finish_and_does_not_double_count() {
     sql.execute("UPDATE runs SET label='other' WHERE parent=?", [id])
         .unwrap();
     assert!(history.summary(&db).is_err());
+    assert!(history.by_batch(&db, true).is_err());
 }
 
 #[test]
@@ -496,7 +515,13 @@ fn simultaneous_experience_updates_keep_both_batches() {
         writer.join().unwrap();
     }
     let history = catdolphin::RepairHistory::new(tmp.path()).unwrap();
-    let mut summary = history.summary(&db).unwrap();
+    let report = history.by_batch(&db, true).unwrap();
+    let mut summary = report.summary;
+    assert_eq!(report.by_batch.len(), 2);
+    for (batch, id) in report.by_batch.iter().zip(&summary.batches) {
+        assert_eq!(batch.batches, [*id]);
+        assert_eq!(batch.usage.calls, 2);
+    }
     summary.batches.sort();
     expected.sort();
     assert_eq!(summary.batches, expected);
@@ -642,7 +667,88 @@ fn retry_replay_counts_reported_gaps_once_and_refuses_ambiguous_order() {
             assert_eq!(first.skipped_reported_tokens, 0);
         } else {
             assert!(history.retry_limits(&db).is_err());
+            assert!(history.by_batch(&db, true).is_err());
+            let groups = history.by_batch(&db, false).unwrap().by_batch;
+            assert_eq!(groups[0].usage.unreported_calls, 3);
+            assert_eq!(groups[1].usage.unreported_calls, 1);
             assert_eq!(history.summary(&db).unwrap().failed, 4);
         }
     }
+}
+
+#[test]
+fn read_only_experience_groups_interleaved_children_by_parent_in_finish_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("db");
+    let history = catdolphin::RepairHistory::new(tmp.path()).unwrap();
+    assert!(Ledger::open_read_only(&path).is_err());
+    assert!(!path.exists());
+    let mut db = Ledger::open(&path).unwrap();
+    let first = db.start("repair_batch", None).unwrap();
+    let failed = db.start("repair", Some(first)).unwrap();
+    let second = verified_batch(&mut db);
+    let late = db.start("repair", Some(first)).unwrap();
+    let skipped = db.start("repair", Some(first)).unwrap();
+    let mut call = sample("one");
+    call.cost_microusd = None;
+    db.record(failed, call).unwrap();
+    db.record_invalid(failed, "two".into(), "fixture".into())
+        .unwrap();
+    db.finish_with_usage_gaps(failed, Outcome::Failed, Some(1))
+        .unwrap();
+    for id in ["a", "b", "c", "d"] {
+        db.record(late, sample(id)).unwrap();
+    }
+    db.finish(late, Outcome::Succeeded).unwrap();
+    db.finish(skipped, Outcome::Failed).unwrap();
+    history
+        .finish(&mut db, second, 2, Outcome::Succeeded)
+        .unwrap();
+    history.finish(&mut db, first, 3, Outcome::Failed).unwrap();
+    let mut reader = Ledger::open_read_only(&path).unwrap();
+    assert!(reader.start("not writable", None).is_err());
+    let detail = history.by_batch(&reader, true).unwrap();
+    assert_eq!(detail.summary.batches, [first, second]);
+    let rows = detail.by_batch;
+    assert_eq!(rows.len(), 2);
+    let mixed = &rows[0];
+    assert_eq!(mixed.batches, [first]);
+    assert_eq!(
+        (mixed.succeeded, mixed.failed, mixed.failed_without_call),
+        (1, 2, 1)
+    );
+    assert_eq!(
+        (
+            mixed.retries,
+            mixed.recovered_after_retry,
+            mixed.failed_after_retry
+        ),
+        (4, 1, 1)
+    );
+    let u = &mixed.usage;
+    assert_eq!(
+        (
+            u.calls,
+            u.unreported_calls,
+            u.invalid_calls,
+            u.unpriced_calls
+        ),
+        (5, 1, 1, 1)
+    );
+    assert_eq!(
+        (u.input, u.output, u.cached, u.known_cost_microusd),
+        (500, 100, 300, 500)
+    );
+    assert_eq!(rows[1].batches, [second]);
+    assert_eq!(rows[1].usage.calls, 2);
+    assert_eq!(detail.summary.retry_limits.unwrap()[3].verified_here, 1);
+    assert!(history.clear(&mut db).unwrap());
+    assert!(
+        history
+            .by_batch(&reader, false)
+            .unwrap()
+            .by_batch
+            .is_empty()
+    );
+    assert_eq!(reader.status().unwrap().totals.calls, 7);
 }

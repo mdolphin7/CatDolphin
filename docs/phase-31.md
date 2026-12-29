@@ -33,3 +33,5 @@ Two four-task synthetic batches used four attempts, 1,024 completion tokens and 
 | Guard clauses | Qwen3-1.7B | 0/4 | 12 | 5,604 | 4.13 → 4.16 |
 | Separate cases | Qwen3-4B-Instruct-2507 | 4/4 | 2 | 1,896 | 4.60 → 4.64 |
 | Separate cases | Qwen3-1.7B | 1/4 | 11 | 5,293 | 4.38 → 4.38 |
+
+To see which recent batches account for retries and usage, [inspect experience by batch](phase-69.md).
