@@ -224,10 +224,10 @@ class Extra(unittest.TestCase):
         self.assertEqual(self.status(), ['cancelled'])
 
     def test_interrupt_while_delivering_or_waiting_for_finish_lock(self):
-        for phase in ('delivery', 'lock'):
+        for phase in ('delivery', 'lock', 'reader'):
             with self.subTest(phase=phase):
                 self.interrupt_delivery(phase)
-        self.assertEqual(self.status(), ['cancelled', 'cancelled'])
+        self.assertEqual(self.status(), ['cancelled'] * 3)
 
     def interrupt_delivery(self, phase):
         reader, writer = os.pipe()
@@ -250,12 +250,15 @@ class Extra(unittest.TestCase):
                     with sqlite3.connect(self.repo.parent/'ledger') as db:
                         if phase == 'lock':
                             db.execute('BEGIN IMMEDIATE')
+                        elif phase == 'reader':
+                            db.execute('BEGIN')
+                            self.assertEqual(db.execute("SELECT count(*) FROM runs WHERE state='running'").fetchone()[0], 1)
                         else:
                             child.send_signal(signal.SIGINT)
                             time.sleep(.1)
                         while size:
                             size -= len(os.read(reader, size))
-                        if phase == 'lock':
+                        if phase != 'delivery':
                             self.assertTrue(select.select([reader], [], [], 4)[0])
                             self.assertTrue(os.read(reader, 4096))
                             child.send_signal(signal.SIGINT)

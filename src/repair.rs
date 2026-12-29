@@ -228,7 +228,7 @@ impl Repair {
         if !local {
             return finish_run(ledger, id, publication)?.ok_or_else(|| "repair interrupted".into());
         }
-        let outcome = ledger.finish_deciding(id, None, || match publication {
+        let outcome = ledger.finish_deciding(id, || match publication {
             _ if interrupt.is_finished() => Outcome::Cancelled,
             Ok(Some(())) => Outcome::Succeeded,
             Ok(None) => Outcome::Cancelled,

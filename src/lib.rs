@@ -400,20 +400,23 @@ impl Ledger {
         outcome: Outcome,
         unreported_calls: Option<u32>,
     ) -> Result<()> {
-        self.finish_deciding(id, unreported_calls, || outcome)
-            .map(drop)
+        let tx = self.0.transaction_with_behavior(Immediate)?;
+        Self::finish_in(&tx, id, outcome, unreported_calls)?;
+        tx.commit()?;
+        Ok(())
     }
 
-    /// Decide the terminal state after waiting for the write lock.
+    /// Wait for readers as well as writers before choosing a cancellable run's outcome.
     pub fn finish_deciding(
         &mut self,
         id: i64,
-        unreported_calls: Option<u32>,
         decide: impl FnOnce() -> Outcome,
     ) -> Result<Outcome> {
-        let tx = self.0.transaction_with_behavior(Immediate)?;
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)?;
         let outcome = decide();
-        Self::finish_in(&tx, id, outcome, unreported_calls)?;
+        Self::finish_in(&tx, id, outcome, None)?;
         tx.commit()?;
         Ok(outcome)
     }
