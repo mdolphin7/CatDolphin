@@ -307,3 +307,23 @@ class Private(unittest.TestCase):
         self.assertTrue(out.returncode and not out.stdout)
         self.assertNotIn('test_hidden', out.stderr)
         self.assertEqual(self.status(), ['failed'])
+
+    def test_private_suite_must_call_target_with_pinned_value_before_cleanup(self):
+        task = self.plan['tasks'][0]
+        suite = self.repo/task['holdout']
+        for body in ['self.assertTrue(callable(total))', '''original = source.DISCOUNT
+        self.addCleanup(setattr, source, 'DISCOUNT', original)
+        source.DISCOUNT = 12
+        self.assertEqual(total(13), 10)''']:
+            suite.write_text(f'''import unittest, billing.parcel_fee as source
+from chain.parcel_fee import total
+class Private(unittest.TestCase):
+    def test_hidden(self):
+        {body}
+''')
+            self.commit()
+            out = self.invoke()
+            self.assertTrue(out.returncode and not out.stdout)
+            self.assertIn('local baseline did not verify', out.stderr)
+            self.assertNotIn('test_hidden', out.stderr)
+        self.assertEqual(self.status(), ['failed', 'failed'])

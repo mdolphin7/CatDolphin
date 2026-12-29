@@ -210,9 +210,40 @@ class Result(unittest.TestResult):
         super().addSubTest(test_case, subtest, err)
 
 
+def run_local(suite, result):
+    # Check bindings at the actual call, before test cleanup can restore them.
+    filename = os.path.realpath(source)
+    policy_path = os.path.realpath(setting)
+    seen = False
+    valid = True
+
+    def observe(frame, event, _):
+        nonlocal seen, valid
+        if event != 'call' or frame.f_code.co_name != symbol or os.path.realpath(frame.f_code.co_filename) != filename:
+            return
+        seen = True
+        value = frame.f_globals.get(constant)
+        policy = sys.modules.get(binding.module)
+        if (type(frame.f_locals.get('x')) is not int or type(value) is not int or value != expected
+                or os.path.realpath(getattr(policy, '__file__', '')) != policy_path):
+            valid = False
+
+    if sys.getprofile() is not None:
+        sys.exit(2)
+    sys.setprofile(observe)
+    try:
+        suite.run(result)
+        if not seen or not valid or sys.getprofile() is not observe:
+            sys.exit(2)
+    finally:
+        sys.setprofile(None)
+
+
 ids = sorted(names(suite))
 result = Result()
-if definition is not None and sys.getprofile() is None:
+if local_rule:
+    run_local(suite, result)
+elif definition is not None and sys.getprofile() is None:
     hint = run_visible(suite, result, definition, eligible)
 else:
     suite.run(result)

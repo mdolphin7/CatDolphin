@@ -28,6 +28,8 @@ def parcel_fee(x):
 The candidate returns the difference when x exceeds the allowance, otherwise
 zero. The CLI checks the original failure, replays the patch in isolation,
 validates the return expression and runs the visible and independent suites.
+Each suite must call the approved function on both versions with plain integer
+inputs and the pinned setting. A temporary override during a call fails validation.
 A mismatch, failed check, timeout or changed HEAD during verification withholds
 the patch. An interruption during output can leave bytes on stdout. Discard
 all output on a nonzero exit, even after the local checks passed message. No edit is written to the checkout.
