@@ -363,18 +363,28 @@ impl<'a> Project<'a> {
         {
             return Err(mismatch.into());
         }
-        // A package or alternate source root could shadow the reviewed setting.
-        let mut args = vec![
-            "ls-tree",
-            "--full-tree",
-            "--name-only",
-            "-z",
-            &self.base,
-            "--",
-        ];
-        args.extend(paths.iter().map(String::as_str));
-        if git(&self.spec.repo, &args).await? != format!("{path}\0") {
-            return Err(mismatch.into());
+        // Inspect bounded tree metadata only. Never load competing Python artifacts.
+        let tree = git(
+            &self.spec.repo,
+            &["ls-tree", "-r", "--name-only", "-z", &self.base],
+        )
+        .await?;
+        for entry in tree.split_terminator('\0').filter(|entry| *entry != path) {
+            let (dir, file) = entry.split_at(entry.rfind('/').map_or(0, |i| i + 1));
+            let Some((stem, suffix)) = file.split_once('.') else {
+                continue;
+            };
+            let ext = suffix.rsplit('.').next().unwrap_or_default();
+            if matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "py" | "pyc" | "so" | "pyd"
+            ) {
+                let dir = dir.strip_suffix("__pycache__/").unwrap_or(dir);
+                let candidate = format!("{dir}{stem}.py");
+                if paths.iter().any(|p| p.eq_ignore_ascii_case(&candidate)) {
+                    return Err(mismatch.into());
+                }
+            }
         }
         Ok(Edit {
             line: 3,

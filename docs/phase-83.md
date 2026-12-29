@@ -17,7 +17,9 @@ leading zeros and an uppercase identifier starting with a letter. The entire
 source must match this three-line form with a final newline. The import, symbol
 and identifier must agree with the selected task and shared setting. The
 import may omit the source root (src) and the package initializer suffix.
-Competing module and package paths for the setting at that commit are rejected.
+The local rule checks the pinned tree's file names for competing source,
+bytecode and native modules without loading them. It declines if the listing
+exceeds 16 KiB or contains a conflict.
 
 ~~~python
 from policy.parcel_fee import DISCOUNT

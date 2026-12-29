@@ -405,3 +405,18 @@ class Private(unittest.TestCase):
                 self.assertIn('unsupported subtraction contract', out.stderr)
                 shadow.unlink()
         self.assertEqual(self.status(), ['failed'] * 6)
+
+    def test_competing_bytecode_and_native_modules_are_never_loaded(self):
+        names = ['policy/parcel_fee.so', 'policy/parcel_fee.abi3.so', 'src/policy/parcel_fee.pyc',
+                 'spec/policy/__init__.pyc', 'independent/policy.cpython-311-darwin.so',
+                 'policy/__pycache__/parcel_fee.cpython-311.pyc']
+        for name in names:
+            shadow = self.repo/name
+            shadow.parent.mkdir(parents=True, exist_ok=True)
+            shadow.write_bytes(b'not an importable module')
+            self.commit()
+            out = self.invoke()
+            self.assertTrue(out.returncode and not out.stdout)
+            self.assertIn('unsupported subtraction contract', out.stderr)
+            shadow.unlink()
+        self.assertEqual(self.status(), ['failed'] * len(names))
