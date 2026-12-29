@@ -11,6 +11,7 @@ from evals.project import git
 
 
 INFER = '--infer-focus'
+JS = '--infer-focus=js'
 QUESTION = 'How is Parcel Weight calculated?'
 READ = dict(action='read', start=1)
 ANSWER = dict(action='answer', text='calculation', lines=[2])
@@ -101,4 +102,50 @@ class InferFocus(unittest.TestCase):
             (self.repo/'noise.py').write_text('def unrelated(x): pass\n' * 1600)
             self.commit()
             self.assertIn('supply --focus', self.ask(port, INFER).stderr)
+        self.assertFalse(requests)
+
+    def test_js_opt_in_matches_explicit_focus_without_disclosing_headers(self):
+        (self.repo/'view.tsx').write_text('  export default async function invoiceTotal<T>(x: T) {\n    return x;\n}\n')
+        (self.repo/'noise.ts').write_text(''.join(
+            f'export function noiseItem{i}(input: number, count: number, limit: number = 7) {{ return count; }}\n'
+            for i in range(600)))
+        (self.repo/'.ignored.js').write_text('function invoiceTotal(x) {return 0;}')
+        base = self.commit()
+        (self.repo/'view.tsx').write_text('DIRTY')
+        (self.repo/'extra.js').write_text('function invoiceTotal(x) {}')
+        requests = []
+        with model_server([READ, ANSWER] * 2, requests=requests) as port:
+            question = 'Invoice total 是如何计算的？'
+            self.assertNotEqual(self.ask(port, INFER, question=question).returncode, 0)
+            inferred = self.ask(port, JS, question=question)
+            explicit = self.ask(port, '--focus', 'invoiceTotal', question=question)
+        self.assertEqual(inferred.returncode, 0, inferred.stderr)
+        report = json.loads(inferred.stdout)
+        self.assertEqual((report['base'], report['inferred_focus']), (base, 'invoiceTotal'))
+        self.assertEqual(report['retrieved'], json.loads(explicit.stdout)['retrieved'])
+        self.assertEqual(len(requests), 4)
+        self.assertEqual(requests[:2], requests[2:])
+        for marker in ('noiseItem', 'DIRTY', 'extra.js', '.ignored.js', 'parcel_weight'):
+            self.assertNotIn(marker, inferred.stdout + json.dumps(requests))
+
+    def test_js_ambiguity_and_budget_block_inference(self):
+        (self.repo/'core.js').write_text('function invoiceTotal(x) {return x;}\n')
+        requests = []
+        with model_server([], requests=requests) as port:
+            for other in ['function* invoiceTotal(x) {yield x;}', 'async function *invoiceTotal(x) {}',
+                          'export default async function * invoiceTotal(x) {}', 'function*invoiceTotal() {}',
+                          'export async function invoiceTotal (x) {}', '  function invoiceTotal<T>(x:T) {}',
+                          'export const invoiceTotal = x => 0', 'function totalInvoice(x) {}',
+                          'export function noiseItem(x) {}\n' * 1800]:
+                (self.repo/'other.ts').write_text(other)
+                self.commit()
+                out = self.ask(port, JS, question='Where is invoice total?')
+                self.assertIn('supply --focus', out.stderr)
+                self.assertFalse(out.stdout)
+            (self.repo/'other.ts').unlink()
+            (self.repo/'other.py').write_text('def invoice_total(x): pass\n')
+            self.commit()
+            self.assertIn('supply --focus', self.ask(port, JS, question='Invoice total?').stderr)
+            self.assertIn('requires Python', self.ask(port, JS, '--callers').stderr)
+            self.assertEqual(self.ask(port, JS, '--focus', 'invoiceTotal').returncode, 2)
         self.assertFalse(requests)

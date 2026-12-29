@@ -30,3 +30,5 @@ Four additional projects each had an aliased wrapper, a downstream assertion and
 | Qwen3-1.7B | Inferred | 0 | 8 | 1,739 | 1.14 |
 
 The inferred and explicit reports agreed apart from the added field. The smaller model returned numbers alone. These measurements do not establish a speed or reasoning improvement.
+
+For named JavaScript and TypeScript functions, use [--infer-focus=js](phase-60.md).

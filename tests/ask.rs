@@ -14,13 +14,14 @@ fn reply(action: Value) -> String {
 }
 
 fn accept(listener: &TcpListener) -> std::net::TcpStream {
+    // A repair may run sandboxed baseline checks before requesting a reply.
     let start = Instant::now();
     let stream = loop {
         match listener.accept() {
             Ok((s, _)) => break s,
             Err(e)
                 if e.kind() == std::io::ErrorKind::WouldBlock
-                    && start.elapsed() < Duration::from_secs(8) =>
+                    && start.elapsed() < Duration::from_secs(30) =>
             {
                 thread::sleep(Duration::from_millis(5))
             }
