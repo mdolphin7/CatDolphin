@@ -465,3 +465,12 @@ test('planned progress counts finished repairs separately from cancellations and
   assert.equal(excess.progress.hidden, true);
   assert.equal(excess.title.textContent, 'Disconnected');
 });
+
+test('a failed parent before dispatch leaves both planned repairs unstarted', async () => {
+  const frame = watched('failed');
+  const nodes = viewer(async () => ({ok:true, json:async () => ({state:'finished', frame})}), '2');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(nodes.title.textContent, 'Batch failed');
+  assert.equal(nodes.phase.textContent, '0 / 2 repairs finished · Batch failed');
+  assert.equal(nodes.outcomes.textContent, '0 passed · 0 failed · 0 cancelled · 2 not started');
+});

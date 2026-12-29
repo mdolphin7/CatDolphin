@@ -21,6 +21,8 @@ def arguments():
     parser.add_argument('--trial', action='store_true', help='Run the built-in synthetic repair pair only')
     parser.add_argument('tasks', nargs='*', help='Two to eight distinct reviewed names, in order')
     parser.add_argument('--verify-pair', action='store_true', help='Verify exactly two reviewed repairs together')
+    parser.add_argument('--preflight-integration', action='store_true',
+                        help='Check reviewed cross-file integration inputs before model calls')
     parser.add_argument('--repo', type=Path)
     parser.add_argument('--model', required=True)
     parser.add_argument('--port', type=int, required=True)
@@ -30,6 +32,8 @@ def arguments():
     parser.add_argument('--delay', type=int, default=5, help='Seconds before starting (0–10)')
     parser.add_argument('--linger', type=int, default=30, help='Seconds to keep the result visible (0–180)')
     args = parser.parse_args()
+    if args.preflight_integration and (args.trial or not args.verify_pair):
+        parser.error('--preflight-integration requires an external plan and --verify-pair')
     if args.trial and (not args.model.strip() or not args.model.isprintable() or len(args.model.encode()) > 256):
         parser.error('Expected a local model alias of up to 256 bytes')
     if os.name != 'posix' or not CLI.is_file():
@@ -83,6 +87,8 @@ def run(args, server, root, interrupted, plan):
         command.extend(['--also', name])
     if args.verify_pair:
         command.append('--verify-pair')
+    if args.preflight_integration:
+        command.append('--preflight-integration')
     planned = len(args.tasks)
     previous = []
 
