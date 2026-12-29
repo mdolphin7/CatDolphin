@@ -132,7 +132,9 @@ class InferFocus(unittest.TestCase):
         (self.repo/'core.js').write_text('function invoiceTotal(x) {return x;}\n')
         requests = []
         with model_server([], requests=requests) as port:
-            for other in ['export async function invoiceTotal (x) {}', '  function invoiceTotal<T>(x:T) {}',
+            for other in ['function* invoiceTotal(x) {yield x;}', 'async function *invoiceTotal(x) {}',
+                          'export default async function * invoiceTotal(x) {}', 'function*invoiceTotal() {}',
+                          'export async function invoiceTotal (x) {}', '  function invoiceTotal<T>(x:T) {}',
                           'export const invoiceTotal = x => 0', 'function totalInvoice(x) {}',
                           'export function noiseItem(x) {}\n' * 1800]:
                 (self.repo/'other.ts').write_text(other)

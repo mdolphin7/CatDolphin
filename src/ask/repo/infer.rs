@@ -4,8 +4,9 @@ use super::{Command, Language, Path, Result, Row, Stdio, capture};
 // Include other bindings and Python definitions as ambiguity signals only.
 const JS_PREFIX: &str = concat!(
     "^[[:blank:]]*(export[[:blank:]]+(default[[:blank:]]+)?)?",
-    "(declare[[:blank:]]+)?(async[[:blank:]]+)?(function|def|const|let|var|class)",
-    "[[:blank:]]+[a-zA-Z_$][a-zA-Z0-9_$]*[[:blank:]]*[(<]?"
+    "(declare[[:blank:]]+)?(async[[:blank:]]+)?",
+    "((function|def|const|let|var|class)[[:blank:]]+|function[[:blank:]]*[*][[:blank:]]*)",
+    "[a-zA-Z_$][a-zA-Z0-9_$]*[[:blank:]]*[(<]?"
 );
 const STOP: &str =
     "how does are is the do for a an in of to at where what why when after before and or with from";
@@ -23,13 +24,18 @@ fn definition(line: &str) -> Option<&str> {
 }
 
 fn js_header(line: &str) -> Option<(&str, bool)> {
-    let mut fields = line.split_ascii_whitespace();
+    let header = line.split(['(', '<']).next()?;
+    // Generator declarations compete for the name but cannot be selected.
+    if let Some((_, name)) = header.split_once('*') {
+        return Some((name.trim(), false));
+    }
+    let mut fields = header.split_ascii_whitespace();
     let keyword = fields.find(|w| !matches!(*w, "export" | "default" | "async" | "declare"))?;
-    let tail = fields.next()?;
-    let name = tail.split(['(', '<']).next()?;
+    let name = fields.next()?;
     let callable = keyword == "function"
+        && fields.next().is_none()
         && !name.contains(['_', '$'])
-        && (tail.len() > name.len() || fields.next().is_some_and(|s| s.starts_with(['(', '<'])));
+        && header.len() < line.len();
     Some((name, callable))
 }
 
@@ -153,6 +159,8 @@ mod tests {
             |lines: &str| super::choose(lines, "item size", Language::Js).map(str::to_owned);
         assert_eq!(select(header).as_deref(), Some("itemSize"));
         for other in [
+            "async function *itemSize(",
+            "function*itemSize(",
             "function sizeItem(",
             "def item_size(",
             "const itemSize",
@@ -163,6 +171,8 @@ mod tests {
         for unsupported in [
             "const itemSize",
             "function item_size(",
+            "async function *itemSize(",
+            "function*itemSize(",
             "function sizeItem(",
             "function itemSize",
             "function ItemSize(",

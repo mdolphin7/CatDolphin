@@ -12,7 +12,7 @@ Check the **inferred_focus** field in the JSON answer. With a unique invoiceTota
 
 Use adjacent English words in order, including in a mixed-language question. The [Python phrase rules](phase-59.md) for question length and common words still apply. JavaScript mode splits lowerCamelCase at each uppercase letter. Prefer --focus for acronyms, methods, arrows, multiline headers or ambiguous names.
 
-The host looks for named function declarations in .js, .ts and .tsx. It recognizes indentation, exports, async functions and generic TypeScript headers. A matching variable, class, Python definition or second declaration can block selection. These checks only recognize simple line prefixes. Strings and comments can look like declarations. The search cannot resolve imports, scopes or runtime behavior.
+The host looks for named function declarations in .js, .ts and .tsx. It recognizes indentation, exports, async functions and generic TypeScript headers. A matching variable, class, generator, Python definition or second declaration can block selection. These checks only recognize simple line prefixes. Strings and comments can look like declarations. The search cannot resolve imports, scopes or runtime behavior.
 
 The option requires --repo and excludes --focus, --changes-since and --callers. Bare --infer-focus still selects Python. The host searches fixed declaration prefixes at the pinned commit. Discovery has a 32 KiB output limit within the shared 64 KiB and ten-second search limits. No repository code runs or gains permission to run.
 
