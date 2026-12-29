@@ -27,3 +27,5 @@ Repository retrieval has a separate ten-second timeout and a 64 KiB Git output c
 On a 126-file synthetic repository, Qwen3-4B-Instruct-2507 identified floor division as the cause of dropped partial pages in both English and Chinese. It also located the caller using a page size of 25 and explained the nonpositive size check from an error literal. All returned locations and excerpts matched the pinned commit, despite a dirty source and an untracked decoy. The Chinese answer cited the definition and test but omitted the actual division line. The four questions used 11 calls, 3,914 reported tokens and 7.96 seconds without human correction. This trial exercised one small defect with 120 unrelated modules. It did not apply a fix or run tests in that repository.
 
 To follow Python wrappers to downstream tests, see [caller evidence](phase-26.md). To find candidate Python implementation and test pairs without a model, see [local candidate lookup](phase-17b.md).
+
+To ask using adjacent English words without supplying the exact Python name, try [--infer-focus](phase-59.md).

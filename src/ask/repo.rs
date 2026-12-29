@@ -1,6 +1,7 @@
 //! Search an immutable tree. Model responses never become paths or commands.
 mod callers;
 mod changes;
+mod infer;
 use super::{Query, Result, Source, finish_run};
 use crate::process::capture;
 use catdolphin::Ledger;
@@ -54,6 +55,8 @@ const SOURCE_PATHS: &[&str] = &[
 #[derive(Serialize)]
 struct Lookup {
     base: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inferred_focus: Option<String>,
     retrieved: Vec<Row>,
     candidates: Vec<Candidate>,
     candidates_truncated: bool,
@@ -71,9 +74,22 @@ async fn head(root: &Path) -> Result<String> {
     Ok(capture(&mut git, root, 128).await?.trim().to_owned())
 }
 
-async fn search(root: &Path, term: &str, follow: bool) -> Result<Lookup> {
+enum Focus<'a> {
+    Literal(&'a str),
+    Question(&'a str),
+}
+
+async fn search(root: &Path, focus: Focus<'_>, follow: bool) -> Result<Lookup> {
     let base = head(root).await?;
     let mut remaining = SEARCH_BYTES;
+    let inferred;
+    let term = match focus {
+        Focus::Literal(term) => term,
+        Focus::Question(question) => {
+            inferred = infer::select(root, &base, question, &mut remaining).await?;
+            &inferred
+        }
+    };
     let mut rows = search_at(root, term, &base, &mut remaining).await?;
     let (candidates, candidates_truncated) = candidates(&rows, term);
     let caller_trace = if follow {
@@ -83,6 +99,7 @@ async fn search(root: &Path, term: &str, follow: bool) -> Result<Lookup> {
     };
     Ok(Lookup {
         base,
+        inferred_focus: matches!(focus, Focus::Question(_)).then(|| term.to_owned()),
         retrieved: rows,
         candidates,
         candidates_truncated,
@@ -273,39 +290,51 @@ pub(crate) async fn confirm_pair(
     Err("expected one candidate matching the approved paths".into())
 }
 
-fn lookup(root: &Path, term: &str, follow: bool) -> Result<Lookup> {
-    if follow && !identifier(term) {
-        return Err("--callers needs a Python symbol".into());
-    }
-    if term.trim().is_empty() || term.len() > 256 || term.chars().any(char::is_control) {
-        return Err("invalid search focus".into());
+fn lookup(root: &Path, focus: Focus<'_>, follow: bool) -> Result<Lookup> {
+    if let Focus::Literal(term) = focus {
+        if follow && !identifier(term) {
+            return Err("--callers needs a Python symbol".into());
+        }
+        if term.trim().is_empty() || term.len() > 256 || term.chars().any(char::is_control) {
+            return Err("invalid search focus".into());
+        }
     }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(10), search(root, term, follow))
+        tokio::time::timeout(Duration::from_secs(10), search(root, focus, follow))
             .await
             .map_err(|_| "repository search timed out")?
     })
 }
 
 pub(crate) fn locate(root: &Path, term: &str, follow: bool) -> Result<()> {
-    crate::publish_json(&lookup(root, term, follow)?)
+    crate::publish_json(&lookup(root, Focus::Literal(term), follow)?)
 }
 
 pub(super) fn ask(
     root: &Path,
     literal: Option<&str>,
+    infer_focus: bool,
     follow: bool,
     require_chain_citations: bool,
     mut query: Query,
     ledger: &mut Ledger,
 ) -> Result<()> {
-    let term = literal
-        .or_else(|| focus(&query.question))
-        .ok_or("supply --focus with a symbol or error")?;
-    let mut result = lookup(root, term, follow)?;
+    let selection = if infer_focus {
+        if focus(&query.question).is_some() || query.question.contains('`') {
+            return Err("omit --infer-focus for an explicit symbol".into());
+        }
+        Focus::Question(&query.question)
+    } else {
+        Focus::Literal(
+            literal
+                .or_else(|| focus(&query.question))
+                .ok_or("supply --focus with a symbol or error")?,
+        )
+    };
+    let mut result = lookup(root, selection, follow)?;
     let required = if require_chain_citations {
         Some(
             result
