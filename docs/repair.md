@@ -12,7 +12,7 @@ The default selects exactly one Python file each under src/ and tests/, ignoring
 ## Verification
 
 1. Pin HEAD and copy only the two blobs to a temporary directory. Ignore local edits. Run the original tests and require a failing assertion.
-2. Request one changed return statement. The host constructs a unified diff, applies it to a fresh copy and compares the result with the expected bytes. A Python syntax tree check limits the change to one expression with arithmetic, comparisons, conditionals, names and numeric or boolean constants.
+2. Request one changed return statement. The host constructs a unified diff, applies it to a fresh copy and compares the result with the expected bytes. A Python syntax tree check limits the change to one expression with arithmetic, comparisons, conditionals, names and numeric or boolean constants. On verified pair retries the host can [restore an omitted return keyword](phase-76.md) for a conditional expression.
 3. Rerun the same test IDs. Reject skipped tests, errors, missing imports and empty suites. Give feedback on invalid edits, failed assertions, candidate discovery errors and candidate test exceptions. A baseline with test errors stops before model inference. Stop on runner errors. Check HEAD again before accepting a result.
 4. Publish the verified patch or JSON receipt to stdout with a three-second write budget. A failed write fails the run and preserves recorded model usage. Discard partial output on failure.
 5. Review the patch against that commit before applying. The checkout can change after verification. Passing selected tests cannot establish general correctness. The command never applies the patch to the checkout.

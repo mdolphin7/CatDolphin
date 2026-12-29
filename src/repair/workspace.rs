@@ -123,7 +123,7 @@ async fn read_blob(root: &Path, base: &str, path: &str) -> Result<String> {
 
 // Python also accepts return(x), return-x and a bare return.
 // The verifier checks the actual AST before importing the candidate.
-fn is_return(s: &str) -> bool {
+pub(super) fn is_return(s: &str) -> bool {
     s.trim_start()
         .strip_prefix("return")
         .is_some_and(|tail| !tail.starts_with(|c: char| c == '_' || c.is_alphanumeric()))
