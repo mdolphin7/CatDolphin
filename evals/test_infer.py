@@ -293,7 +293,7 @@ class InferFocus(unittest.TestCase):
         file = ['--file', self.repo/'cost.py']
         change = ['--repo', self.repo, '--changes-since', base, '--expect-head', base]
         for flags in [file, change]:
-            for constraint in [['--lookup-head', base], ['--require-chain-citations'],
+            for constraint in [['--lookup-head', base], ['--also-focus', 'second'], ['--require-chain-citations'],
                                [INFER], ['--whole-identifier'], ['--callers'], ['--focus', 'parcel_weight']]:
                 out = subprocess.run(self.cli + ['ask', QUESTION, '--model', 'fixture', *flags, *constraint],
                                      capture_output=True, timeout=5)
@@ -301,3 +301,84 @@ class InferFocus(unittest.TestCase):
         for flags in [[JS, '--callers'], [INFER, '--whole-identifier', '--callers']]:
             self.assertNotEqual(self.locate(QUESTION, *flags).returncode, 0)
         self.assertFalse(Path(self.cli[-1]).exists())
+
+    def test_joint_lookup_matches_preview_and_charges_withheld_answers(self):
+        (self.repo/'app.ts').write_text('export function itemPrice() {\n  return 20;\n}\n')
+        (self.repo/'noise.py').write_text('old_parcel_weight = 77\nitemPriceOld = 8\n')
+        base = self.commit()
+        (self.repo/'app.ts').write_text('DIRTY')
+        flags = ['--also-focus', 'itemPrice', '--lookup-head', base]
+        preview = json.loads(self.locate('parcel_weight', *flags).stdout)
+        self.assertFalse(Path(self.cli[-1]).exists())
+        self.assertEqual(preview['comparison'], [{'identifier': 'parcel_weight', 'evidence': [4, 5]},
+                                                 {'identifier': 'itemPrice', 'evidence': [1, 2]}])
+        self.assertEqual([row['matched'] for row in preview['retrieved']], [True, False, False, True, False])
+        actions = []
+        for lines in [[2], [5, 5], [3, 5], [5, 2]]:
+            actions.extend([READ, dict(ANSWER, lines=lines)])
+        requests = []
+        with model_server(actions, requests=requests) as port:
+            for _ in range(3):
+                out = self.ask(port, '--focus', 'parcel_weight', *flags)
+                self.assertNotEqual(out.returncode, 0)
+                self.assertFalse(out.stdout)
+                self.assertIn('cite a complete observed line', out.stderr)
+            out = self.ask(port, '--focus', 'parcel_weight', *flags)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        answer = json.loads(out.stdout)
+        self.assertEqual(answer['comparison'], preview['comparison'])
+        self.assertEqual([dict(row, cited=False) for row in answer['retrieved']], preview['retrieved'])
+        self.assertEqual([r['line'] for r in answer['retrieved'] if r['cited']], [2, 2])
+        self.assertEqual(len(requests), 8)
+        for marker in ['DIRTY', 'noise.py', 'itemPriceOld', str(self.repo)]:
+            self.assertNotIn(marker, out.stdout + json.dumps(requests))
+        totals = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))['totals']
+        self.assertEqual((totals['calls'], totals['input'], totals['output']), (8, 56, 24))
+
+    def test_joint_lookup_deduplicates_shared_context_and_requires_distinct_observations(self):
+        (self.repo/'cost.py').write_text('limit_a = 7\nlimit_b = 9\ncheck(limit_a, limit_b)\n')
+        self.commit()
+        flags = ['--also-focus', 'limit_b', '--whole-identifier']
+        preview = json.loads(self.locate('limit_a', *flags).stdout)
+        self.assertEqual(len(preview['retrieved']), 3)
+        self.assertEqual([side['evidence'] for side in preview['comparison']], [[1], [2]])
+        with model_server([READ, dict(ANSWER, lines=[1, 3]), dict(ANSWER, lines=[1, 2]),
+                           READ, dict(ANSWER, lines=[1, 2])]) as port:
+            args = ['--focus', 'limit_a', *flags]
+            self.assertIn('cite a complete observed line', self.ask(port, *args).stderr)
+            self.assertIn('not observed', self.ask(port, *args).stderr)
+            self.assertEqual(self.ask(port, *args).returncode, 0)
+
+    def test_joint_lookup_rejects_invalid_or_missing_sides_before_inference(self):
+        (self.repo/'cost.py').write_text('limit_a = 1\ncompare(limit_a, limit_b)\nlimit_b_old = 3\n')
+        base = self.commit()
+        requests = []
+        with model_server([], requests=requests) as port:
+            for second in ['limit_a', 'limit_b', 'absent', 'a.*', 'x' * 257, '9invalid', 'é']:
+                flags = ['--also-focus', second]
+                for out in [self.locate('limit_a', *flags), self.ask(port, '--focus', 'limit_a', *flags)]:
+                    self.assertNotEqual(out.returncode, 0)
+                    self.assertFalse(out.stdout)
+            for extra in [[], [INFER], ['--callers'], ['--require-chain-citations'],
+                          ['--changes-since', base, '--expect-head', base]]:
+                out = self.ask(port, '--also-focus', 'limit_b', *extra, question='Compare limit_a')
+                self.assertNotEqual(out.returncode, 0)
+        self.assertFalse(requests)
+
+    def test_joint_lookup_checks_head_before_publication_and_accounts_for_missing_usage(self):
+        base = self.commit()
+        args = ['--focus', 'parcel_weight', '--also-focus', 'parcel_width', '--lookup-head', base]
+
+        def replies():
+            yield READ
+            (self.repo/'marker').write_text('new')
+            self.commit()
+            yield dict(ANSWER, lines=[2, 4])
+
+        with model_server(replies(), report_usage=False) as port:
+            out = self.ask(port, *args)
+            self.assertIn('HEAD changed', out.stderr)
+            self.assertFalse(out.stdout)
+            self.assertIn('HEAD differs', self.ask(port, *args).stderr)
+        totals = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))['totals']
+        self.assertEqual(totals['unreported_calls'], 2)

@@ -57,6 +57,8 @@ struct Lookup {
     base: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     inferred_focus: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comparison: Option<[Side; 2]>,
     retrieved: Vec<Row>,
     candidates: Vec<Candidate>,
     candidates_truncated: bool,
@@ -89,6 +91,9 @@ pub(crate) struct LookupOptions {
     /// Require a whole ASCII identifier instead of a substring.
     #[arg(long, requires = "repo", conflicts_with = "callers")]
     whole_identifier: bool,
+    /// Compare two explicit whole identifiers. Requires separate citations in answers.
+    #[arg(long, requires = "repo", conflicts_with_all = ["callers", "infer_focus"])]
+    also_focus: Option<String>,
     /// Follow direct Python return wrappers to their callers and tests.
     #[arg(long, requires = "repo")]
     callers: bool,
@@ -120,7 +125,21 @@ async fn search(root: &Path, focus: Focus<'_>, options: &LookupOptions) -> Resul
             &inferred
         }
     };
-    let mut rows = grep_at(root, term, &base, &mut remaining, options.whole_identifier).await?;
+    let second = options.also_focus.as_deref();
+    let mut rows = grep_at(
+        root,
+        term,
+        &base,
+        &mut remaining,
+        options.whole_identifier,
+        second,
+    )
+    .await?;
+    let comparison = if let Some(other) = second {
+        Some([side(&rows, term, other)?, side(&rows, other, term)?])
+    } else {
+        None
+    };
     if matches!(focus, Focus::Question(_, Language::Js)) && !infer::js_source(&rows, term) {
         return Err("no matching JS or TS declaration, supply --focus".into());
     }
@@ -133,6 +152,7 @@ async fn search(root: &Path, focus: Focus<'_>, options: &LookupOptions) -> Resul
     Ok(Lookup {
         base,
         inferred_focus: matches!(focus, Focus::Question(..)).then(|| term.to_owned()),
+        comparison,
         retrieved: rows,
         candidates,
         candidates_truncated,
@@ -141,7 +161,7 @@ async fn search(root: &Path, focus: Focus<'_>, options: &LookupOptions) -> Resul
 }
 
 async fn search_at(root: &Path, term: &str, base: &str, remaining: &mut usize) -> Result<Vec<Row>> {
-    grep_at(root, term, base, remaining, false).await
+    grep_at(root, term, base, remaining, false, None).await
 }
 
 // In the C locale these ranges cover ASCII punctuation except $ and _.
@@ -156,13 +176,60 @@ fn whole_match(text: &str, term: &str) -> bool {
     .any(|word| word == term)
 }
 
+#[derive(Serialize)]
+struct Side {
+    identifier: String,
+    evidence: Vec<usize>,
+}
+
+// Only exclusive hits count. A directly attached return can carry the value
+// even when the identifier itself occurs only in the function header.
+fn side(rows: &[Row], term: &str, other: &str) -> Result<Side> {
+    let mut evidence = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        if !row.matched || !whole_match(&row.excerpt, term) || whole_match(&row.excerpt, other) {
+            continue;
+        }
+        evidence.push(index + 1);
+        let header = row.excerpt.trim_end();
+        let function = if row.path.ends_with(".py") {
+            header.ends_with(':') && infer::definition(header) == Some(term)
+        } else {
+            [".js", ".ts", ".tsx"]
+                .iter()
+                .any(|ext| row.path.ends_with(ext))
+                && header.ends_with('{')
+                && infer::js_header(header) == Some((term, true))
+        };
+        if function
+            && let Some(next) = rows.get(index + 1)
+            && next.path == row.path
+            && next.line == row.line + 1
+            && !next.matched
+            && next.excerpt.starts_with([' ', '\t'])
+            && next.excerpt.trim_start().starts_with("return ")
+        {
+            evidence.push(index + 2);
+        }
+    }
+    if evidence.is_empty() {
+        return Err("each identifier needs a separate matching line".into());
+    }
+    Ok(Side {
+        identifier: term.to_owned(),
+        evidence,
+    })
+}
+
 async fn grep_at(
     root: &Path,
     term: &str,
     base: &str,
     remaining: &mut usize,
     whole: bool,
+    second: Option<&str>,
 ) -> Result<Vec<Row>> {
+    let whole = whole || second.is_some();
     let mut grep = Command::new("git");
     grep.stdin(Stdio::null()).args([
         "--no-pager",
@@ -177,11 +244,14 @@ async fn grep_at(
         "-C3",
     ]);
     if whole {
-        if term.len() > 256 || !identifier(term) {
-            return Err("--whole-identifier needs an ASCII identifier of at most 256 bytes".into());
+        grep.arg("-E");
+        for name in std::iter::once(term).chain(second) {
+            if name.len() > 256 || !identifier(name) {
+                return Err("expected an ASCII identifier of at most 256 bytes".into());
+            }
+            grep.arg("-e")
+                .arg(format!("(^|{DELIMITER}){name}({DELIMITER}|$)"));
         }
-        grep.args(["-E", "-e"])
-            .arg(format!("(^|{DELIMITER}){term}({DELIMITER}|$)"));
     } else {
         grep.args(["-F", "-e", term]);
     }
@@ -228,7 +298,7 @@ async fn grep_at(
             simple_prefix,
             excerpt: text.trim_end_matches('\r').into(),
             matched: if whole {
-                whole_match(text, term)
+                whole_match(text, term) || second.is_some_and(|name| whole_match(text, name))
             } else {
                 text.contains(term)
             },
@@ -359,6 +429,13 @@ fn lookup(
     question: &str,
     options: &LookupOptions,
 ) -> Result<Lookup> {
+    if let Some(other) = options.also_focus.as_deref()
+        && literal.is_none_or(|term| term == other)
+    {
+        return Err(
+            "--also-focus requires two distinct explicit identifiers (use --focus with ask)".into(),
+        );
+    }
     let selection = if let Some(language) = options.infer_focus {
         if question.trim().is_empty() || question.len() > 4096 {
             return Err("invalid question length".into());
@@ -467,12 +544,22 @@ pub(super) fn ask(
             let Some(answer) = answer else {
                 return Ok(None);
             };
+            let cited = |line: usize| {
+                answer.evidence.iter().any(|item| {
+                    item.line == line
+                        && context.lines().nth(line - 1) == Some(item.excerpt.as_str())
+                })
+            };
+            if let Some(sides) = &result.comparison
+                && !sides
+                    .iter()
+                    .all(|side| side.evidence.iter().copied().any(cited))
+            {
+                return Err("cite a complete observed line for each identifier".into());
+            }
             if let Some(indices) = required {
                 for index in indices {
-                    if !answer.evidence.iter().any(|item| {
-                        item.line == index + 1
-                            && context.lines().nth(index) == Some(item.excerpt.as_str())
-                    }) {
+                    if !cited(index + 1) {
                         return Err(
                             "cite the complete source return and downstream assertion".into()
                         );
@@ -539,6 +626,7 @@ mod tests {
                 &tree,
                 &mut remaining,
                 true,
+                None,
             ))
             .unwrap();
         assert_eq!(rows.len(), expected.len());
@@ -546,6 +634,26 @@ mod tests {
             rows.iter()
                 .all(|r| r.matched && expected.contains(&r.excerpt))
         );
+    }
+
+    #[test]
+    fn paired_evidence_excludes_shared_hits_and_unrelated_returns() {
+        let mut rows = vec![
+            row("a.py", 1, "def alpha():"),
+            row("a.py", 2, "    return 5"),
+            row("a.py", 3, "check(alpha, beta)"),
+            row("a.py", 4, "beta = 7"),
+        ];
+        rows[1].matched = false;
+        let first = |rows: &[Row]| super::side(rows, "alpha", "beta").unwrap().evidence;
+        assert_eq!(first(&rows), [1, 2]);
+        assert_eq!(super::side(&rows, "beta", "alpha").unwrap().evidence, [4]);
+        assert!(super::side(&rows[..3], "beta", "alpha").is_err());
+        rows[1].path = "other.py".into();
+        assert_eq!(first(&rows), [1]);
+        rows[1] = row("a.py", 3, "    return 5");
+        rows[1].matched = false;
+        assert_eq!(first(&rows), [1]);
     }
 
     fn row(path: &str, line: usize, text: &str) -> Row {

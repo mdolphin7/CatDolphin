@@ -11,7 +11,7 @@ const JS_PREFIX: &str = concat!(
 const STOP: &str =
     "how does are is the do for a an in of to at where what why when after before and or with from";
 
-fn definition(line: &str) -> Option<&str> {
+pub(super) fn definition(line: &str) -> Option<&str> {
     let (header, _) = line.split_once('(')?;
     let mut fields = header.split_ascii_whitespace();
     let mut keyword = fields.next()?;
@@ -23,7 +23,7 @@ fn definition(line: &str) -> Option<&str> {
         .then_some(name)
 }
 
-fn js_header(line: &str) -> Option<(&str, bool)> {
+pub(super) fn js_header(line: &str) -> Option<(&str, bool)> {
     let header = line.split(['(', '<']).next()?;
     // Generator declarations compete for the name but cannot be selected.
     if let Some((_, name)) = header.split_once('*') {
