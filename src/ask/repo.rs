@@ -80,12 +80,19 @@ pub(super) enum Language {
     Js,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Mode {
+    Literal,
+    Whole,
+    Callers,
+}
+
 enum Focus<'a> {
     Literal(&'a str),
     Question(&'a str, Language),
 }
 
-async fn search(root: &Path, focus: Focus<'_>, follow: bool) -> Result<Lookup> {
+async fn search(root: &Path, focus: Focus<'_>, mode: Mode) -> Result<Lookup> {
     let base = head(root).await?;
     let mut remaining = SEARCH_BYTES;
     let inferred;
@@ -96,12 +103,12 @@ async fn search(root: &Path, focus: Focus<'_>, follow: bool) -> Result<Lookup> {
             &inferred
         }
     };
-    let mut rows = search_at(root, term, &base, &mut remaining).await?;
+    let mut rows = grep_at(root, term, &base, &mut remaining, mode == Mode::Whole).await?;
     if matches!(focus, Focus::Question(_, Language::Js)) && !infer::js_source(&rows, term) {
         return Err("no matching JS or TS declaration, supply --focus".into());
     }
     let (candidates, candidates_truncated) = candidates(&rows, term);
-    let caller_trace = if follow {
+    let caller_trace = if mode == Mode::Callers {
         Some(callers::follow(root, &base, term, &mut rows, &mut remaining).await?)
     } else {
         None
@@ -117,6 +124,28 @@ async fn search(root: &Path, focus: Focus<'_>, follow: bool) -> Result<Lookup> {
 }
 
 async fn search_at(root: &Path, term: &str, base: &str, remaining: &mut usize) -> Result<Vec<Row>> {
+    grep_at(root, term, base, remaining, false).await
+}
+
+// In the C locale these ranges cover ASCII punctuation except $ and _.
+const DELIMITER: &str = "[[:space:]!-#%-/:-@[-^`{-~]";
+
+fn whole_match(text: &str, term: &str) -> bool {
+    text.split(|c: char| {
+        c.is_ascii_whitespace()
+            || c == '\x0b'
+            || (c.is_ascii_punctuation() && !matches!(c, '$' | '_'))
+    })
+    .any(|word| word == term)
+}
+
+async fn grep_at(
+    root: &Path,
+    term: &str,
+    base: &str,
+    remaining: &mut usize,
+    whole: bool,
+) -> Result<Vec<Row>> {
     let mut grep = Command::new("git");
     grep.stdin(Stdio::null()).args([
         "--no-pager",
@@ -128,14 +157,18 @@ async fn search_at(root: &Path, term: &str, base: &str, remaining: &mut usize) -
         "-n",
         "-z",
         "-I",
-        "-F",
         "-C3",
-        "-e",
-        term,
-        base,
-        "--",
     ]);
-    grep.args(SOURCE_PATHS);
+    if whole {
+        if term.len() > 256 || !identifier(term) {
+            return Err("--whole-identifier needs an ASCII identifier of at most 256 bytes".into());
+        }
+        grep.args(["-E", "-e"])
+            .arg(format!("(^|{DELIMITER}){term}({DELIMITER}|$)"));
+    } else {
+        grep.args(["-F", "-e", term]);
+    }
+    grep.args([base, "--"]).args(SOURCE_PATHS);
     let raw = capture(&mut grep, root, *remaining)
         .await
         .map_err(|_| "no matches or search failed, narrow the focus and check the repository")?;
@@ -177,7 +210,11 @@ async fn search_at(root: &Path, term: &str, base: &str, remaining: &mut usize) -
             line,
             simple_prefix,
             excerpt: text.trim_end_matches('\r').into(),
-            matched: text.contains(term),
+            matched: if whole {
+                whole_match(text, term)
+            } else {
+                text.contains(term)
+            },
             cited: false,
         });
     }
@@ -299,9 +336,9 @@ pub(crate) async fn confirm_pair(
     Err("expected one candidate matching the approved paths".into())
 }
 
-fn lookup(root: &Path, focus: Focus<'_>, follow: bool) -> Result<Lookup> {
+fn lookup(root: &Path, focus: Focus<'_>, mode: Mode) -> Result<Lookup> {
     if let Focus::Literal(term) = focus {
-        if follow && !identifier(term) {
+        if mode == Mode::Callers && !identifier(term) {
             return Err("--callers needs a Python symbol".into());
         }
         if term.trim().is_empty() || term.len() > 256 || term.chars().any(char::is_control) {
@@ -312,27 +349,28 @@ fn lookup(root: &Path, focus: Focus<'_>, follow: bool) -> Result<Lookup> {
         .enable_all()
         .build()?;
     rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(10), search(root, focus, follow))
+        tokio::time::timeout(Duration::from_secs(10), search(root, focus, mode))
             .await
             .map_err(|_| "repository search timed out")?
     })
 }
 
 pub(crate) fn locate(root: &Path, term: &str, follow: bool) -> Result<()> {
-    crate::publish_json(&lookup(root, Focus::Literal(term), follow)?)
+    let mode = if follow { Mode::Callers } else { Mode::Literal };
+    crate::publish_json(&lookup(root, Focus::Literal(term), mode)?)
 }
 
 pub(super) fn ask(
     root: &Path,
     literal: Option<&str>,
     infer_focus: Option<Language>,
-    follow: bool,
+    mode: Mode,
     require_chain_citations: bool,
     mut query: Query,
     ledger: &mut Ledger,
 ) -> Result<()> {
     let selection = if let Some(language) = infer_focus {
-        if follow && matches!(language, Language::Js) {
+        if mode == Mode::Callers && matches!(language, Language::Js) {
             return Err("--callers requires Python inference".into());
         }
         if focus(&query.question).is_some() || query.question.contains('`') {
@@ -346,7 +384,7 @@ pub(super) fn ask(
                 .ok_or("supply --focus with a symbol or error")?,
         )
     };
-    let mut result = lookup(root, selection, follow)?;
+    let mut result = lookup(root, selection, mode)?;
     let required = if require_chain_citations {
         Some(
             result
@@ -404,6 +442,52 @@ pub(super) fn ask(
 #[cfg(test)]
 mod tests {
     use super::{Row, candidates, focus};
+
+    #[test]
+    fn git_and_report_agree_on_identifier_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", root.join("absent"))
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "--template=", "-q"]);
+        let mut expected = Vec::new();
+        for c in (' '..='~').chain(['\t', '\x0b', '\x0c', 'é', '中']) {
+            let line = format!("{c}itemPrice{c}");
+            std::fs::write(root.join(format!("{}.ts", c as u32)), &line).unwrap();
+            if c.is_ascii() && !c.is_ascii_alphanumeric() && !matches!(c, '_' | '$') {
+                expected.push(line);
+            }
+        }
+        git(&["add", "."]);
+        let tree = git(&["write-tree"]);
+        let mut remaining = super::SEARCH_BYTES;
+        let rows = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(super::grep_at(
+                root,
+                "itemPrice",
+                &tree,
+                &mut remaining,
+                true,
+            ))
+            .unwrap();
+        assert_eq!(rows.len(), expected.len());
+        assert!(
+            rows.iter()
+                .all(|r| r.matched && expected.contains(&r.excerpt))
+        );
+    }
 
     fn row(path: &str, line: usize, text: &str) -> Row {
         Row {
