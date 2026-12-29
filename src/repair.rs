@@ -6,7 +6,15 @@ use crate::{CliResult as Result, finish_run, model::Session};
 use catdolphin::{Ledger, Outcome};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{num::NonZeroU16, path::PathBuf, time::Duration};
+use std::{
+    num::NonZeroU16,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use workspace::Project;
 
 #[derive(Clone, clap::Args)]
@@ -153,6 +161,17 @@ struct Progress {
     reason: &'static str,
 }
 
+// The current-thread runtime cannot poll ctrl_c during a blocking write or commit.
+#[cfg(unix)]
+struct LocalInterrupt(signal_hook_registry::SigId);
+
+#[cfg(unix)]
+impl Drop for LocalInterrupt {
+    fn drop(&mut self) {
+        signal_hook_registry::unregister(self.0);
+    }
+}
+
 impl Repair {
     pub fn execute(mut self, ledger: &mut Ledger, as_json: bool) -> Result<()> {
         if !cfg!(any(target_os = "macos", target_os = "linux")) {
@@ -175,34 +194,30 @@ impl Repair {
             self = selected.remove(0).1;
         }
         let local = self.local_rule.is_some();
-        // Keep the interrupt listener running while local receipt delivery blocks.
-        let rt = if local {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .enable_all()
-                .build()?
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        #[cfg(unix)]
+        let _interrupt = if local {
+            let flag = Arc::clone(&cancelled);
+            // SAFETY: the handler performs only a lock-free atomic store.
+            Some(LocalInterrupt(unsafe {
+                signal_hook_registry::register(libc::SIGINT, move || {
+                    flag.store(true, Ordering::SeqCst)
+                })?
+            }))
         } else {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?
+            None
         };
-        // Register before creating a run, then keep the same listener through delivery.
-        let mut listener = Box::pin(tokio::signal::ctrl_c());
-        rt.block_on(async {
-            tokio::select! {
-                biased;
-                result = &mut listener => result.and(Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "repair interrupted"))),
-                _ = std::future::ready(()) => Ok(()),
-            }
-        })?;
-        let mut interrupt = rt.spawn(listener);
         let id = ledger.start(if local { "local_repair" } else { "repair" }, None)?;
         let deadline = Duration::from_secs(self.timeout_secs);
         let mut progress = Progress::default();
         let result: Result<Option<Receipt<'_>>> = rt.block_on(async {
             tokio::select! {
                 biased;
-                signal = &mut interrupt => { signal??; Ok(None) },
+                signal = tokio::signal::ctrl_c() => signal.map(|_| None).map_err(Into::into),
+                _ = std::future::ready(()), if cancelled.load(Ordering::SeqCst) => Ok(None),
                 result = tokio::time::timeout(deadline, self.solve(ledger, id, &mut progress, false)) => {
                     let solved = result.map_err(|_| "repair timed out")?;
                     match solved {
@@ -222,6 +237,7 @@ impl Repair {
         });
         let publication = match self.model.as_deref() {
             Some(name) => progress.pending.settle(ledger, id, name).and(result),
+            None if cancelled.load(Ordering::SeqCst) => Ok(None),
             None => result,
         }
         .and_then(|receipt| receipt.map(|r| r.publish(as_json)).transpose());
@@ -229,7 +245,7 @@ impl Repair {
             return finish_run(ledger, id, publication)?.ok_or_else(|| "repair interrupted".into());
         }
         let outcome = ledger.finish_deciding(id, || match publication {
-            _ if interrupt.is_finished() => Outcome::Cancelled,
+            _ if cancelled.load(Ordering::SeqCst) => Outcome::Cancelled,
             Ok(Some(())) => Outcome::Succeeded,
             Ok(None) => Outcome::Cancelled,
             Err(_) => Outcome::Failed,

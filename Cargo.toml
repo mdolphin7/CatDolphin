@@ -25,6 +25,7 @@ sha2 = "0.10.9"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+signal-hook-registry = "1.4"
 rustix = { version = "1", features = ["fs", "event", "pty"] }
 
 [target.'cfg(not(unix))'.dependencies]

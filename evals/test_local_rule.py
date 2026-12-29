@@ -224,6 +224,8 @@ class Extra(unittest.TestCase):
         self.assertEqual(self.status(), ['cancelled'])
 
     def test_interrupt_while_delivering_or_waiting_for_finish_lock(self):
+        # The CLI's current-thread runtime is paused during publication and finalization.
+        # No asynchronous signal listener can run while either lock is held.
         for phase in ('delivery', 'lock', 'reader'):
             with self.subTest(phase=phase):
                 self.interrupt_delivery(phase)
