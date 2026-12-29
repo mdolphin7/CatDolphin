@@ -26,3 +26,5 @@ Two offline models each ran four two-task batches in a disposable synthetic chec
 | Qwen3-1.7B | 0/8 | 24 | 32 | 11,776 | 9.77 s |
 
 The larger model's four batches used 575, 928, 932 and 1,752 tokens in report order. Three of its five retries came from the oldest batch. On a separate four-task project the models verified three tasks and one task respectively. Every batch matched its recorded usage across process restarts. Clearing removed the references and preserved ledger totals.
+
+[Compare the batch results offline](phase-70.md) in the Repair experience view.
