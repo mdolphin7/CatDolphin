@@ -75,16 +75,26 @@ async fn head(root: &Path) -> Result<String> {
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
-pub(super) enum Language {
+enum Language {
     Python,
     Js,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Mode {
-    Literal,
-    Whole,
-    Callers,
+#[derive(clap::Args)]
+#[group(id = "lookup_options", multiple = true)]
+pub(crate) struct LookupOptions {
+    /// Infer a function from adjacent words. Defaults to Python. Use =js for JavaScript and TypeScript.
+    #[arg(long, value_enum, num_args = 0..=1, require_equals = true, default_missing_value = "python", requires = "repo")]
+    infer_focus: Option<Language>,
+    /// Require a whole ASCII identifier instead of a substring.
+    #[arg(long, requires = "repo", conflicts_with = "callers")]
+    whole_identifier: bool,
+    /// Follow direct Python return wrappers to their callers and tests.
+    #[arg(long, requires = "repo")]
+    callers: bool,
+    /// Require HEAD to match this full commit ID for repository lookup.
+    #[arg(long, requires = "repo")]
+    lookup_head: Option<String>,
 }
 
 enum Focus<'a> {
@@ -92,8 +102,15 @@ enum Focus<'a> {
     Question(&'a str, Language),
 }
 
-async fn search(root: &Path, focus: Focus<'_>, mode: Mode) -> Result<Lookup> {
+async fn search(root: &Path, focus: Focus<'_>, options: &LookupOptions) -> Result<Lookup> {
     let base = head(root).await?;
+    if options
+        .lookup_head
+        .as_ref()
+        .is_some_and(|expected| *expected != base)
+    {
+        return Err("HEAD differs from the reviewed commit".into());
+    }
     let mut remaining = SEARCH_BYTES;
     let inferred;
     let term = match focus {
@@ -103,12 +120,12 @@ async fn search(root: &Path, focus: Focus<'_>, mode: Mode) -> Result<Lookup> {
             &inferred
         }
     };
-    let mut rows = grep_at(root, term, &base, &mut remaining, mode == Mode::Whole).await?;
+    let mut rows = grep_at(root, term, &base, &mut remaining, options.whole_identifier).await?;
     if matches!(focus, Focus::Question(_, Language::Js)) && !infer::js_source(&rows, term) {
         return Err("no matching JS or TS declaration, supply --focus".into());
     }
     let (candidates, candidates_truncated) = candidates(&rows, term);
-    let caller_trace = if mode == Mode::Callers {
+    let caller_trace = if options.callers {
         Some(callers::follow(root, &base, term, &mut rows, &mut remaining).await?)
     } else {
         None
@@ -336,9 +353,32 @@ pub(crate) async fn confirm_pair(
     Err("expected one candidate matching the approved paths".into())
 }
 
-fn lookup(root: &Path, focus: Focus<'_>, mode: Mode) -> Result<Lookup> {
-    if let Focus::Literal(term) = focus {
-        if mode == Mode::Callers && !identifier(term) {
+fn lookup(
+    root: &Path,
+    literal: Option<&str>,
+    question: &str,
+    options: &LookupOptions,
+) -> Result<Lookup> {
+    let selection = if let Some(language) = options.infer_focus {
+        if question.trim().is_empty() || question.len() > 4096 {
+            return Err("invalid question length".into());
+        }
+        if options.callers && matches!(language, Language::Js) {
+            return Err("--callers requires Python inference".into());
+        }
+        if focus(question).is_some() || question.contains('`') {
+            return Err("omit --infer-focus for an explicit symbol".into());
+        }
+        Focus::Question(question, language)
+    } else {
+        Focus::Literal(
+            literal
+                .or_else(|| focus(question))
+                .ok_or("supply --focus with a symbol or error")?,
+        )
+    };
+    if let Focus::Literal(term) = selection {
+        if options.callers && !identifier(term) {
             return Err("--callers needs a Python symbol".into());
         }
         if term.trim().is_empty() || term.len() > 256 || term.chars().any(char::is_control) {
@@ -349,42 +389,51 @@ fn lookup(root: &Path, focus: Focus<'_>, mode: Mode) -> Result<Lookup> {
         .enable_all()
         .build()?;
     rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(10), search(root, focus, mode))
+        tokio::time::timeout(Duration::from_secs(10), search(root, selection, options))
             .await
             .map_err(|_| "repository search timed out")?
     })
 }
 
-pub(crate) fn locate(root: &Path, term: &str, follow: bool) -> Result<()> {
-    let mode = if follow { Mode::Callers } else { Mode::Literal };
-    crate::publish_json(&lookup(root, Focus::Literal(term), mode)?)
+async fn check_reviewed(root: &Path, expected: &str) -> Result<()> {
+    if tokio::time::timeout(Duration::from_secs(10), head(root)).await?? != expected {
+        return Err("HEAD changed during review".into());
+    }
+    Ok(())
+}
+
+fn still_current(root: &Path, expected: &str) -> Result<bool> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async {
+        tokio::select! {
+            biased;
+            signal = tokio::signal::ctrl_c() => signal.map(|_| false).map_err(Into::into),
+            checked = check_reviewed(root, expected) => checked.map(|_| true),
+        }
+    })
+}
+
+pub(crate) fn locate(root: &Path, term: &str, options: &LookupOptions) -> Result<()> {
+    let result = lookup(root, Some(term), term, options)?;
+    if let Some(expected) = &options.lookup_head
+        && !still_current(root, expected)?
+    {
+        return Err("interrupted".into());
+    }
+    crate::publish_json(&result)
 }
 
 pub(super) fn ask(
     root: &Path,
     literal: Option<&str>,
-    infer_focus: Option<Language>,
-    mode: Mode,
+    options: &LookupOptions,
     require_chain_citations: bool,
     mut query: Query,
     ledger: &mut Ledger,
 ) -> Result<()> {
-    let selection = if let Some(language) = infer_focus {
-        if mode == Mode::Callers && matches!(language, Language::Js) {
-            return Err("--callers requires Python inference".into());
-        }
-        if focus(&query.question).is_some() || query.question.contains('`') {
-            return Err("omit --infer-focus for an explicit symbol".into());
-        }
-        Focus::Question(&query.question, language)
-    } else {
-        Focus::Literal(
-            literal
-                .or_else(|| focus(&query.question))
-                .ok_or("supply --focus with a symbol or error")?,
-        )
-    };
-    let mut result = lookup(root, selection, mode)?;
+    let mut result = lookup(root, literal, &query.question, options)?;
     let required = if require_chain_citations {
         Some(
             result
@@ -408,7 +457,12 @@ pub(super) fn ask(
     );
     let id = ledger.start("repo", None)?;
     let result = query
-        .solve(ledger, id, Source::new(&context, false), 512)
+        .solve_checked(ledger, id, Source::new(&context, false), 512, async || {
+            if let Some(expected) = &options.lookup_head {
+                check_reviewed(root, expected).await?;
+            }
+            Ok(())
+        })
         .and_then(|answer| {
             let Some(answer) = answer else {
                 return Ok(None);
@@ -433,6 +487,11 @@ pub(super) fn ask(
             receipt["steps"] = json!(answer.steps);
             receipt["text"] = json!(answer.text);
             receipt["unreported_calls"] = json!(answer.unreported_calls);
+            if let Some(expected) = &options.lookup_head
+                && !still_current(root, expected)?
+            {
+                return Ok(None);
+            }
             crate::publish_json(&receipt)?;
             Ok(Some(()))
         });

@@ -106,12 +106,12 @@ enum Command {
     Worker,
     /// Ask about selected files or a trusted Git snapshot with checked citations.
     Ask(ask::Ask),
-    /// Locate a literal and candidate Python tests at HEAD. JSON only, no model or ledger.
+    /// Preview repository evidence at HEAD. JSON only, no model or ledger.
     Locate {
+        /// Literal search term, or a question with --infer-focus.
         literal: String,
-        /// Follow direct Python return wrappers to their callers and tests.
-        #[arg(long)]
-        callers: bool,
+        #[command(flatten)]
+        lookup: ask::LookupOptions,
         #[arg(long)]
         repo: PathBuf,
     },
@@ -325,10 +325,10 @@ fn run(cli: Cli) -> CliResult<()> {
     if let Command::Locate {
         repo,
         literal,
-        callers,
+        lookup,
     } = &cli.command
     {
-        return ask::locate(repo, literal, *callers);
+        return ask::locate(repo, literal, lookup);
     }
     if matches!(cli.command, Command::Worker) {
         return dispatch::worker();

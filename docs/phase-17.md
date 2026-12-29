@@ -31,3 +31,5 @@ To follow Python wrappers to downstream tests, see [caller evidence](phase-26.md
 To ask using adjacent English words without supplying the exact Python name, try [--infer-focus](phase-59.md).
 
 To exclude longer names that contain the search term, try [whole identifier search](phase-61.md).
+
+[Preview the evidence and pin the reviewed commit](phase-62.md) before asking a model.
