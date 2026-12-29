@@ -2,6 +2,7 @@
 mod callers;
 mod changes;
 mod infer;
+mod integers;
 use super::{Query, Result, Source, finish_run};
 use crate::process::capture;
 use catdolphin::Ledger;
@@ -59,6 +60,8 @@ struct Lookup {
     inferred_focus: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     comparison: Option<[Side; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    integer_comparison: Option<integers::Comparison>,
     retrieved: Vec<Row>,
     candidates: Vec<Candidate>,
     candidates_truncated: bool,
@@ -107,7 +110,12 @@ enum Focus<'a> {
     Question(&'a str, Language),
 }
 
-async fn search(root: &Path, focus: Focus<'_>, options: &LookupOptions) -> Result<Lookup> {
+async fn search(
+    root: &Path,
+    focus: Focus<'_>,
+    options: &LookupOptions,
+    compare_integers: bool,
+) -> Result<Lookup> {
     let base = head(root).await?;
     if options
         .lookup_head
@@ -151,10 +159,19 @@ async fn search(root: &Path, focus: Focus<'_>, options: &LookupOptions) -> Resul
     } else {
         None
     };
+    let integer_comparison = if compare_integers {
+        let sides = comparison
+            .as_ref()
+            .ok_or("integer comparison requires --also-focus")?;
+        Some(integers::compare(root, &base, &rows, sides, &mut remaining).await?)
+    } else {
+        None
+    };
     Ok(Lookup {
         base,
         inferred_focus: matches!(focus, Focus::Question(..)).then(|| term.to_owned()),
         comparison,
+        integer_comparison,
         retrieved: rows,
         candidates,
         candidates_truncated,
@@ -426,6 +443,7 @@ fn lookup(
     literal: Option<&str>,
     question: &str,
     options: &LookupOptions,
+    compare_integers: bool,
 ) -> Result<Lookup> {
     if let Some(other) = options.also_focus.as_deref()
         && literal.is_none_or(|term| term == other)
@@ -464,9 +482,12 @@ fn lookup(
         .enable_all()
         .build()?;
     rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(10), search(root, selection, options))
-            .await
-            .map_err(|_| "repository search timed out")?
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            search(root, selection, options, compare_integers),
+        )
+        .await
+        .map_err(|_| "repository search timed out")?
     })
 }
 
@@ -490,8 +511,13 @@ fn still_current(root: &Path, expected: &str) -> Result<bool> {
     })
 }
 
-pub(crate) fn locate(root: &Path, term: &str, options: &LookupOptions) -> Result<()> {
-    let result = lookup(root, Some(term), term, options)?;
+pub(crate) fn locate(
+    root: &Path,
+    term: &str,
+    options: &LookupOptions,
+    compare_integers: bool,
+) -> Result<()> {
+    let result = lookup(root, Some(term), term, options, compare_integers)?;
     if let Some(expected) = &options.lookup_head
         && !still_current(root, expected)?
     {
@@ -508,7 +534,7 @@ pub(super) fn ask(
     mut query: Query,
     ledger: &mut Ledger,
 ) -> Result<()> {
-    let mut result = lookup(root, literal, &query.question, options)?;
+    let mut result = lookup(root, literal, &query.question, options, false)?;
     let required = if require_chain_citations {
         Some(
             result

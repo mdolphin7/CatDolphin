@@ -34,3 +34,5 @@ Eight synthetic projects paired a Python setting with a TypeScript setting. Four
 | Qwen3-1.7B | 32 calls, 5,988 tokens | 16 calls, 3,351 tokens | 0/8 |
 
 Each single-name control retrieved just one side. The smaller model's eight joint replies were withheld. The larger model correctly compared the retry and timeout values, but incorrectly suggested replay after 20 days was possible despite 14-day retention. Another reply listed both numbers without drawing a conclusion. The citation check cannot verify reasoning.
+
+For isolated getters, [compare decimal return literals](phase-64.md) without a model.
