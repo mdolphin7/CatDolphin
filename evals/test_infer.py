@@ -394,3 +394,52 @@ class InferFocus(unittest.TestCase):
             out = self.ask(port, '--focus', 'item_price', *flags)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual([r['line'] for r in json.loads(out.stdout)['retrieved'] if r['cited']], [2, 5])
+
+    def test_integer_order_follows_terminal_order_without_a_model_or_ledger(self):
+        (self.repo/'cost.py').write_bytes(b'def retention_days():\r\n    return 14\r\n')
+        (self.repo/'app.ts').write_text('export async function replayDelay() {\n  return 20;\n}\n')
+        base = self.commit()
+        (self.repo/'cost.py').write_text('DIRTY')
+        (self.repo/'extra.py').write_text('def retention_days():\n    return 200\n')
+        left = dict(identifier='retention_days', value=14, evidence=5)
+        right = dict(identifier='replayDelay', value=20, evidence=2)
+        for a, b, order in [(left, right, 'lt'), (right, left, 'gt')]:
+            args = [a['identifier'], '--also-focus', b['identifier'], '--lookup-head', base]
+            preview = json.loads(self.locate(*args).stdout)
+            out = self.locate(*args, '--compare-integers')
+            self.assertEqual(out.returncode, 0, out.stderr)
+            report = json.loads(out.stdout)
+            self.assertEqual(report.pop('integer_comparison'), dict(operands=[a, b], order=order))
+            self.assertEqual(report, preview)
+            for operand in (a, b):
+                row = report['retrieved'][operand['evidence'] - 1]
+                self.assertEqual(row['excerpt'].strip().rstrip(';'), f"return {operand['value']}")
+                self.assertFalse(row['cited'])
+        (self.repo/'cost.py').write_text('def retention_days():\n    return 20\n')
+        self.commit()
+        self.assertIn('HEAD differs', self.locate(*args, '--compare-integers').stderr)
+        self.assertNotEqual(self.locate(*args[:-2], '--compare-integers').returncode, 0)
+        (self.repo/'extra.py').unlink()
+        self.commit()
+        out = self.locate(*args[:-2], '--compare-integers')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout)['integer_comparison']['order'], 'eq')
+        self.assertFalse(Path(self.cli[-1]).exists())
+
+    def test_integer_check_rejects_ambiguous_or_partial_source(self):
+        getter = 'def retention_days():\n    return 14\n'
+        (self.repo/'app.js').write_text('export function replayDelay() {\n  return 20;\n}\n')
+        args = ['retention_days', '--also-focus', 'replayDelay', '--compare-integers']
+        for source in ['"""\n' + getter + '"""\n', '@wrapper\n' + getter, '# gap\n' * 8 + getter,
+                       getter + '\n' * 8 + 'ｒｅｔｅｎｔｉｏｎ_days = other\n', getter * 2,
+                       getter + '\n' * 8 + 'x' * 1024, getter.replace('14', '14 * 2'),
+                       getter.replace('14', '9007199254740992')]:
+            (self.repo/'cost.py').write_text(source)
+            self.commit()
+            out = self.locate(*args)
+            self.assertNotEqual(out.returncode, 0)
+            self.assertFalse(out.stdout)
+        for flags in [[], [INFER], ['--callers']]:
+            self.assertEqual(self.locate('retention_days', '--compare-integers', *flags).returncode, 2)
+        self.assertEqual(self.ask(1, '--focus', *args).returncode, 2)
+        self.assertFalse(Path(self.cli[-1]).exists())

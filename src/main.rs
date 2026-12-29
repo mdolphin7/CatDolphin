@@ -112,6 +112,9 @@ enum Command {
         literal: String,
         #[command(flatten)]
         lookup: ask::LookupOptions,
+        /// Compare two simple decimal return literals in input order, without running code.
+        #[arg(long, requires = "also_focus", conflicts_with_all = ["callers", "infer_focus"])]
+        compare_integers: bool,
         #[arg(long)]
         repo: PathBuf,
     },
@@ -326,9 +329,10 @@ fn run(cli: Cli) -> CliResult<()> {
         repo,
         literal,
         lookup,
+        compare_integers,
     } = &cli.command
     {
-        return ask::locate(repo, literal, lookup);
+        return ask::locate(repo, literal, lookup, *compare_integers);
     }
     if matches!(cli.command, Command::Worker) {
         return dispatch::worker();
