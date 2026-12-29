@@ -2,6 +2,8 @@
 
 Use two standalone Python modules in a trusted synthetic project with the existing [sandbox](repair.md). Review the pinned source files, both visible tests, both independent tests and one additional integration suite that imports the two modules together. Keep the plan outside the checkout.
 
+Optionally [check integration inputs before model calls](phase-74.md) with `--preflight-integration`.
+
 ## Authorize one pair
 
 Add an `integration` object to the [external plan](phase-20.md). Replace the root and commit placeholders before use.

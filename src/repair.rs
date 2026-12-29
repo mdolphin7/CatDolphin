@@ -22,6 +22,9 @@ pub struct Repair {
     /// Test two selected repairs together. Different files require a reviewed integration suite.
     #[arg(long, requires = "also", conflicts_with = "record_experience")]
     verify_pair: bool,
+    /// Check committed integration inputs before starting either cross-file repair.
+    #[arg(long, requires = "verify_pair")]
+    preflight_integration: bool,
     #[arg(skip)]
     integration: Option<plan::Integration>,
     /// Experimentally fold identical consecutive failed replies in a reviewed batch.

@@ -169,6 +169,44 @@ class PlanTest(unittest.TestCase):
         self.plan['base'] = self.commit()
         return [dict(line=2, replacement='return (x + 1) % 24'), dict(line=2, replacement='return x + 2')]
 
+    def test_preflight_requires_explicit_cross_file_pair(self):
+        self.pair_fixture()
+        for flags in [[], ['--also', 'step'], ['--also', 'step', '--verify-pair']]:
+            out = self.invoke(self.plan, extra=[*flags, '--preflight-integration'])
+            self.assertNotEqual(out.returncode, 0)
+        self.assertFalse(json.loads(subprocess.check_output(self.cli+['status'], timeout=5))['runs'])
+
+    def test_preflight_stops_before_dispatch_without_disclosing_inputs(self):
+        edits = self.cross_file_fixture()
+        args = ['--also', 'hour', '--verify-pair', '--preflight-integration']
+        (self.root/'oversize.py').write_bytes(b'x' * 16385)
+        self.plan['base'] = self.commit()
+        (self.root/'untracked.py').write_text('x = 1')
+        requests = []
+        with model_server(edits[::-1], requests=requests) as port:
+            for change in [dict(test='untracked.py'), dict(private_modules=['untracked.py']),
+                           dict(test='oversize.py'), dict(private_modules=['oversize.py']), {}]:
+                plan = dict(self.plan, integration=dict(self.plan['integration'], **change))
+                if not change:
+                    plan['base'] = '0' * len(plan['base'])
+                out = self.invoke(plan, 'step', port, args)
+                self.assertNotEqual(out.returncode, 0)
+                self.assertFalse(out.stdout)
+                self.assertIn('integration inputs unavailable', out.stderr)
+                self.assertNotIn('.py', out.stderr)
+            self.assertFalse(requests)
+            status = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+            self.assertEqual(status['active'], 0)
+            self.assertEqual(status['totals']['calls'], 0)
+            self.assertEqual(len(status['runs']), 5)
+            (self.root/'checks/combined.py').write_text('dirty checkout')
+            out = self.invoke(self.plan, 'step', port, args)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout)['integration'], 'passed')
+        self.assertEqual(len(requests), 2)
+        for marker in ['combined.py', 'dirty checkout', 'test_hidden_sum']:
+            self.assertNotIn(marker, json.dumps(requests) + out.stdout + out.stderr)
+
     def test_cross_file_authorization_is_exact(self):
         self.cross_file_fixture()
         args = ['--also', 'step', '--verify-pair']
