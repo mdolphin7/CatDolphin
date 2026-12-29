@@ -39,3 +39,5 @@ an upper limit kept three passes for each model and also took longer. Runs
 used seed 42 and temperature zero with no manual corrections. The local rule
 is simulated. These results do not establish production savings or enable a
 policy. Omitting the flag removes the fallback stage.
+
+To preserve all four model attempts on different contracts, see the [exact-match experiment](phase-82.md).
