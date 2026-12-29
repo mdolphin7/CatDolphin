@@ -35,3 +35,5 @@ The command checks HEAD before retrieval and again before returning results. All
 Two synthetic four-module projects exercised eight rules. Both results matched four separate paired lookups per project, including strict and inclusive bounds at equality. The first report contained two violations and two satisfied rules. After an unsupported expression was introduced, two rules became unknown and the remaining two stayed measurable.
 
 In one run the two aggregate checks took 0.19 seconds and emitted 1,810 bytes combined. The eight separate previews took 0.55 seconds and emitted 6,292 bytes including unrelated settings. Independent model questions on the same commits used 16 calls per model. Qwen3-4B-Instruct-2507 returned the eight correct yes/no answers but omitted the requested values from its prose. Qwen3-1.7B produced five citation failures and three invalid actions. No manual corrections were made. These small trials measure only the supported synthetic cases.
+
+Use [--since to compare rule outcomes](phase-67.md) against a second reviewed commit.

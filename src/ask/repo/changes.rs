@@ -140,21 +140,31 @@ fn context(lines: &[&str], changed: &[bool]) -> Result<Vec<Line>> {
     Ok(rows)
 }
 
-async fn preview(root: &Path, base: &str) -> Result<Preview> {
-    let tip = head(root).await?;
-    if !oid(base) || !oid(&tip) || base.len() != tip.len() {
+pub(super) async fn validate_base(
+    root: &Path,
+    base: &str,
+    tip: &str,
+    budget: &mut usize,
+) -> Result<()> {
+    if !oid(base) || !oid(tip) || base.len() != tip.len() {
         return Err("expected full lowercase base commit ID".into());
     }
-    let mut budget = SEARCH_BYTES;
     let resolved = git(
         root,
         &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
-        &mut budget,
+        budget,
     )
     .await?;
     if resolved.strip_suffix(b"\n") != Some(base.as_bytes()) {
         return Err("expected a commit object".into());
     }
+    Ok(())
+}
+
+async fn preview(root: &Path, base: &str) -> Result<Preview> {
+    let tip = head(root).await?;
+    let mut budget = SEARCH_BYTES;
+    validate_base(root, base, &tip, &mut budget).await?;
     let mut args = vec![
         "diff-tree",
         "--no-commit-id",
