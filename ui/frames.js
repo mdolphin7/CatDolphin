@@ -90,11 +90,21 @@ function summarize(ledger) {
 // One validated batch only. Usage covers whole tasks, never an inferred retry cost.
 function retryEvidence(children) {
   const groups = new Map();
+  const unchanged = {consecutive:0, recovered:0, only:0, calls:0, tokens:0};
   let immediate = 0, recovered = 0, repeated = 0, recoveredAfterRepeat = 0;
   for (const {steps, state, reason, usage} of children) {
     if (steps[0] === 'verified') {
       immediate++;
       continue;
+    }
+    if (steps.some((step, i) => step === 'unchanged' && steps[i + 1] === 'unchanged')) {
+      unchanged.consecutive++;
+      if (state === 'succeeded') unchanged.recovered++;
+      if (steps.every(step => step === 'unchanged')) {
+        unchanged.only++;
+        unchanged.calls += usage.calls;
+        unchanged.tokens += usage.input + usage.output;
+      }
     }
     const first = steps[0] ?? 'no_attempt';
     if (!groups.has(first)) groups.set(first, {first, tasks:0, recovered:0, repeats:0,
@@ -116,7 +126,7 @@ function retryEvidence(children) {
     row.tokens += usage.input + usage.output;
     row.missing += usage.unreported_calls;
   }
-  return {immediate, recovered, repeated, recoveredAfterRepeat, groups:[...groups.values()]};
+  return {immediate, recovered, repeated, recoveredAfterRepeat, unchanged, groups:[...groups.values()]};
 }
 
 // A repair export is one finished task. Keep only display fields, never patch text.

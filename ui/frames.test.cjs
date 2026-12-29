@@ -300,6 +300,7 @@ test('counts a fourth-call recovery once and keeps repeat and budget counts sepa
   data.retries = 4;
   const read = () => parseImport(JSON.stringify(data))[0].batch.recovery;
   assert.deepEqual(read(), {immediate:0, recovered:1, repeated:3, recoveredAfterRepeat:1,
+    unchanged:{consecutive:0, recovered:0, only:0, calls:0, tokens:0},
     groups:[{first:'independent_failed', tasks:2, recovered:1, repeats:3, attemptLimit:1,
       outputLimit:0, cancelled:0, other:0, calls:6, tokens:94, missing:0}]});
   const nodes = viewer();
@@ -391,6 +392,40 @@ test('unchanged edits are neither candidate checks nor repeats and legacy invali
   first.attempt_outcomes = ['unchanged', 'verified'];
   first.receipt.candidate_checks = 2;
   assert.throws(() => parseImport(JSON.stringify(data)));
+});
+
+test('counts consecutive unchanged tasks once and excludes mixed attempts from their cost', async () => {
+  const data = report();
+  const [a, b] = data.tasks;
+  a.attempt_outcomes = ['unchanged', 'unchanged', 'unchanged', 'verified'];
+  a.retries = 3;
+  a.usage.calls = a.receipt.attempts = 4;
+  a.receipt.candidate_checks = 1;
+  b.attempt_outcomes = ['unchanged', 'unchanged'];
+  b.retries = 1;
+  b.failure_reason = 'attempt_budget';
+  Object.assign(b.usage, {calls:2, input:1200, cached:500, output:20, unreported_calls:0});
+  Object.assign(data.usage, {calls:6, input:1270, cached:530, output:30, unreported_calls:0});
+  data.retries = 4;
+  const read = () => parseImport(JSON.stringify(data))[0].batch.recovery.unchanged;
+  assert.deepEqual(read(), {consecutive:2, recovered:1, only:1, calls:2, tokens:1220});
+  const nodes = viewer();
+  const open = async () => {
+    const bytes = Buffer.from(JSON.stringify(data));
+    await nodes.file.onchange({target:{files:[{size:bytes.length, arrayBuffer:async () => bytes}]}});
+    return nodes.recovery.textContent;
+  };
+  assert.match(await open(), /consecutive unchanged edits: 2.*Later verified: 1.*2 calls.*1,220 reported tokens/);
+  a.attempt_outcomes[1] = b.attempt_outcomes[1] = 'invalid_edit';
+  assert.equal(read().consecutive, 0);
+  assert.doesNotMatch(await open(), /consecutive unchanged|1,220 reported tokens/);
+  b.attempt_outcomes = ['unchanged', 'unchanged', 'missing_usage'];
+  b.failure_reason = 'missing_usage';
+  b.usage.unreported_calls = data.usage.unreported_calls = 1;
+  b.retries++;
+  data.retries++;
+  assert.deepEqual(read(), {consecutive:1, recovered:0, only:0, calls:0, tokens:0});
+  assert.doesNotMatch(await open(), /only unchanged edits/);
 });
 
 function watched(root, ...children) {
