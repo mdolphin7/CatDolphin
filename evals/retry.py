@@ -112,7 +112,8 @@ def measure(cli, frozen, names, cap, options, *, evidence=None, trace=None):
                 raise ValueError('invalid verification receipt')
             passed.append(name)
         elif not (task['state'] == 'failed' and receipt is None
-                  and task['failure_reason'] == 'attempt_budget' and calls == cap):
+                  and ((task['failure_reason'] == 'attempt_budget' and calls == cap)
+                       or (task['failure_reason'] == 'output_budget' and 2 <= calls < cap and u['output'] == 1024))):
             known = False
         if not known:
             incomplete.append(name)

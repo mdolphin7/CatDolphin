@@ -9,7 +9,7 @@ STALL = object()
 
 
 @contextmanager
-def model_server(actions, *, report_usage=True, requests=None):
+def model_server(actions, *, report_usage=True, requests=None, completion_tokens=3):
     actions = iter(actions)
 
     class Model(BaseHTTPRequestHandler):
@@ -28,7 +28,7 @@ def model_server(actions, *, report_usage=True, requests=None):
                 return
             edit = json.dumps(action)
             reply = json.dumps(dict(choices=[dict(message=dict(content=edit))],
-                                    usage=dict(prompt_tokens=7, completion_tokens=3) if report_usage else None)).encode()
+                                    usage=dict(prompt_tokens=7, completion_tokens=completion_tokens) if report_usage else None)).encode()
             self.send_response(200)
             self.send_header('Content-Length', str(len(reply)))
             self.end_headers()

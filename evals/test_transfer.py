@@ -65,6 +65,25 @@ class TransferTest(unittest.TestCase):
             transfer.project(None, Path(tmp), transfer.SEEDS, transfer.HELD)
 
     @unittest.skipUnless(os.getenv('CATD_REPAIR_BINARY'), 'requires CLI and sandbox')
+    def test_reported_output_exhaustion_is_a_known_loss(self):
+        def edit(expr):
+            return dict(line=3, replacement='return ' + expr)
+
+        seeds = [edit('(x + DAYS - 1) // DAYS'), edit('(x + UNIT - 1) // UNIT')]
+        development = [edit('(x + LIMIT - 1) // LIMIT'), edit('(x + WIDTH - 1) // WIDTH')]
+        seating = edit('(x + 6) // 7')
+        control = [seating, edit('(x + SIZE) // SIZE')]
+        hinted = [seating, {}, {}]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(retry, 'CLI', os.environ['CATD_REPAIR_BINARY']), \
+                model_server(seeds + development * 2 + control + hinted, completion_tokens=512) as port:
+            report = transfer.project(SimpleNamespace(model='fixture', port=port), Path(tmp).resolve(),
+                                      transfer.DEVELOPMENT[::2], transfer.VARIANTS[:2])
+        self.assertTrue(report['complete'])
+        self.assertTrue(report['regression'])
+        self.assertEqual(report['comparisons']['held'], dict(lost=['header_blocks'], gained=[], token_delta=519))
+        self.assertEqual(report['token_delta_with_seed'], 3 * 519)
+
+    @unittest.skipUnless(os.getenv('CATD_REPAIR_BINARY'), 'requires CLI and sandbox')
     def test_verified_seed_privacy_and_unknown_usage(self):
         cases = transfer.SEEDS + 2 * transfer.DEVELOPMENT[:2] + 2 * transfer.HELD[:2]
         edits = []
