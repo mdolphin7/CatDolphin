@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CatDolphin · Repair experience</title>
+  <link rel="stylesheet" href="view.css">
+  <link rel="stylesheet" href="experience.css">
+  <script defer src="experience.js"></script>
+</head>
+<body>
+<header><strong>◈ CatDolphin</strong><span>Repair experience</span><small>LOCAL ONLY</small></header>
+<main>
+  <div class="toolbar">
+    <h1>Repair experience</h1>
+    <a href="index.html">Run explorer</a>
+    <button id="clear" disabled>Clear</button>
+    <label class="open">Open report<input id="file" type="file" accept=".json" aria-describedby="help"></label>
+  </div>
+  <p id="help">Choose one synthetic JSON export from <code>catd experience --by-batch</code> (up to 64 KiB). It stays in this tab.</p>
+  <p id="error" role="alert"></p>
+  <p id="status" role="status"></p>
+  <div id="report"></div>
+  <footer>Read-only · Counts describe the selected report. They cannot authenticate it or establish why results differ.</footer>
+</main>
+</body>
+</html>
