@@ -5,6 +5,7 @@ import signal
 import sqlite3
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -327,3 +328,28 @@ class Private(unittest.TestCase):
             self.assertIn('local baseline did not verify', out.stderr)
             self.assertNotIn('test_hidden', out.stderr)
         self.assertEqual(self.status(), ['failed', 'failed'])
+
+    def test_float_at_discovery_invalidates_later_integer_example(self):
+        visible = self.repo/self.plan['tasks'][0]['test']
+        visible.write_text(visible.read_text() + 'example = parcel_fee(13.5)\n')
+        self.commit()
+        out = self.invoke()
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertIn('local baseline did not verify', out.stderr)
+        self.assertEqual(self.status(), ['failed'])
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Linux sandbox limits new threads')
+    def test_worker_call_invalidates_main_thread_success(self):
+        visible = self.repo/self.plan['tasks'][0]['test']
+        visible.write_text(visible.read_text() + '''
+    def test_worker(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.assertEqual(parcel_fee(13), 2)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            self.assertEqual(pool.submit(parcel_fee, 13.5).result(), 2.5)
+''')
+        self.commit()
+        out = self.invoke()
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertIn('local baseline did not verify', out.stderr)
+        self.assertEqual(self.status(), ['failed'])
