@@ -104,3 +104,57 @@ test('clear and replacement supersede pending reads without exposing errors', as
   await open({size:1, arrayBuffer:async () => Uint8Array.of(255).buffer});
   assert.match(nodes.error.textContent, /Cannot display/);
 });
+
+function viewer() {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const read = file => fs.readFileSync(require('node:path').join(__dirname, file), 'utf8');
+  class Element {
+    constructor(tag) { this.tag = tag; this.children = []; }
+    set textContent(value) { this.children = [String(value)]; }
+    get textContent() { return this.children.map(c => c.textContent ?? c).join(' '); }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    setAttribute(key, value) { this[key] = value; }
+    find(tag) {
+      return [this, ...this.children.flatMap(c => c instanceof Element ? c.find(tag) : [])]
+        .filter(c => c.tag === tag);
+    }
+  }
+  const ids = [...read('experience.html').matchAll(/id="([a-z]+)"/g)];
+  const nodes = Object.fromEntries(ids.map(m => [m[1], new Element()]));
+  const document = {getElementById:id => nodes[id], createElement:tag => new Element(tag),
+    createDocumentFragment:() => new Element()};
+  vm.runInNewContext(read('experience.js'), {document, TextEncoder, TextDecoder});
+  return nodes;
+}
+
+test('a successful file import renders reconciled metrics and distinguishes missing from zero', async () => {
+  const nodes = viewer();
+  const open = async data => {
+    const bytes = new TextEncoder().encode(JSON.stringify(data));
+    nodes.file.files = [{size:bytes.length, arrayBuffer:async () => bytes.buffer}];
+    await nodes.file.onchange();
+  };
+  const report = sample();
+  await open(report);
+  assert.equal(nodes.error.textContent, '');
+  assert.match(nodes.status.textContent, /2 recorded batches/);
+  const metrics = nodes.report.find('article').map(card => card.textContent);
+  assert.match(metrics[0], /Verified tasks 2 \/ 4 1 recovered/);
+  assert.match(metrics[1], /Failed tasks 2 1 before dispatch/);
+  assert.match(metrics[2], /Reported tokens 120 100 input · 20 output/);
+  assert.match(metrics[3], /Retries 1 4 calls/);
+  const [first, last] = nodes.report.find('details');
+  assert.match(first.textContent, /Batch #1.*100 input \(includes 70 cached\)/);
+  assert.deepEqual([first.find('progress')[0].value, last.find('progress')[0].value], [120, 0]);
+  assert.match(last.textContent, /Batch #4.*Incomplete usage.*1 missing usage \(1 invalid\)/);
+  report.by_batch[1].usage = {...zero, calls:1, unpriced_calls:1};
+  Object.assign(report.usage, {calls:4, unpriced_calls:2, invalid_calls:0, unreported_calls:0});
+  await open(report);
+  assert.equal(nodes.error.textContent, '');
+  assert.match(nodes.report.find('details')[1].textContent, /0 reported tokens.*0 missing usage.*No reported price/);
+  assert.doesNotMatch(nodes.report.textContent, /Incomplete usage/);
+  nodes.clear.onclick();
+  assert.equal(nodes.report.textContent, '');
+});
