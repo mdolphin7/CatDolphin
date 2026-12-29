@@ -3,12 +3,14 @@ mod callers;
 mod changes;
 mod infer;
 mod integers;
+mod rules;
 use super::{Query, Result, Source, finish_run};
 use crate::process::capture;
 use catdolphin::Ledger;
 pub(super) use changes::ask_changes;
 pub(crate) use changes::changes;
 pub(crate) use integers::IntegerMode;
+pub(crate) use rules::{Rule, check_constants};
 use serde::Serialize;
 use serde_json::json;
 use std::{path::Path, process::Stdio, time::Duration};
@@ -135,15 +137,15 @@ async fn search(
         }
     };
     let second = options.also_focus.as_deref();
-    let mut rows = grep_at(
-        root,
-        term,
-        &base,
-        &mut remaining,
-        options.whole_identifier,
-        second,
-    )
-    .await?;
+    let terms = [term, second.unwrap_or(term)];
+    let pattern = if second.is_some() {
+        Pattern::Whole(&terms)
+    } else if options.whole_identifier {
+        Pattern::Whole(&terms[..1])
+    } else {
+        Pattern::Literal(term)
+    };
+    let mut rows = grep_at(root, pattern, &base, &mut remaining).await?;
     let comparison = if let Some(other) = second {
         Some([side(&rows, term, other)?, side(&rows, other, term)?])
     } else {
@@ -181,7 +183,7 @@ async fn search(
 }
 
 async fn search_at(root: &Path, term: &str, base: &str, remaining: &mut usize) -> Result<Vec<Row>> {
-    grep_at(root, term, base, remaining, false, None).await
+    grep_at(root, Pattern::Literal(term), base, remaining).await
 }
 
 // In the C locale these ranges cover ASCII punctuation except $ and _.
@@ -237,15 +239,20 @@ fn side(rows: &[Row], term: &str, other: &str) -> Result<Side> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum Pattern<'a> {
+    Literal(&'a str),
+    Whole(&'a [&'a str]),
+    Rules(&'a [&'a str]),
+}
+
 async fn grep_at(
     root: &Path,
-    term: &str,
+    pattern: Pattern<'_>,
     base: &str,
     remaining: &mut usize,
-    whole: bool,
-    second: Option<&str>,
 ) -> Result<Vec<Row>> {
-    let whole = whole || second.is_some();
+    let context = !matches!(pattern, Pattern::Rules(_));
     let mut grep = Command::new("git");
     grep.stdin(Stdio::null()).args([
         "--no-pager",
@@ -257,24 +264,30 @@ async fn grep_at(
         "-n",
         "-z",
         "-I",
-        "-C3",
+        if context { "-C3" } else { "-C0" },
     ]);
-    if whole {
-        grep.arg("-E");
-        for name in std::iter::once(term).chain(second) {
-            if name.len() > 256 || !identifier(name) {
-                return Err("expected an ASCII identifier of at most 256 bytes".into());
+    match pattern {
+        Pattern::Whole(terms) | Pattern::Rules(terms) => {
+            grep.arg("-E");
+            for name in terms {
+                if name.len() > 256 || !identifier(name) {
+                    return Err("expected an ASCII identifier of at most 256 bytes".into());
+                }
+                grep.arg("-e")
+                    .arg(format!("(^|{DELIMITER}){name}({DELIMITER}|$)"));
             }
-            grep.arg("-e")
-                .arg(format!("(^|{DELIMITER}){name}({DELIMITER}|$)"));
         }
-    } else {
-        grep.args(["-F", "-e", term]);
+        Pattern::Literal(term) => {
+            grep.args(["-F", "-e", term]);
+        }
     }
     grep.args([base, "--"]).args(SOURCE_PATHS);
-    let raw = capture(&mut grep, root, *remaining)
-        .await
-        .map_err(|_| "no matches or search failed, narrow the focus and check the repository")?;
+    let raw = if context {
+        capture(&mut grep, root, *remaining).await
+    } else {
+        crate::process::grep_output(&mut grep, root, *remaining).await
+    }
+    .map_err(|_| "no matches or search failed, narrow the focus and check the repository")?;
     *remaining -= raw.len();
     let mut rows = Vec::new();
     // Parse NUL-delimited fields before looking for line breaks in source text.
@@ -313,15 +326,16 @@ async fn grep_at(
             line,
             simple_prefix,
             excerpt: text.trim_end_matches('\r').into(),
-            matched: if whole {
-                whole_match(text, term) || second.is_some_and(|name| whole_match(text, name))
-            } else {
-                text.contains(term)
+            matched: match pattern {
+                Pattern::Literal(term) => text.contains(term),
+                Pattern::Whole(terms) | Pattern::Rules(terms) => {
+                    terms.iter().any(|name| whole_match(text, name))
+                }
             },
             cited: false,
         });
     }
-    if !rows.iter().any(|r| r.matched) {
+    if context && !rows.iter().any(|r| r.matched) {
         return Err("no eligible matches".into());
     }
     Ok(rows)
@@ -647,11 +661,9 @@ mod tests {
             .unwrap()
             .block_on(super::grep_at(
                 root,
-                "itemPrice",
+                super::Pattern::Whole(&["itemPrice"]),
                 &tree,
                 &mut remaining,
-                true,
-                None,
             ))
             .unwrap();
         assert_eq!(rows.len(), expected.len());

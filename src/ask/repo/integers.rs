@@ -79,7 +79,12 @@ fn literal(blob: &str, name: &str, python: bool) -> Option<u64> {
     decimal(digits)
 }
 
-async fn read_blob(root: &Path, base: &str, path: &str, remaining: &mut usize) -> Result<String> {
+pub(super) async fn read_blob(
+    root: &Path,
+    base: &str,
+    path: &str,
+    remaining: &mut usize,
+) -> Result<String> {
     // Grep context alone cannot rule out a distant suffix or rebinding.
     let mut git = Command::new("git");
     git.stdin(Stdio::null())
@@ -117,7 +122,7 @@ async fn operand(
     })
 }
 
-fn bindings(blob: &str, path: &str) -> Option<BTreeMap<String, (usize, u64)>> {
+pub(super) fn bindings(blob: &str, path: &str) -> Option<BTreeMap<String, (usize, u64)>> {
     let python = path.ends_with(".py");
     if !python && ![".js", ".ts", ".tsx"].iter().any(|ext| path.ends_with(ext)) {
         return None;

@@ -119,6 +119,17 @@ enum Command {
         #[arg(long)]
         repo: PathBuf,
     },
+    /// Check up to eight explicit integer rules at a reviewed commit. No model or ledger.
+    CheckConstants {
+        #[arg(long)]
+        repo: PathBuf,
+        /// Full reviewed commit ID.
+        #[arg(long)]
+        lookup_head: String,
+        /// Repeat with LEFT:lt:RIGHT, LEFT:le:RIGHT or LEFT:eq:RIGHT.
+        #[arg(long, required = true)]
+        rule: Vec<ask::Rule>,
+    },
     /// Inspect source changes from a full commit ID to pinned HEAD. Read-only JSON.
     Changes {
         #[arg(long)]
@@ -323,6 +334,14 @@ fn read_input(limit: u64, too_large: &'static str) -> CliResult<String> {
 }
 
 fn run(cli: Cli) -> CliResult<()> {
+    if let Command::CheckConstants {
+        repo,
+        lookup_head,
+        rule,
+    } = &cli.command
+    {
+        return ask::check_constants(repo, lookup_head, rule);
+    }
     if let Command::Changes { repo, base } = &cli.command {
         return ask::changes(repo, base);
     }
@@ -363,7 +382,10 @@ fn run(cli: Cli) -> CliResult<()> {
     }
     let mut ledger = Ledger::open(path)?;
     let result = match cli.command {
-        Command::Worker | Command::Locate { .. } | Command::Changes { .. } => {
+        Command::Worker
+        | Command::Locate { .. }
+        | Command::Changes { .. }
+        | Command::CheckConstants { .. } => {
             unreachable!("handled before ledger setup")
         }
         Command::Teach(teach) => {
