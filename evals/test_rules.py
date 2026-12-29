@@ -27,9 +27,11 @@ class ConstantRules(unittest.TestCase):
         git(self.repo, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'case')
         return git(self.repo, 'rev-parse', 'HEAD')
 
-    def check(self, *rules, base=None):
+    def check(self, *rules, base=None, since=None):
         args = [os.environ['CATD_REPAIR_BINARY'], '--db', self.db, 'check-constants',
                 '--repo', self.repo, '--lookup-head', self.base if base is None else base]
+        if since is not None:
+            args.extend(['--since', since])
         for rule in rules:
             args.extend(['--rule', rule])
         out = subprocess.run(args, capture_output=True, text=True, timeout=15)
@@ -92,3 +94,66 @@ class ConstantRules(unittest.TestCase):
             out = self.check('count:eq:POOL')
             self.assertNotEqual(out.returncode, 0)
             self.assertFalse(out.stdout)
+
+    def test_transition_report_matches_individual_checks_and_exposes_swapped_failures(self):
+        rules = ['payload:le:LIMIT', 'count:eq:POOL', 'count:lt:payload', 'POOL:lt:count']
+        before = json.loads(self.check(*rules).stdout)
+        (self.repo/'client.ts').write_text('export const payload = 30;\nexport const count = 3;\n')
+        tip = self.commit()
+        (self.repo/'client.ts').write_text('DIRTY')
+        after = json.loads(self.check(*rules, base=tip).stdout)
+        self.assertEqual(before['violated'], after['violated'])
+        out = self.check(*rules, base=tip, since=self.base)
+        self.assertNotEqual(out.returncode, 0)
+        data = json.loads(out.stdout)
+        self.assertEqual((data['base'], data['head']), (self.base, tip))
+        self.assertEqual(data['before'], before['settings'])
+        self.assertEqual(data['after'], after['settings'])
+        self.assertEqual(data['changed'], ['count', 'payload'])
+        self.assertEqual(data['counts'], dict(introduced=1, resolved=1, stable=1, persistent=1, unknown=0))
+        self.assertFalse(data['passed'])
+        for i, transition in enumerate(['resolved', 'introduced', 'stable', 'persistent']):
+            old, new = before['results'][i], after['results'][i]
+            self.assertEqual(data['results'][i], dict(rule=old['rule'], before=old['status'],
+                                                       after=new['status'], transition=transition))
+        self.assertEqual(self.check(rules[0], rules[2], base=tip, since=self.base).returncode, 0)
+
+    def test_unknown_on_either_side_blocks_success(self):
+        (self.repo/'other.py').write_text('POOL = 4\n')
+        ambiguous = self.commit()
+        (self.repo/'other.py').unlink()
+        (self.repo/'client.ts').write_text('export const count = 4;\n')
+        tip = self.commit()
+        for old, new, rule in [(self.base, ambiguous, 'payload:le:POOL'),
+                               (ambiguous, tip, 'count:eq:POOL'),
+                               (self.base, tip, 'payload:le:LIMIT'),
+                               (self.base, tip, 'X:le:Y')]:
+            out = self.check(rule, base=new, since=old)
+            self.assertNotEqual(out.returncode, 0)
+            if new != tip:
+                self.assertFalse(out.stdout)
+                continue
+            data = json.loads(out.stdout)
+            self.assertFalse(data['passed'])
+            self.assertEqual(data['counts']['unknown'], 1)
+            self.assertEqual(data['results'][0]['transition'], 'unknown')
+            self.assertEqual(data['changed'], [])
+
+    def test_since_requires_a_distinct_full_commit_not_a_ref_or_tree(self):
+        (self.repo/'marker').write_text('second')
+        tip = self.commit()
+        for invalid in [tip, self.base[:12], self.base.upper(), 'HEAD^', '0'*40, '',
+                        git(self.repo, 'rev-parse', 'HEAD^{tree}'), git(self.repo, 'rev-parse', 'HEAD:marker')]:
+            out = self.check('count:eq:POOL', base=tip, since=invalid)
+            self.assertNotEqual(out.returncode, 0)
+            self.assertFalse(out.stdout)
+
+    def test_both_revisions_share_the_git_output_cap(self):
+        (self.repo/'noise.py').write_text('count = 3\n' * 520)
+        old = self.commit()
+        (self.repo/'marker').write_text('same settings')
+        tip = self.commit()
+        self.assertEqual(json.loads(self.check('count:eq:POOL', base=tip).stdout)['unknown'], 1)
+        out = self.check('count:eq:POOL', base=tip, since=old)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertFalse(out.stdout)

@@ -365,3 +365,58 @@ fn constant_rules_detect_drift_and_report_only_the_selected_settings() {
     assert_eq!(report["satisfied"], 1);
     assert!(!root.join("unused").exists());
 }
+
+#[test]
+fn rule_history_separates_swapped_violations_and_unknowns() {
+    let dir = repo();
+    let root = dir.path();
+    fs::write(root.join("limits.py"), "LIMIT = 10\nOTHER = 120\n").unwrap();
+    let client = root.join("client.ts");
+    fs::write(&client, "export const a = 5;\nexport const b = 15;\n").unwrap();
+    let base = commit(root);
+    fs::write(&client, "export const a = 15;\nexport const b = 5;\n").unwrap();
+    let tip = commit(root);
+    let run = |since: &str| {
+        Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", "unused")
+            .args([
+                "check-constants",
+                "--repo",
+                ".",
+                "--lookup-head",
+                &tip,
+                "--since",
+                since,
+            ])
+            .args([
+                "--rule",
+                "a:lt:LIMIT",
+                "--rule",
+                "b:lt:LIMIT",
+                "--rule",
+                "a:eq:LIMIT",
+                "--rule",
+                "LIMIT:eq:MISSING",
+                "--rule",
+                "a:le:OTHER",
+            ])
+            .output()
+            .unwrap()
+    };
+    let out = run(&base);
+    assert!(!out.status.success());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        report["counts"],
+        serde_json::json!({"introduced":1,"resolved":1,"persistent":1,"unknown":1,"stable":1})
+    );
+    assert_eq!(report["changed"], serde_json::json!(["a", "b"]));
+    assert_eq!(report["results"][0]["transition"], "introduced");
+    assert_eq!(report["results"][1]["transition"], "resolved");
+    for invalid in [&tip[..], "HEAD^", &base[..12]] {
+        let out = run(invalid);
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+    assert!(!root.join("unused").exists());
+}

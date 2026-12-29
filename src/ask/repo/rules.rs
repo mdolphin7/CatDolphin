@@ -57,22 +57,18 @@ struct Setting {
     value: u64,
 }
 
-async fn evaluate(root: &Path, expected: &str, rules: &[Rule]) -> Result<serde_json::Value> {
-    let base = head(root).await?;
-    if base != expected {
-        return Err("HEAD differs from the reviewed commit".into());
-    }
-    let mut names: Vec<_> = rules
-        .iter()
-        .flat_map(|r| [r.left.as_str(), r.right.as_str()])
-        .collect();
-    names.sort_unstable();
-    names.dedup();
-    let mut remaining = SEARCH_BYTES;
-    let rows = grep_at(root, super::Pattern::Rules(&names), &base, &mut remaining).await?;
+type Settings<'a> = BTreeMap<&'a str, Option<Setting>>;
+
+async fn snapshot<'a>(
+    root: &Path,
+    base: &str,
+    names: &[&'a str],
+    remaining: &mut usize,
+) -> Result<Settings<'a>> {
+    let rows = grep_at(root, super::Pattern::Rules(names), base, remaining).await?;
     let mut modules = BTreeMap::new();
     let mut settings = BTreeMap::new();
-    for name in names {
+    for &name in names {
         let mut hits = rows.iter().filter(|r| whole_match(&r.excerpt, name));
         let mut setting = None;
         if let Some(row) = hits.next()
@@ -82,7 +78,7 @@ async fn evaluate(root: &Path, expected: &str, rules: &[Rule]) -> Result<serde_j
             let module = match modules.entry(path) {
                 Entry::Occupied(slot) => slot.into_mut(),
                 Entry::Vacant(slot) => {
-                    let blob = integers::read_blob(root, &base, path, &mut remaining).await?;
+                    let blob = integers::read_blob(root, base, path, remaining).await?;
                     slot.insert(integers::bindings(&blob, path))
                 }
             };
@@ -98,42 +94,127 @@ async fn evaluate(root: &Path, expected: &str, rules: &[Rule]) -> Result<serde_j
         }
         settings.insert(name, setting);
     }
-    let report = summarize(&base, rules, &settings);
+    Ok(settings)
+}
+
+async fn evaluate(
+    root: &Path,
+    expected: &str,
+    since: Option<&str>,
+    rules: &[Rule],
+) -> Result<serde_json::Value> {
+    let base = head(root).await?;
+    if base != expected {
+        return Err("HEAD differs from the reviewed commit".into());
+    }
+    let mut names: Vec<_> = rules
+        .iter()
+        .flat_map(|r| [r.left.as_str(), r.right.as_str()])
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut remaining = SEARCH_BYTES;
+    let report = if let Some(previous) = since {
+        if previous == base {
+            return Err("expected two distinct commits".into());
+        }
+        super::changes::validate_base(root, previous, &base, &mut remaining).await?;
+        let before = snapshot(root, previous, &names, &mut remaining).await?;
+        let after = snapshot(root, &base, &names, &mut remaining).await?;
+        transitions(previous, &base, rules, &before, &after)
+    } else {
+        let settings = snapshot(root, &base, &names, &mut remaining).await?;
+        summarize(&base, rules, &settings)
+    };
     if head(root).await? != expected {
         return Err("HEAD changed during review".into());
     }
     Ok(report)
 }
 
-fn summarize(
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Status {
+    Satisfied,
+    Violated,
+    Unknown,
+}
+
+impl Rule {
+    fn status(&self, settings: &Settings<'_>) -> Status {
+        let (Some(a), Some(b)) = (
+            &settings[self.left.as_str()],
+            &settings[self.right.as_str()],
+        ) else {
+            return Status::Unknown;
+        };
+        let ok = match self.relation {
+            Relation::Lt => a.value < b.value,
+            Relation::Le => a.value <= b.value,
+            Relation::Eq => a.value == b.value,
+        };
+        if ok {
+            Status::Satisfied
+        } else {
+            Status::Violated
+        }
+    }
+}
+
+fn transitions(
     base: &str,
+    head: &str,
     rules: &[Rule],
-    settings: &BTreeMap<&str, Option<Setting>>,
+    before: &Settings<'_>,
+    after: &Settings<'_>,
 ) -> serde_json::Value {
+    use Status::*;
+    let mut counts = BTreeMap::from([
+        ("introduced", 0),
+        ("resolved", 0),
+        ("persistent", 0),
+        ("stable", 0),
+        ("unknown", 0),
+    ]);
+    let mut results = Vec::new();
+    for rule in rules {
+        let old = rule.status(before);
+        let new = rule.status(after);
+        let transition = match (old, new) {
+            (Satisfied, Violated) => "introduced",
+            (Violated, Satisfied) => "resolved",
+            (Violated, Violated) => "persistent",
+            (Satisfied, Satisfied) => "stable",
+            (Unknown, _) | (_, Unknown) => "unknown",
+        };
+        *counts.entry(transition).or_default() += 1;
+        results.push(
+            serde_json::json!({"rule":rule, "before":old, "after":new, "transition":transition}),
+        );
+    }
+    let changed: Vec<_> = before
+        .iter()
+        .filter_map(|(&name, old)| {
+            let (a, b) = (old.as_ref()?, after[name].as_ref()?);
+            (a.value != b.value).then_some(name)
+        })
+        .collect();
+    let passed = counts["stable"] + counts["resolved"] == rules.len();
+    serde_json::json!({"base":base,"head":head,"before":before,"after":after,
+        "changed":changed,"results":results,"counts":counts,"passed":passed})
+}
+
+fn summarize(base: &str, rules: &[Rule], settings: &Settings<'_>) -> serde_json::Value {
     let mut satisfied = 0;
     let mut violated = 0;
     let mut results = Vec::new();
     for rule in rules {
-        let status = match (
-            &settings[rule.left.as_str()],
-            &settings[rule.right.as_str()],
-        ) {
-            (Some(a), Some(b)) => {
-                let ok = match rule.relation {
-                    Relation::Lt => a.value < b.value,
-                    Relation::Le => a.value <= b.value,
-                    Relation::Eq => a.value == b.value,
-                };
-                if ok {
-                    satisfied += 1;
-                    "satisfied"
-                } else {
-                    violated += 1;
-                    "violated"
-                }
-            }
-            _ => "unknown",
-        };
+        let status = rule.status(settings);
+        match status {
+            Status::Satisfied => satisfied += 1,
+            Status::Violated => violated += 1,
+            Status::Unknown => (),
+        }
         results.push(serde_json::json!({"rule":rule,"status":status}));
     }
     let unknown = rules.len() - satisfied - violated;
@@ -141,7 +222,12 @@ fn summarize(
         "satisfied":satisfied,"violated":violated,"unknown":unknown,"passed":satisfied==rules.len()})
 }
 
-pub(crate) fn check_constants(root: &Path, expected: &str, rules: &[Rule]) -> Result<()> {
+pub(crate) fn check_constants(
+    root: &Path,
+    expected: &str,
+    since: Option<&str>,
+    rules: &[Rule],
+) -> Result<()> {
     if !(1..=8).contains(&rules.len()) {
         return Err("expected one to eight rules".into());
     }
@@ -163,7 +249,7 @@ pub(crate) fn check_constants(root: &Path, expected: &str, rules: &[Rule]) -> Re
         tokio::select! {
             biased;
             _ = tokio::signal::ctrl_c() => Err("interrupted".into()),
-            checked = tokio::time::timeout(Duration::from_secs(10), evaluate(root, expected, rules)) => checked?,
+            checked = tokio::time::timeout(Duration::from_secs(10), evaluate(root, expected, since, rules)) => checked?,
         }
     })?;
     crate::publish_json(&report)?;
