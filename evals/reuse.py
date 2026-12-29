@@ -1,0 +1,92 @@
+"""Probe a verified subtraction rule on new tasks in one disposable project."""
+import json
+from pathlib import Path
+import tempfile
+import time
+
+from evals import retry
+from evals.experience import arguments
+from evals.fixture import model_server
+
+
+def case(name, unit, value, example, minimum=0):
+    return (name, 'billing.' + name, f'{unit} = {value}', None, 'x - ' + unit, example,
+            lambda x: max(minimum, x - value), f'Subtract {unit} from x with a minimum result of {minimum}.')
+
+
+SEEDS = (case('day_pass', 'REBATE', 8, 3), case('month_pass', 'CREDIT', 12, 9))
+HELD = (case('parcel_fee', 'DISCOUNT', 11, 7), case('storage_fee', 'FREE', 17, 2))
+# The last task agrees on the public example but charges an extra unit above 30.
+NEGATIVE = (case('floor_fee', 'OFFSET', 6, 2, 1),
+            ('peak_fee', 'billing.peak', 'BASE = 7', None, 'x - BASE', 4,
+             lambda x: max(0, x - 7) + int(x > 30),
+             'Subtract BASE from x with a minimum result of 0. Add one when x exceeds 30.'))
+
+
+def recognizes(unit, evidence):
+    steps, receipt = evidence
+    if not receipt or steps[-1:] != ['verified']:
+        return False
+    added = [line[1:].strip() for line in receipt['patch'].splitlines()
+             if line.startswith('+') and not line.startswith('+++ ')]
+    diff = f'x - {unit}'
+    for op in ('>', '>=', '<', '<='):
+        yes, no = (diff, '0') if op.startswith('>') else ('0', diff)
+        for test in (f'x {op} {unit}', f'{diff} {op} 0'):
+            if added == [f'return {yes} if {test} else {no}']:
+                return True
+    return False
+
+
+def run(args):
+    start = time.monotonic()
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder).resolve()
+        repo = tmp/'repo'
+        repo.mkdir()
+        targets = HELD + NEGATIVE
+        frozen = json.dumps(retry.fixture(repo, SEEDS + targets))
+
+        def batch(tag, cases, model, port, cap, evidence=None):
+            return retry.measure([retry.CLI, '--json', '--db', tmp/tag], frozen, [c[0] for c in cases], cap,
+                                 ['--model', model, '--port', str(port), '--timeout-secs', '45',
+                                  '--max-output-tokens', '1024'], evidence=evidence)[0]
+
+        evidence = {}
+        seed = batch('seed', SEEDS, args.model, args.port, 4, evidence)
+        eligible = seed['complete'] and all(recognizes(c[2].split()[0], evidence[c[0]]) for c in SEEDS)
+        evidence.clear()
+        control = batch('control', targets, args.model, args.port, 4)
+        complete = seed['complete'] and control['complete']
+        probe = None
+        if eligible and complete:
+            # Construct fresh proposals from fixed public fixture identifiers only.
+            actions = []
+            for target in targets:
+                unit = target[2].split()[0]
+                actions.append(dict(line=3, replacement=f'return x - {unit} if x > {unit} else 0'))
+            # The fixture transports one proposal per task through the normal CLI sandbox.
+            # Its synthetic usage is isolated from all real model totals.
+            with model_server(actions) as port:
+                checked = batch('probe', targets, 'fixture', port, 1, evidence)
+            complete = checked['complete']
+            outcomes = [evidence[c[0]][0] for c in targets]
+            probe = dict(attempts=checked['calls'], seconds=checked['seconds'],
+                         verified=sum(c[0] in checked['passed'] for c in HELD),
+                         false_matches=sum(c[0] in checked['passed'] for c in NEGATIVE),
+                         expected=complete and outcomes == [['verified'], ['verified'],
+                                                           ['visible_failed'], ['independent_failed']])
+        real = (seed, control)
+        return dict(complete=complete, recognized=eligible, probe=probe,
+                    seed_tokens=seed['tokens'], control_tokens=control['tokens'],
+                    control_held_verified=sum(c[0] in control['passed'] for c in HELD),
+                    seed_verified=len(seed['passed']), control_verified=len(control['passed']),
+                    model_calls=sum(m['calls'] + m['unreported'] for m in real),
+                    reported_tokens=sum(m['tokens'] for m in real),
+                    retries=sum(m['retries'] for m in real), repeated=sum(m['repeated'] for m in real),
+                    unreported=sum(m['unreported'] for m in real), invalid=sum(m['invalid'] for m in real),
+                    seconds=round(time.monotonic() - start, 3))
+
+
+if __name__ == '__main__':
+    print(json.dumps(run(arguments(__doc__))))

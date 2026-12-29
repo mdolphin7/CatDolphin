@@ -52,3 +52,5 @@ Compare two offline controls with a [bounded handoff simulation](../docs/phase-5
 Check for lost successes and qualification costs in the [grouping strategy experiment](../docs/phase-58.md).
 
 For composed repairs and all-in token counts per verified pair, see [two-stage workflows](../docs/phase-77.md).
+
+Test a verified rule on new tasks and counterexamples with the [offline reuse probe](../docs/phase-80.md).
