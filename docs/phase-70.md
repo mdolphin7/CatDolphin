@@ -13,7 +13,7 @@ catd --db ./trial.sqlite experience --repo ./fixture --by-batch > experience.jso
 - The top cards summarize up to four batches. The rows below break down those same totals, newest completion first. The batch ID is the parent run ID, which can differ from completion order.
 - Each mark represents one task, grouped by first-try verification, recovery on retry or failure. Expand a row for exact counts. Use Tab to focus a row and Enter or Space to toggle it.
 - The longest bar represents the largest reported token count in the window. Input already includes cached tokens. Missing usage means a bar can understate actual consumption. Invalid reports are part of missing usage. Known cost excludes unpriced calls and is shown in millionths of a US dollar.
-- An optional --retry-limits section is checked on import. The chart shows observed batches only. Use the [CLI replay](phase-32.md) to inspect alternative limits.
+- Include --retry-limits to [replay alternative limits](phase-71.md) below the observed batches.
 
 Choose **Clear** to discard the current view. Opening another file replaces the view, including when validation fails. Neither action changes the ledger or deletes files. The page accepts one UTF-8 JSON export up to 64 KiB. It checks safe integer counters, batch IDs, order and reconciliation with the totals. A consistent file can still be fabricated. The viewer cannot determine whether tasks are comparable or authorize a new run.
 

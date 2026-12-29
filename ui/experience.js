@@ -100,6 +100,54 @@ function coverage(u) {
     number(u.unpriced_calls) + ' unpriced calls · ' + cost;
 }
 
+function replayPanel(data) {
+  const panel = el('section', '', 'panel replay');
+  panel.append(el('h2', 'Retry replay'));
+  const rows = data.retry_limits;
+  if (!rows.length) {
+    panel.append(el('p', 'No recorded calls to replay.'));
+    return panel;
+  }
+  panel.append(el('p', 'What if each task stopped earlier? This assumes earlier calls stayed the same. It changes no settings and makes no prediction.'));
+  const controls = el('fieldset');
+  controls.append(el('legend', 'Attempts per task, including the first call'));
+  const output = el('div');
+  output.setAttribute('role', 'status');
+  output.setAttribute('aria-atomic', 'true');
+  function show(row) {
+    const u = row.skipped_usage;
+    const stats = el('div', '', 'replay-stats');
+    for (const [label, value] of [
+      ['Verified tasks retained', data.succeeded - row.lost_successes],
+      ['Verified tasks lost', row.lost_successes],
+      ['Calls skipped', row.skipped_calls],
+      ['Reported tokens skipped', row.skipped_reported_tokens]
+    ]) {
+      const cell = el('div', label);
+      cell.append(el('strong', number(value)));
+      stats.append(cell);
+    }
+    const partial = u.unreported_calls ? 'Incomplete token count. ' : '';
+    const note = partial + 'Skipped calls · ' + u.unreported_calls +
+      ' missing usage (' + u.invalid_calls + ' invalid). Reported tokens include ' + number(u.input) +
+      ' input and ' + number(u.output) + ' output.';
+    output.replaceChildren(stats, el('small', note, partial ? 'warning' : ''));
+  }
+  for (const row of rows) {
+    const label = el('label'), radio = el('input');
+    radio.type = 'radio';
+    radio.name = 'attempts';
+    radio.value = row.attempts;
+    radio.checked = row.attempts === rows.length;
+    radio.onchange = () => { if (radio.checked) show(row); };
+    label.append(radio, String(row.attempts));
+    controls.append(label);
+  }
+  show(rows[rows.length - 1]);
+  panel.append(controls, output);
+  return panel;
+}
+
 function render(data) {
   const fragment = document.createDocumentFragment();
   if (!data.by_batch.length) {
@@ -158,7 +206,7 @@ function render(data) {
     panel.append(details);
   }
   fragment.append(panel, el('small', 'One mark per task, grouped by outcome. Bars compare reported tokens. Expand a batch for details.'));
-  if (data.retry_limits) fragment.append(el('p', 'Retry replay is included in the file. This view shows observed batches only.'));
+  if (data.retry_limits) fragment.append(replayPanel(data));
   return fragment;
 }
 
