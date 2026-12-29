@@ -382,3 +382,15 @@ class InferFocus(unittest.TestCase):
             self.assertIn('HEAD differs', self.ask(port, *args).stderr)
         totals = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))['totals']
         self.assertEqual(totals['unreported_calls'], 2)
+
+    def test_joint_explicit_js_identifiers_allow_underscores(self):
+        (self.repo/'app.js').write_text('export function item_price() {\n  return 20;\n}\n'
+                                        'function _itemPrice() {\n  return 25;\n}\n')
+        self.commit()
+        flags = ['--also-focus', '_itemPrice']
+        preview = json.loads(self.locate('item_price', *flags).stdout)
+        self.assertEqual([s['evidence'] for s in preview['comparison']], [[1, 2], [4, 5]])
+        with model_server([READ, dict(ANSWER, lines=[2, 5])]) as port:
+            out = self.ask(port, '--focus', 'item_price', *flags)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual([r['line'] for r in json.loads(out.stdout)['retrieved'] if r['cited']], [2, 5])

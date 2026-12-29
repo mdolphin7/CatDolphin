@@ -23,7 +23,7 @@ pub(super) fn definition(line: &str) -> Option<&str> {
         .then_some(name)
 }
 
-pub(super) fn js_header(line: &str) -> Option<(&str, bool)> {
+fn js_header(line: &str) -> Option<(&str, bool)> {
     let header = line.split(['(', '<']).next()?;
     // Generator declarations compete for the name but cannot be selected.
     if let Some((_, name)) = header.split_once('*') {
@@ -32,20 +32,15 @@ pub(super) fn js_header(line: &str) -> Option<(&str, bool)> {
     let mut fields = header.split_ascii_whitespace();
     let keyword = fields.find(|w| !matches!(*w, "export" | "default" | "async" | "declare"))?;
     let name = fields.next()?;
-    let callable = keyword == "function"
-        && fields.next().is_none()
-        && !name.contains(['_', '$'])
-        && header.len() < line.len();
+    let callable = keyword == "function" && fields.next().is_none() && header.len() < line.len();
     Some((name, callable))
 }
 
-pub(super) fn js_source(rows: &[Row], term: &str) -> bool {
-    rows.iter().any(|row| {
-        [".js", ".ts", ".tsx"]
-            .iter()
-            .any(|ext| row.path.ends_with(ext))
-            && js_header(&row.excerpt) == Some((term, true))
-    })
+pub(super) fn js_definition(row: &Row, term: &str) -> bool {
+    [".js", ".ts", ".tsx"]
+        .iter()
+        .any(|ext| row.path.ends_with(ext))
+        && js_header(&row.excerpt) == Some((term, true))
 }
 
 fn choose<'a>(definitions: &'a str, question: &str, language: Language) -> Option<&'a str> {
@@ -59,7 +54,9 @@ fn choose<'a>(definitions: &'a str, question: &str, language: Language) -> Optio
     let mut selected = None;
     for (name, callable) in definitions.lines().filter_map(|line| match language {
         Language::Python => definition(line).map(|n| (n, true)),
-        Language::Js => js_header(line),
+        Language::Js => {
+            js_header(line).map(|(name, function)| (name, function && !name.contains(['_', '$'])))
+        }
     }) {
         if name.len() > 256 || !name.starts_with(|c: char| c.is_ascii_lowercase()) {
             continue;

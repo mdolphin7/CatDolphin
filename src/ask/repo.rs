@@ -140,7 +140,9 @@ async fn search(root: &Path, focus: Focus<'_>, options: &LookupOptions) -> Resul
     } else {
         None
     };
-    if matches!(focus, Focus::Question(_, Language::Js)) && !infer::js_source(&rows, term) {
+    if matches!(focus, Focus::Question(_, Language::Js))
+        && !rows.iter().any(|row| infer::js_definition(row, term))
+    {
         return Err("no matching JS or TS declaration, supply --focus".into());
     }
     let (candidates, candidates_truncated) = candidates(&rows, term);
@@ -195,11 +197,7 @@ fn side(rows: &[Row], term: &str, other: &str) -> Result<Side> {
         let function = if row.path.ends_with(".py") {
             header.ends_with(':') && infer::definition(header) == Some(term)
         } else {
-            [".js", ".ts", ".tsx"]
-                .iter()
-                .any(|ext| row.path.ends_with(ext))
-                && header.ends_with('{')
-                && infer::js_header(header) == Some((term, true))
+            header.ends_with('{') && infer::js_definition(row, term)
         };
         if function
             && let Some(next) = rows.get(index + 1)
