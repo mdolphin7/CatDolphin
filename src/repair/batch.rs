@@ -215,7 +215,7 @@ async fn run(
                 }
                 Ok(None)
             },
-            value = timeout(budget, spec.solve(ledger, id, &mut progress)) => {
+            value = timeout(budget, spec.solve(ledger, id, &mut progress, true)) => {
                 value.unwrap_or_else(|_| {
                     progress.reason = "timeout";
                     Err("repair timed out".into())

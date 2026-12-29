@@ -4,7 +4,8 @@ Some local models respond to a rejected function call with the right conditional
 expression but omit the return keyword. On retries under `--verify-pair`, the
 host now supplies that keyword for a bounded, single-line ASCII candidate with
 an `if` followed by an `else`. It keeps the requested line and expression.
-The first attempt and ordinary repairs retain their existing format checks.
+The first attempt and single-task repairs retain their existing format checks.
+[Reviewed batches](phase-79.md) now also support this recovery.
 
 This only constructs a candidate. The original return line, length, duplicate,
 sandbox AST, visible suite, independent suite, combined replay and final HEAD
