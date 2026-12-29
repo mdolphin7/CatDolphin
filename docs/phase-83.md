@@ -15,7 +15,8 @@ for the example below. The single shared module `policy/parcel_fee.py` must cont
 only `DISCOUNT = 11` followed by a newline. Use a positive decimal integer without
 leading zeros and an uppercase identifier starting with a letter. The entire
 source must match this three-line form with a final newline. The import, symbol
-and identifier must agree with the selected task and shared setting.
+and identifier must agree with the selected task and shared setting. The
+import may omit the source root (src) and the package initializer suffix.
 
 ~~~python
 from policy.parcel_fee import DISCOUNT

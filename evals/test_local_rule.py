@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 
 from evals import retry, reuse
@@ -104,4 +105,57 @@ class LocalRuleTest(unittest.TestCase):
         out = self.invoke(extra=['--timeout-secs', '1'])
         self.assertNotEqual(out.returncode, 0)
         self.assertFalse(out.stdout)
+        self.assertIn('repair timed out', out.stderr)
+        self.assertEqual(self.status(), ['failed'])
+
+    def test_shared_module_imports_from_src_and_packages(self):
+        task = self.plan['tasks'][0]
+        for name in ('src/policy/parcel_fee.py', 'policy/parcel_fee/__init__.py', 'src/policy/parcel_fee/__init__.py'):
+            target = self.repo/name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            (self.repo/task['shared_modules'][0]).rename(target)
+            task['shared_modules'] = [name]
+            self.commit()
+            out = self.invoke()
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(json.loads(out.stdout)['holdout_checks'], 1)
+        self.assertEqual(self.status(), ['succeeded'] * 3)
+
+    def test_head_change_during_patched_independent_suite_withholds_output(self):
+        task = self.plan['tasks'][0]
+        suite = self.repo/task['holdout']
+        suite.write_text(suite.read_text() + 'import time\nif total(0) == 3: time.sleep(2)\n')
+        self.commit()
+        stage = self.repo.parent/'staging'
+        stage.mkdir()
+        def patched():
+            for directory in stage.iterdir():
+                try:
+                    if (directory/task['holdout']).is_file() and 'else 0' in (directory/task['file']).read_text():
+                        return True
+                except FileNotFoundError:
+                    continue  # An earlier suite may have just removed its snapshot.
+            return False
+
+        cmd = self.cli + ['repair', task['name'], '--repo', self.repo, *self.flags]
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=dict(os.environ, TMPDIR=str(stage)), text=True) as child:
+            try:
+                child.stdin.write(json.dumps(self.plan))
+                child.stdin.close()
+                child.stdin = None
+                deadline = time.monotonic() + 10
+                while child.poll() is None and time.monotonic() < deadline:
+                    if patched():
+                        break
+                    time.sleep(.02)
+                else:
+                    self.fail('independent candidate was not staged')
+                (self.repo/'marker.txt').write_text('new commit')
+                self.commit()
+                stdout, _ = child.communicate(timeout=10)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        self.assertTrue(child.returncode and not stdout)
         self.assertEqual(self.status(), ['failed'])

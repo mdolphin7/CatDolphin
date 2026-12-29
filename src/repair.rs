@@ -181,13 +181,17 @@ impl Repair {
                 biased;
                 signal = tokio::signal::ctrl_c() => signal.map(|_| None).map_err(Into::into),
                 result = tokio::time::timeout(deadline, self.solve(ledger, id, &mut progress, false)) => {
-                    result.map_err(|_| "repair timed out")?.map(Some)
+                    let solved = result.map_err(|_| "repair timed out")?;
+                    match solved {
+                        Err(_) if local => Err("local repair did not verify".into()),
+                        other => other.map(Some),
+                    }
                 }
             }
         });
         let publication = match self.model.as_deref() {
             Some(name) => progress.pending.settle(ledger, id, name).and(result),
-            None => result.map_err(|_| "local repair did not verify".into()),
+            None => result,
         }
         .and_then(|receipt| receipt.map(|r| r.publish(as_json)).transpose());
         finish_run(ledger, id, publication)?.ok_or_else(|| "repair interrupted".into())

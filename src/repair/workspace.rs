@@ -321,6 +321,9 @@ impl<'a> Project<'a> {
             return Err(mismatch.into());
         };
         let module = path.strip_suffix(".py").ok_or(mismatch)?.replace('/', ".");
+        let mut imports = std::iter::once(module.as_str())
+            .chain(module.strip_prefix("src."))
+            .flat_map(|name| std::iter::once(name).chain(name.strip_suffix(".__init__")));
         let (unit, value) = setting
             .strip_suffix("\n")
             .and_then(|s| s.split_once(" = "))
@@ -333,8 +336,12 @@ impl<'a> Project<'a> {
             || value.starts_with('0')
             || !value.bytes().all(|c| c.is_ascii_digit())
             || self.spec.goal != format!("Subtract {unit} from x with a minimum result of 0.")
-            || self.source
-                != format!("from {module} import {unit}\ndef {symbol}(x):\n    return x - {unit}\n")
+            || !imports.any(|name| {
+                self.source
+                    == format!(
+                        "from {name} import {unit}\ndef {symbol}(x):\n    return x - {unit}\n"
+                    )
+            })
         {
             return Err(mismatch.into());
         }
