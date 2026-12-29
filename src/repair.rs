@@ -55,8 +55,13 @@ pub struct Repair {
     #[arg(long, requires_all = ["file", "test"])]
     holdout: Option<String>,
     /// Model on a trusted loopback chat completions server.
-    #[arg(long)]
-    model: String,
+    #[arg(long, required_unless_present = "local_rule")]
+    model: Option<String>,
+    /// Try one fixed local rule on one reviewed task without contacting a model.
+    #[arg(long, requires = "plan_stdin", value_parser = ["subtract-floor-zero"],
+          conflicts_with_all = ["model", "port", "attempts", "max_output_tokens", "also",
+                               "verify_pair", "preflight_integration", "record_experience", "compact_repeats"])]
+    local_rule: Option<String>,
     #[arg(long, default_value = "11434")]
     port: NonZeroU16,
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=4))]
@@ -104,6 +109,8 @@ struct Receipt<'a> {
     file: String,
     test: String,
     attempts: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_rule: Option<&'a str>,
     candidate_checks: u32,
     holdout_checks: u32,
     tests: u32,
@@ -148,7 +155,10 @@ impl Repair {
         }
         if self.goal.trim().is_empty()
             || self.goal.len() > 4096
-            || !crate::model::valid_name(&self.model)
+            || self
+                .model
+                .as_deref()
+                .is_some_and(|name| !crate::model::valid_name(name))
         {
             return Err("invalid goal or model".into());
         }
@@ -162,7 +172,8 @@ impl Repair {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let id = ledger.start("repair", None)?;
+        let local = self.local_rule.is_some();
+        let id = ledger.start(if local { "local_repair" } else { "repair" }, None)?;
         let deadline = Duration::from_secs(self.timeout_secs);
         let mut progress = Progress::default();
         let result: Result<Option<Receipt<'_>>> = rt.block_on(async {
@@ -174,11 +185,11 @@ impl Repair {
                 }
             }
         });
-        let publication = progress
-            .pending
-            .settle(ledger, id, &self.model)
-            .and(result)
-            .and_then(|receipt| receipt.map(|r| r.publish(as_json)).transpose());
+        let publication = match self.model.as_deref() {
+            Some(name) => progress.pending.settle(ledger, id, name).and(result),
+            None => result.map_err(|_| "local repair did not verify".into()),
+        }
+        .and_then(|receipt| receipt.map(|r| r.publish(as_json)).transpose());
         finish_run(ledger, id, publication)?.ok_or_else(|| "repair interrupted".into())
     }
 
@@ -201,6 +212,11 @@ impl Repair {
             )
             .await?;
         }
+        let local_edit = self
+            .local_rule
+            .as_ref()
+            .map(|_| project.subtraction())
+            .transpose()?;
         progress.reason = "baseline";
         let mut holdout = project.holdout().await?;
         let baseline = project.verify(None).await?;
@@ -213,10 +229,37 @@ impl Repair {
         if baseline.passed || baseline.failures == 0 {
             return Err("no failing assertion reproduced".into());
         }
+        if let Some(edit) = local_edit {
+            let (suite, original) = holdout.as_mut().ok_or("missing independent suite")?;
+            let (patch, expected, line) = project.proposal(edit)?;
+            let candidate = (patch.as_str(), expected.as_str(), line);
+            if !project.accepts(&baseline, candidate).await?
+                || !suite.accepts(original, candidate).await?
+            {
+                return Err("local candidate failed".into());
+            }
+            project.ensure_current().await?;
+            return Ok(Receipt {
+                replay: None,
+                run_id: id,
+                base: project.base,
+                file: project.file,
+                test: project.test,
+                attempts: 1,
+                local_rule: self.local_rule.as_deref(),
+                candidate_checks: project.candidate_checks,
+                holdout_checks: suite.candidate_checks,
+                tests: baseline.tests,
+                baseline_failures: baseline.failures,
+                holdout_tests: Some(original.tests),
+                changed_line: line,
+                patch,
+            });
+        }
         progress.reason = "model";
         let mut session = Session::new(
             self.port,
-            &self.model,
+            self.model.as_deref().ok_or("missing model")?,
             id,
             self.attempts,
             512,
@@ -328,6 +371,7 @@ impl Repair {
                             file: project.file.clone(),
                             test: project.test.clone(),
                             attempts: step,
+                            local_rule: None,
                             candidate_checks: project.candidate_checks,
                             holdout_checks: holdout
                                 .as_ref()

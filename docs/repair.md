@@ -34,3 +34,5 @@ To reject a changed commit between lookup and repair, use [the optional --expect
 For multiple reviewed tasks in one trusted synthetic checkout, see [repair plans](phase-20.md).
 
 [Repeated patches](phase-21.md) spend a model attempt but skip duplicate sandbox work within the same run.
+
+For a single reviewed task with an exact subtraction contract, see [local verification without a model](phase-83.md).

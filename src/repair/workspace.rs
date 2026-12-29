@@ -313,6 +313,37 @@ impl<'a> Project<'a> {
             _ => 2,
         }
     }
+    // Match only the complete, reviewed three-line module and one literal setting.
+    pub(super) fn subtraction(&self) -> Result<Edit> {
+        let mismatch = "unsupported subtraction contract";
+        let symbol = self.spec.symbol.as_deref().ok_or(mismatch)?;
+        let [(path, setting)] = self.modules.as_slice() else {
+            return Err(mismatch.into());
+        };
+        let module = path.strip_suffix(".py").ok_or(mismatch)?.replace('/', ".");
+        let (unit, value) = setting
+            .strip_suffix("\n")
+            .and_then(|s| s.split_once(" = "))
+            .ok_or(mismatch)?;
+        if !unit.starts_with(|c: char| c.is_ascii_uppercase())
+            || !unit
+                .bytes()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+            || value.is_empty()
+            || value.starts_with('0')
+            || !value.bytes().all(|c| c.is_ascii_digit())
+            || self.spec.goal != format!("Subtract {unit} from x with a minimum result of 0.")
+            || self.source
+                != format!("from {module} import {unit}\ndef {symbol}(x):\n    return x - {unit}\n")
+        {
+            return Err(mismatch.into());
+        }
+        Ok(Edit {
+            line: 3,
+            replacement: format!("return x - {unit} if x > {unit} else 0"),
+        })
+    }
+
     pub fn proposal(&self, e: Edit) -> std::result::Result<(String, String, usize), &'static str> {
         let mut lines: Vec<_> = self.source.lines().collect();
         let i = e.line.checked_sub(1).ok_or("invalid_edit")?;
@@ -560,7 +591,8 @@ mod tests {
             test: None,
             holdout: None,
             expect_head: None,
-            model: "fixture".into(),
+            model: Some("fixture".into()),
+            local_rule: None,
             port: 1.try_into()?,
             attempts: 2,
             max_output_tokens: None,
