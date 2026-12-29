@@ -11,6 +11,8 @@ python3 -EsB ui/workbench/run_batch.py packing shipping --verify-pair \
 
 Open the temporary loopback URL printed on stderr. The terminal starts the work even if the page stays closed. The browser can observe the parent and numbered children, their states and token counts. It cannot select tasks, change authorization or retrieve the report. The URL expires when the wrapper exits. See [watched batches](phase-36.md) for display intervals and cancellation.
 
+For cross-file repairs, optionally [check integration inputs before model calls](phase-75.md).
+
 ## What to check
 
 - Select exactly two distinct reviewed names. Different source files also require a matching integration object on stdin. List any [shared policy and private workflow modules](phase-47.md) explicitly. Two functions in a single file use the existing [same-file rules](phase-43.md).

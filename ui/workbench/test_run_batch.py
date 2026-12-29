@@ -47,7 +47,7 @@ class WatchedBatch(unittest.TestCase):
                 '--port', str(port), '--delay', '0', '--linger', '0']
 
     def test_trial_rejects_external_selection_and_budget_overrides(self):
-        for extra in [['--repo', self.repo], ['--verify-pair'], ['billing_ticks', 'later_slot'],
+        for extra in [['--preflight-integration'], ['--repo', self.repo], ['--verify-pair'], ['billing_ticks', 'later_slot'],
                       ['--attempts', '1'], ['--timeout-secs', '5'], ['--max-output-tokens', '16']]:
             result = subprocess.run(self.trial(1) + extra, input=self.plan, text=True,
                                     capture_output=True, timeout=5)
@@ -121,6 +121,12 @@ class WatchedBatch(unittest.TestCase):
                 self.assertTrue(result.returncode and not result.stdout)
         self.assertFalse(requests)
 
+    def test_preflight_requires_explicit_pair_before_starting_viewer(self):
+        result = subprocess.run(self.command(1) + ['--preflight-integration'], input=self.pair_plan(2),
+                                text=True, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn('http://', result.stderr)
+
     def test_pair_timeout_retains_usage_but_no_combined_patch(self):
         plan = self.pair_plan(2, 'if combined() == 2:\n    import time\n    time.sleep(7)\n')
         with model_server(self.edits()) as port:
@@ -142,11 +148,18 @@ class WatchedBatch(unittest.TestCase):
         first, second = self.edits()
         for actions, state, pair in [([first, second], 'succeeded', None), ([first, {}], 'failed', None),
                                      ([STALL], 'cancelled', None), ([first, second], 'succeeded', 'passed'),
-                                     ([first, second], 'failed', 'failed'), ([STALL], 'cancelled', 'skipped')]:
-            plan = self.plan if pair is None else self.pair_plan(3 if pair == 'failed' else 2)
+                                     ([first, second], 'failed', 'failed'), ([STALL], 'cancelled', 'skipped'),
+                                     ([], 'failed', 'unavailable')]:
+            plan = self.plan if pair is None else self.pair_plan(3 if pair == 'failed' else 2, f'# {pair}')
             requests = []
             with self.subTest(state=state, pair=pair), model_server(actions, requests=requests) as port:
                 command = self.command(port, 2) + (['--verify-pair'] if pair is not None else [])
+                if pair in ('passed', 'skipped', 'unavailable'):
+                    command.append('--preflight-integration')
+                if pair == 'unavailable':
+                    data = json.loads(plan)
+                    data['integration']['private_modules'] = ['missing_private.py']
+                    plan = json.dumps(data)
                 with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, text=True) as child:
                     try:
@@ -186,13 +199,20 @@ class WatchedBatch(unittest.TestCase):
                                 child.send_signal(signal.SIGINT)
                                 sent = True
                             time.sleep(0.05)
-                        stdout, _ = child.communicate(timeout=6)
+                        stdout, stderr = child.communicate(timeout=6)
                     finally:
                         if child.poll() is None:
                             child.terminate()
                 ledger = response['frame']['ledger']
                 self.assertEqual(ledger['active'], 0)
                 self.assertEqual(ledger['runs'][0]['state'], state)
+                if pair == 'unavailable':
+                    self.assertEqual(child.returncode, 1)
+                    self.assertFalse(stdout or requests or any(ledger['totals'].values()))
+                    self.assertEqual(len(ledger['runs']), 1)
+                    self.assertIn('integration inputs unavailable', stderr)
+                    self.assertNotIn('missing_private', stderr)
+                    continue
                 report = json.loads(stdout)
                 self.assertEqual(ledger['totals'], report['usage'])
                 if pair is not None:
