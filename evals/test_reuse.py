@@ -69,11 +69,12 @@ class ReuseTest(unittest.TestCase):
         seed = dict(calls=3, tokens=80)
         control = dict(calls=7, tokens=100, passed=['parcel_fee', 'floor_fee'])
         fallback = dict(calls=2, tokens=30, passed=[], complete=True, unreported=0)
-        result = reuse.comparison(seed, control, fallback, 4, 3)
+        inputs = dict(local=['parcel_fee', 'storage_fee'], targets=reuse.HELD + reuse.NEGATIVE)
+        result = reuse.comparison(seed, control, fallback, 4, 3, **inputs)
         self.assertEqual(result['outcomes'], ['kept', 'gained', 'lost', 'missed'])
         self.assertEqual(result['decision'], 'regression')
         self.assertEqual(result['token_delta'], 10)
-        result = reuse.comparison(seed, control, dict(fallback, complete=False, unreported=1), 4, 3)
+        result = reuse.comparison(seed, control, dict(fallback, complete=False, unreported=1), 4, 3, **inputs)
         self.assertEqual((result['decision'], result['trial_calls']), ('incomplete', 6))
         self.assertIsNone(result['token_delta'])
         self.assertIsNone(result['outcomes'])
@@ -100,3 +101,44 @@ class ReuseTest(unittest.TestCase):
                          [(4, '45'), (4, '45'), (1, '10'), (3, '35')])
         for marker in ('test_invisible', 'independent/', 'chain.'):
             self.assertNotIn(marker, json.dumps(requests))
+
+    def test_exact_contract_uses_only_the_public_rule(self):
+        task = reuse.HELD[0]
+        self.assertTrue(reuse.matches(task))
+        self.assertFalse(any(map(reuse.matches, reuse.NEGATIVE)))
+        for index, value in [(2, 'DISCOUNT = 11 + 1'), (3, 'x < 0'), (4, 'x + DISCOUNT'),
+                             (7, task[7] + ' Add one.'), (7, task[7].lower())]:
+            changed = list(task)
+            changed[index] = value
+            self.assertFalse(reuse.matches(changed))
+        with self.assertRaises(ValueError):
+            reuse.run(None, exact=True, fallback=True)
+
+    @unittest.skipUnless(os.getenv('CATD_REPAIR_BINARY'), 'requires CLI and sandbox')
+    def test_exact_preserves_fourth_attempt_and_counts_hidden_conflict_as_loss(self):
+        # Same public contract but one hidden exception. The probe must still pass the independent suite.
+        first, second = reuse.HELD
+        changed = (*first[:6], lambda x: max(0, x - 11) + int(x > 30), first[7])
+        base = reference_edits()
+        base[2] = dict(line=3, replacement='return x - DISCOUNT + (x > 30) if x > DISCOUNT else 0')
+        late = [{}, {}, {}] + base[4:]
+        actions = base[:4] + list(edits(reuse.EXTRA)) + late + late
+        requests = []
+        with patch.object(retry, 'CLI', os.environ['CATD_REPAIR_BINARY']), \
+                patch.object(reuse, 'HELD', (changed, second)), \
+                patch.object(retry, 'measure', wraps=retry.measure) as measure, \
+                model_server(actions, requests=requests) as port:
+            result = reuse.run(SimpleNamespace(model='fixture', port=port), exact=True)
+        self.assertTrue(result['complete'])
+        self.assertFalse(result['probe']['expected'])
+        self.assertEqual(result['probe']['verified'], 3)
+        trial = result['exact']
+        self.assertEqual(trial['decision'], 'regression')
+        self.assertEqual(trial['outcomes'], ['lost'] + ['kept'] * 5)
+        self.assertEqual((trial['control_calls'], trial['trial_calls'], trial['direct_tokens']), (9, 7, 50))
+        self.assertEqual((len(requests), result['model_calls'], result['reported_tokens']), (16, 16, 160))
+        probe, direct = [call.args for call in measure.call_args_list[-2:]]
+        self.assertEqual(probe[2], [c[0] for c in reuse.HELD + reuse.EXTRA])
+        self.assertEqual(direct[2:4], (['floor_fee', 'peak_fee'], 4))
+        self.assertEqual(direct[4][direct[4].index('--timeout-secs') + 1], '45')
+        self.assertNotIn('independent/', json.dumps(requests))
