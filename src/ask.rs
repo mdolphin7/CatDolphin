@@ -37,9 +37,10 @@ pub struct Ask {
     /// Literal symbol or error text. Defaults to a backtick-delimited term or snake_case symbol in the question.
     #[arg(long, requires = "repo")]
     focus: Option<String>,
-    /// Infer one Python function name from adjacent English words in the question.
-    #[arg(long, requires = "repo", conflicts_with_all = ["focus", "changes_since"])]
-    infer_focus: bool,
+    /// Infer a function from adjacent words. Defaults to Python. Use =js for JavaScript and TypeScript.
+    #[arg(long, value_enum, num_args = 0..=1, require_equals = true, default_missing_value = "python",
+          requires = "repo", conflicts_with_all = ["focus", "changes_since"])]
+    infer_focus: Option<repo::Language>,
     /// Follow direct Python return wrappers to their callers and tests.
     #[arg(long, requires = "repo")]
     callers: bool,

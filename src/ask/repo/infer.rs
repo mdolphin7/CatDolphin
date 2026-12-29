@@ -1,7 +1,12 @@
 //! Bounded lexical discovery. Only the selected literal goes to normal search.
-use super::{Command, Path, Result, Stdio, capture};
+use super::{Command, Language, Path, Result, Row, Stdio, capture};
 
-const AMBIGUOUS: &str = "cannot infer a unique Python name, supply --focus";
+// Include other bindings and Python definitions as ambiguity signals only.
+const JS_PREFIX: &str = concat!(
+    "^[[:blank:]]*(export[[:blank:]]+(default[[:blank:]]+)?)?",
+    "(declare[[:blank:]]+)?(async[[:blank:]]+)?(function|def|const|let|var|class)",
+    "[[:blank:]]+[a-zA-Z_$][a-zA-Z0-9_$]*[[:blank:]]*[(<]?"
+);
 const STOP: &str =
     "how does are is the do for a an in of to at where what why when after before and or with from";
 
@@ -17,7 +22,27 @@ fn definition(line: &str) -> Option<&str> {
         .then_some(name)
 }
 
-fn choose<'a>(definitions: &'a str, question: &str) -> Option<&'a str> {
+fn js_header(line: &str) -> Option<(&str, bool)> {
+    let mut fields = line.split_ascii_whitespace();
+    let keyword = fields.find(|w| !matches!(*w, "export" | "default" | "async" | "declare"))?;
+    let tail = fields.next()?;
+    let name = tail.split(['(', '<']).next()?;
+    let callable = keyword == "function"
+        && !name.contains(['_', '$'])
+        && (tail.len() > name.len() || fields.next().is_some_and(|s| s.starts_with(['(', '<'])));
+    Some((name, callable))
+}
+
+pub(super) fn js_source(rows: &[Row], term: &str) -> bool {
+    rows.iter().any(|row| {
+        [".js", ".ts", ".tsx"]
+            .iter()
+            .any(|ext| row.path.ends_with(ext))
+            && js_header(&row.excerpt) == Some((term, true))
+    })
+}
+
+fn choose<'a>(definitions: &'a str, question: &str, language: Language) -> Option<&'a str> {
     let tokens: Vec<_> = question
         .split_whitespace()
         .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
@@ -25,25 +50,50 @@ fn choose<'a>(definitions: &'a str, question: &str) -> Option<&'a str> {
     if !(2..=32).contains(&tokens.len()) {
         return None;
     }
-    let mut matches = definitions.lines().filter_map(definition).filter(|name| {
-        let mut parts = name.split('_');
-        let first = parts.next().unwrap_or_default();
-        parts.any(|part| part != first)
-            && name.split('_').all(|part| {
+    let mut selected = None;
+    for (name, callable) in definitions.lines().filter_map(|line| match language {
+        Language::Python => definition(line).map(|n| (n, true)),
+        Language::Js => js_header(line),
+    }) {
+        if name.len() > 256 || !name.starts_with(|c: char| c.is_ascii_lowercase()) {
+            continue;
+        }
+        let mut snake = String::new();
+        let words = match language {
+            Language::Python => name,
+            Language::Js => {
+                for c in name.chars() {
+                    if c.is_ascii_uppercase() {
+                        snake.push('_');
+                    }
+                    snake.push(c.to_ascii_lowercase());
+                }
+                &snake
+            }
+        };
+        let parts: Vec<_> = words.split('_').collect();
+        if parts.iter().all(|p| *p == parts[0])
+            || !parts.iter().all(|part| {
                 part.starts_with(|c: char| c.is_ascii_lowercase())
-                    && tokens.contains(&part)
-                    && !STOP.split_whitespace().any(|stop| stop == part)
+                    && tokens.contains(part)
+                    && !STOP.split_whitespace().any(|stop| stop == *part)
             })
-    });
-    let name = matches.next()?;
-    let parts: Vec<_> = name.split('_').collect();
-    (matches.next().is_none() && tokens.windows(parts.len()).any(|w| w == parts)).then_some(name)
+        {
+            continue;
+        }
+        if !callable || selected.is_some() || !tokens.windows(parts.len()).any(|w| w == parts) {
+            return None;
+        }
+        selected = Some(name);
+    }
+    selected
 }
 
 pub(super) async fn select(
     root: &Path,
     base: &str,
     question: &str,
+    language: Language,
     remaining: &mut usize,
 ) -> Result<String> {
     let mut git = Command::new("git");
@@ -57,26 +107,69 @@ pub(super) async fn select(
         "-I",
         "-h",
         "-E",
-        "-e",
-        "^(async[[:blank:]]+)?def[[:blank:]]+",
-        base,
-        "--",
-        "*.py",
-        ":(exclude,glob)**/.*",
-        ":(exclude,glob)**/.*/**",
     ]);
+    let error = match language {
+        Language::Python => {
+            git.args([
+                "-e",
+                "^(async[[:blank:]]+)?def[[:blank:]]+",
+                base,
+                "--",
+                "*.py",
+            ]);
+            "cannot infer a unique Python name, supply --focus"
+        }
+        Language::Js => {
+            git.args([
+                "-o", "-e", JS_PREFIX, base, "--", "*.js", "*.ts", "*.tsx", "*.py",
+            ]);
+            "cannot infer a unique JS or TS name, supply --focus"
+        }
+    };
+    git.args([":(exclude,glob)**/.*", ":(exclude,glob)**/.*/**"]);
     let definitions = capture(&mut git, root, *remaining / 2)
         .await
-        .map_err(|_| AMBIGUOUS)?;
+        .map_err(|_| error)?;
     *remaining -= definitions.len();
-    Ok(choose(&definitions, &question.to_ascii_lowercase())
-        .ok_or(AMBIGUOUS)?
-        .to_owned())
+    Ok(
+        choose(&definitions, &question.to_ascii_lowercase(), language)
+            .ok_or(error)?
+            .to_owned(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::choose;
+    use super::Language;
+
+    fn choose<'a>(definitions: &'a str, question: &str) -> Option<&'a str> {
+        super::choose(definitions, question, Language::Python)
+    }
+
+    #[test]
+    fn js_needs_one_callable_with_ordered_words() {
+        let header = "export default async function itemSize<";
+        let select =
+            |lines: &str| super::choose(lines, "item size", Language::Js).map(str::to_owned);
+        assert_eq!(select(header).as_deref(), Some("itemSize"));
+        for other in [
+            "function sizeItem(",
+            "def item_size(",
+            "const itemSize",
+            "function itemSize (",
+        ] {
+            assert_eq!(select(&format!("{header}\n{other}")), None);
+        }
+        for unsupported in [
+            "const itemSize",
+            "function item_size(",
+            "function sizeItem(",
+            "function itemSize",
+            "function ItemSize(",
+        ] {
+            assert_eq!(select(unsupported), None);
+        }
+    }
 
     #[test]
     fn only_one_ordered_phrase_can_win() {

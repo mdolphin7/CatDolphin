@@ -74,9 +74,15 @@ async fn head(root: &Path) -> Result<String> {
     Ok(capture(&mut git, root, 128).await?.trim().to_owned())
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(super) enum Language {
+    Python,
+    Js,
+}
+
 enum Focus<'a> {
     Literal(&'a str),
-    Question(&'a str),
+    Question(&'a str, Language),
 }
 
 async fn search(root: &Path, focus: Focus<'_>, follow: bool) -> Result<Lookup> {
@@ -85,12 +91,15 @@ async fn search(root: &Path, focus: Focus<'_>, follow: bool) -> Result<Lookup> {
     let inferred;
     let term = match focus {
         Focus::Literal(term) => term,
-        Focus::Question(question) => {
-            inferred = infer::select(root, &base, question, &mut remaining).await?;
+        Focus::Question(question, language) => {
+            inferred = infer::select(root, &base, question, language, &mut remaining).await?;
             &inferred
         }
     };
     let mut rows = search_at(root, term, &base, &mut remaining).await?;
+    if matches!(focus, Focus::Question(_, Language::Js)) && !infer::js_source(&rows, term) {
+        return Err("no matching JS or TS declaration, supply --focus".into());
+    }
     let (candidates, candidates_truncated) = candidates(&rows, term);
     let caller_trace = if follow {
         Some(callers::follow(root, &base, term, &mut rows, &mut remaining).await?)
@@ -99,7 +108,7 @@ async fn search(root: &Path, focus: Focus<'_>, follow: bool) -> Result<Lookup> {
     };
     Ok(Lookup {
         base,
-        inferred_focus: matches!(focus, Focus::Question(_)).then(|| term.to_owned()),
+        inferred_focus: matches!(focus, Focus::Question(..)).then(|| term.to_owned()),
         retrieved: rows,
         candidates,
         candidates_truncated,
@@ -316,17 +325,20 @@ pub(crate) fn locate(root: &Path, term: &str, follow: bool) -> Result<()> {
 pub(super) fn ask(
     root: &Path,
     literal: Option<&str>,
-    infer_focus: bool,
+    infer_focus: Option<Language>,
     follow: bool,
     require_chain_citations: bool,
     mut query: Query,
     ledger: &mut Ledger,
 ) -> Result<()> {
-    let selection = if infer_focus {
+    let selection = if let Some(language) = infer_focus {
+        if follow && matches!(language, Language::Js) {
+            return Err("--callers requires Python inference".into());
+        }
         if focus(&query.question).is_some() || query.question.contains('`') {
             return Err("omit --infer-focus for an explicit symbol".into());
         }
-        Focus::Question(&query.question)
+        Focus::Question(&query.question, language)
     } else {
         Focus::Literal(
             literal
