@@ -22,6 +22,8 @@ pub(super) fn execute(ledger: &mut Ledger, mut tasks: Vec<(String, Repair)>) -> 
             if pair.shared_modules != a.shared_modules || pair.shared_modules != b.shared_modules {
                 return Err("integration and both tasks require identical shared paths".into());
             }
+        } else if a.preflight_integration {
+            return Err("--preflight-integration requires a cross-file integration plan".into());
         } else if a.file != b.file || a.symbol == b.symbol || a.shared_modules != b.shared_modules {
             return Err(
                 "expected distinct functions in one file with identical shared paths".into(),
@@ -157,6 +159,15 @@ fn overlaps(edits: &[(&str, &str, usize)]) -> Vec<serde_json::Value> {
     warnings
 }
 
+fn task_budget(seconds: u64, preflight: bool, index: usize, elapsed: Duration) -> Duration {
+    let limit = Duration::from_secs(seconds);
+    if preflight && index == 0 {
+        limit.saturating_sub(elapsed)
+    } else {
+        limit
+    }
+}
+
 async fn run(
     ledger: &mut Ledger,
     parent: i64,
@@ -164,6 +175,20 @@ async fn run(
     mut interrupt: &mut tokio::task::JoinHandle<std::io::Result<()>>,
 ) -> Result<Outcome> {
     let started = Instant::now();
+    let first = &tasks[0].1;
+    if first.preflight_integration {
+        tokio::select! {
+            biased;
+            signal = &mut interrupt => {
+                signal??;
+                return Ok(Outcome::Cancelled);
+            }
+            result = timeout(Duration::from_secs(first.timeout_secs), workspace::preflight(first)) => {
+                result.map_err(|_| "integration preflight timed out")?
+                    .map_err(|_| "integration inputs unavailable at reviewed HEAD")?;
+            }
+        }
+    }
     let mut ids = Vec::new();
     let mut results = Vec::new();
     let mut cancelled = false;
@@ -172,6 +197,12 @@ async fn run(
     for (name, spec) in tasks {
         let start = Instant::now();
         let id = ledger.start("repair", Some(parent))?;
+        let budget = task_budget(
+            spec.timeout_secs,
+            first.preflight_integration,
+            ids.len(),
+            started.elapsed(),
+        );
         let mut progress = super::Progress::default();
         let result = tokio::select! {
             biased;
@@ -184,7 +215,7 @@ async fn run(
                 }
                 Ok(None)
             },
-            value = timeout(Duration::from_secs(spec.timeout_secs), spec.solve(ledger, id, &mut progress)) => {
+            value = timeout(budget, spec.solve(ledger, id, &mut progress)) => {
                 value.unwrap_or_else(|_| {
                     progress.reason = "timeout";
                     Err("repair timed out".into())
@@ -336,6 +367,18 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_first_task_pays_for_preflight() {
+        let elapsed = Duration::from_millis(750);
+        assert_eq!(task_budget(1, true, 0, elapsed), Duration::from_millis(250));
+        assert_eq!(task_budget(1, true, 1, elapsed), Duration::from_secs(1));
+        assert_eq!(task_budget(1, false, 0, elapsed), Duration::from_secs(1));
+        assert_eq!(
+            task_budget(1, true, 0, Duration::from_secs(2)),
+            Duration::ZERO
+        );
+    }
 
     #[test]
     fn only_changes_inside_another_hunk_warn_in_selection_order() {

@@ -82,6 +82,25 @@ pub(super) async fn check_head(root: &Path, base: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) async fn preflight(spec: &Repair) -> Result<()> {
+    let pair = spec
+        .integration
+        .as_ref()
+        .ok_or("missing integration plan")?;
+    let base = spec.expect_head.as_deref().ok_or("missing plan revision")?;
+    if !spec.repo.join(".git").exists() {
+        return Err("expected a repository root".into());
+    }
+    check_head(&spec.repo, base).await?;
+    for path in std::iter::once(&pair.test)
+        .chain(&pair.shared_modules)
+        .chain(&pair.private_modules)
+    {
+        read_blob(&spec.repo, base, path).await?;
+    }
+    check_head(&spec.repo, base).await
+}
+
 async fn read_blob(root: &Path, base: &str, path: &str) -> Result<String> {
     let entry = git(root, &["ls-tree", "--full-tree", "-z", base, "--", path]).await?;
     let (header, name) = entry.split_once('\t').ok_or("file missing at HEAD")?;
@@ -531,6 +550,7 @@ mod tests {
             compact_repeats: false,
             record_experience: false,
             verify_pair: false,
+            preflight_integration: false,
             integration: None,
             symbol: None,
             holdout_modules: Vec::new(),
