@@ -131,11 +131,7 @@ function viewer() {
 
 test('a successful file import renders reconciled metrics and distinguishes missing from zero', async () => {
   const nodes = viewer();
-  const open = async data => {
-    const bytes = new TextEncoder().encode(JSON.stringify(data));
-    nodes.file.files = [{size:bytes.length, arrayBuffer:async () => bytes.buffer}];
-    await nodes.file.onchange();
-  };
+  const open = data => importReport(nodes, data);
   const report = sample();
   await open(report);
   assert.equal(nodes.error.textContent, '');
@@ -156,5 +152,69 @@ test('a successful file import renders reconciled metrics and distinguishes miss
   assert.match(nodes.report.find('details')[1].textContent, /0 reported tokens.*0 missing usage.*No reported price/);
   assert.doesNotMatch(nodes.report.textContent, /Incomplete usage/);
   nodes.clear.onclick();
+  assert.equal(nodes.report.textContent, '');
+});
+
+function lateRecovery() {
+  // One task verifies on call four. Another fails on call two with invalid usage.
+  const usage = (calls, missing = 0) => ({...zero, calls, input:10*calls, cached:6*calls,
+    output:2*calls, unpriced_calls:calls, unreported_calls:missing, invalid_calls:missing});
+  const row = {...empty, batches:[7], succeeded:1, failed:1, retries:4,
+    recovered_after_retry:1, failed_after_retry:1, usage:usage(5, 1)};
+  const retry_limits = [1,2,3,4].map(n => ({attempts:n, reached:n <= 2 ? 2 : 1,
+    verified_here:Number(n === 4), lost_successes:Number(n < 4),
+    skipped_calls:4-n+Number(n === 1), skipped_reported_tokens:12*(4-n),
+    skipped_usage:usage(4-n, Number(n === 1))}));
+  return {...row, by_batch:[row], retry_limits};
+}
+
+async function importReport(nodes, data) {
+  const bytes = new TextEncoder().encode(JSON.stringify(data));
+  nodes.file.files = [{size:bytes.length, arrayBuffer:async () => bytes.buffer}];
+  await nodes.file.onchange();
+}
+
+test('replay keeps measured totals fixed and counts only reported input and output', async () => {
+  const nodes = viewer();
+  await importReport(nodes, lateRecovery());
+  assert.equal(nodes.error.textContent, '');
+  const controls = nodes.report.find('input');
+  assert.deepEqual(controls.map(r => r.checked), [false, false, false, true]);
+  const stats = () => nodes.report.find('div').find(d => d.className === 'replay-stats');
+  const values = () => stats().find('strong').map(c => Number(c.textContent));
+  const observed = nodes.report.find('article').map(el => el.textContent);
+  assert.deepEqual(values(), [1,0,0,0]);
+  for (const [i, expected] of [[0,[0,1,4,36]], [1,[0,1,2,24]], [2,[0,1,1,12]], [3,[1,0,0,0]]]) {
+    controls[i].checked = true;
+    controls[i].onchange();
+    assert.deepEqual(values(), expected);
+    assert.equal(nodes.report.textContent.includes('Incomplete token count'), i === 0);
+    if (!i) assert.match(nodes.report.textContent, /1 missing usage \(1 invalid\).*30 input and 6 output/);
+    assert.deepEqual(nodes.report.find('article').map(el => el.textContent), observed);
+  }
+  nodes.clear.onclick();
+  assert.equal(nodes.report.textContent, '');
+});
+
+test('replay resets on replacement, invalid input and absent or empty history', async () => {
+  const nodes = viewer();
+  const open = data => importReport(nodes, data);
+  await open(lateRecovery());
+  const first = nodes.report.find('input')[0];
+  first.checked = true;
+  first.onchange();
+  await open(lateRecovery());
+  assert.equal(nodes.report.find('input')[3].checked, true);
+  await open(sample());
+  assert.equal(nodes.report.find('fieldset').length, 0);
+  const row = {...empty, batches:[1], failed:2, failed_without_call:2, usage:zero};
+  await open({...row, by_batch:[row], retry_limits:[]});
+  assert.match(nodes.report.textContent, /No recorded calls/);
+  assert.equal(nodes.report.find('input').length, 0);
+  const bad = lateRecovery();
+  bad.retry_limits[0].skipped_usage.cached++;
+  bad.retry_limits[0].skipped_reported_tokens++;
+  await open(bad);
+  assert.match(nodes.error.textContent, /Cannot display/);
   assert.equal(nodes.report.textContent, '');
 });
