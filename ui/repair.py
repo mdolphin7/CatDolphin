@@ -16,7 +16,9 @@ def main():
     parser.add_argument('--repo', required=True, type=Path)
     parser.add_argument('--model', required=True)
     parser.add_argument('--port', required=True, type=int)
-    parser.add_argument('--verify-pair', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--verify-pair', action='store_true', help='Verify two repairs together')
+    mode.add_argument('--batch', action='store_true', help='Choose 2-8 independent repairs by number')
     args = parser.parse_args()
     if sys.stdin.isatty() or not sys.stderr.isatty():
         parser.error('Supply a reviewed plan on stdin and use a terminal for prompts')
@@ -46,25 +48,41 @@ def main():
         if pair and not args.verify_pair:
             raise SystemExit('This plan requires --verify-pair')
         print('Commit', listing['base'], file=display)
-        names = {t['name']: t['symbol'] for t in listing['tasks'] if not pair or t['name'] in pair}
-        for name, symbol in names.items():
-            print(name, symbol, file=display)
-        selected = ask('Two task names: ' if args.verify_pair else 'Task name: ').split()
-        if (len(selected) != (2 if args.verify_pair else 1) or len(set(selected)) != len(selected)
-                or not all(name in names for name in selected)):
-            raise SystemExit('Expected distinct listed task names')
-        for name in selected:
+        choices = {}
+        for task in listing['tasks']:
+            name = task['name']
+            if pair and name not in pair:
+                continue
+            key = str(len(choices) + 1) if args.batch else name
+            choices[key] = name
+            print(f'{key}. {name}' if args.batch else name, task['symbol'], file=display)
+        if args.batch:
+            if len(choices) < 2:
+                raise SystemExit('A batch requires at least two listed tasks')
+            print('Choose 2-8 independent repairs in order. Patches stay separate.', file=display)
+            keys = ask('Task numbers: ').split()
+            valid_count = 2 <= len(keys) <= 8
+        else:
+            keys = ask('Two task names: ' if args.verify_pair else 'Task name: ').split()
+            valid_count = len(keys) == (2 if args.verify_pair else 1)
+        if not valid_count or len(set(keys)) != len(keys) or not all(k in choices for k in keys):
+            raise SystemExit('Expected distinct listed tasks')
+        selected = [choices[k] for k in keys]
+        for key, name in zip(keys, selected):
             link = preview('--locate', name)['candidate']
-            print(f"{name}  {link['file']}:{link['definition_line']}  {link['test']}:{link['assertion_line']}", file=display)
-        action = 'repair ' + ' '.join(selected)
+            label = f'{key}. {name}' if args.batch else name
+            print(f"{label}  {link['file']}:{link['definition_line']}  {link['test']}:{link['assertion_line']}", file=display)
+        action = ('batch ' if args.batch else 'repair ') + ' '.join(keys)
         print(f'Run isolated tests and send public inputs to {ascii(args.model)} on loopback port {args.port}.', file=display)
         if ask(f'Type {action}: ') != action:
             raise SystemExit('Cancelled')
 
     command = [CLI, '--json', 'repair', selected[0], '--plan-stdin', '--repo', repo,
                '--model=' + args.model, '--port', str(args.port), '--attempts', '2', '--timeout-secs', '45']
+    for name in selected[1:]:
+        command.extend(['--also', name])
     if args.verify_pair:
-        command.extend(['--also', selected[1], '--verify-pair'])
+        command.append('--verify-pair')
         if pair:
             command.append('--preflight-integration')
     # Keep the child in the foreground group so Ctrl+C also reaches the ledger owner.
