@@ -3020,3 +3020,114 @@ fn stalled_stream_preserves_only_fully_decoded_usage() {
         );
     }
 }
+
+#[test]
+fn chat_handles_literal_inferred_and_explicit_questions_without_history() {
+    use std::process::Stdio;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("limits.py"), "def page_limit():\n    return 37\n").unwrap();
+    for args in [
+        vec!["init", "-q", "--template="],
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(&root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", tmp.path().join("absent"))
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let db = tmp.path().join("ledger");
+    let invoke = |input: &str, json: bool, answers: usize| {
+        let replies = (0..answers)
+            .flat_map(|_| {
+                [
+                    reply(json!({"action":"read","start":1})),
+                    reply(json!({"action":"answer","text":"37","lines":[2]})),
+                ]
+            })
+            .collect();
+        let (port, server) = serve(replies, root.join("limits.py"), None);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_catd"));
+        cmd.env("CATD_DB", &db)
+            .arg("chat")
+            .arg("--repo")
+            .arg(&root)
+            .args(["--model", "fixture", "--port", &port.to_string()]);
+        if json {
+            cmd.arg("--json");
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), answers * 2);
+        assert!(
+            requests
+                .iter()
+                .skip(2)
+                .all(|r| !r.to_string().contains("first-marker"))
+        );
+        out
+    };
+    let out = invoke(
+        "first-marker page_limit?\r\n\nWhat is the page limit?\n/quit\nignored\n",
+        true,
+        2,
+    );
+    assert!(out.status.success(), "{:?}", out.stderr);
+    let lines = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(lines.lines().count(), 2);
+    for (i, line) in lines.lines().enumerate() {
+        let r: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(r["run_id"], i + 1);
+        assert_eq!(r["usage"]["input"], 42);
+        assert_eq!(r["usage"]["output"], 8);
+        assert_eq!(r["retrieved"][1]["cited"], true);
+    }
+    let out = invoke("What is `page_limit`?", false, 1);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("limits.py:2") && text.contains("50 reported tokens"));
+    let unmatched = invoke("What is the queue size?", false, 0);
+    assert!(!unmatched.status.success() && unmatched.stdout.is_empty());
+    let error = String::from_utf8(unmatched.stderr).unwrap();
+    assert!(
+        error.contains("backticks") && !error.contains("--focus"),
+        "{error}"
+    );
+    for question in [
+        "page_limit zone_size",
+        "`page_limit",
+        "page_limit\0",
+        &"x".repeat(4097),
+    ] {
+        assert!(!invoke(question, false, 0).status.success());
+    }
+    assert_eq!(Ledger::open(db).unwrap().status().unwrap().runs.len(), 3);
+}
