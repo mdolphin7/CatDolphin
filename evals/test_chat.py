@@ -84,6 +84,7 @@ class ChatTest(unittest.TestCase):
         self.assertFalse(requests)
         self.assertFalse(self.status()['runs'])
 
+    @unittest.skipUnless(os.name == 'posix', 'requires POSIX pipe polling and SIGINT')
     def test_changed_head_and_interrupt(self):
         for mode in ['changed', 'idle', 'request']:
             requests = []
