@@ -141,7 +141,7 @@ impl Chat {
             let scope = match review {
                 Some((from, to)) => {
                     format!(
-                        "Model scope: changes from {from} to {to}. Local only: /diff or /lookup SYMBOL at HEAD."
+                        "Model scope: changes from {from} to {to}. Local only: /diff or /lookup SYMBOL at HEAD. Ask about selected evidence: /rows 1,2 QUESTION."
                     )
                 }
                 None => format!(
@@ -198,15 +198,25 @@ impl Chat {
                     super::changes::show_lookup(&root, to, symbol.trim_start(), json)?;
                     continue;
                 }
-                if question.trim_start().starts_with('/') {
-                    return Err(
-                        "change review accepts questions, /diff, /lookup SYMBOL or /quit".into(),
-                    );
-                }
+                let (selection, question) = match question.trim().strip_prefix("/rows ") {
+                    Some(rest) => {
+                        let (numbers, prompt) =
+                            rest.split_once(' ').ok_or("expected /rows 1,2 QUESTION")?;
+                        if prompt.trim_start().starts_with('/') {
+                            return Err("expected a question after the row selection".into());
+                        }
+                        (Some(numbers), prompt)
+                    }
+                    None if question.trim_start().starts_with('/') => {
+                        return Err("use /diff, /lookup SYMBOL, /rows 1,2 QUESTION or /quit".into());
+                    }
+                    None => (None, question),
+                };
                 super::ask_changes(
                     &root,
                     from,
                     to,
+                    selection,
                     self.query(question.into())?,
                     ledger,
                     |receipt, ledger, id, summary| display(receipt, ledger, id, json, summary),
@@ -319,11 +329,16 @@ fn display(
             let path = row["path"].as_str().ok_or("missing path")?;
             let side = row["side"].as_str().ok_or("missing side")?;
             text.push_str(&format!(
-                "  [{}] {side} {}:{}\n",
+                "  [{}] {side} {}:{}",
                 row["index"],
                 path.escape_debug(),
                 row["line"]
             ));
+            if receipt.get("selected_rows").is_some() {
+                let excerpt = row["text"].as_str().ok_or("missing citation text")?;
+                text.push_str(&format!(" | {excerpt:?}"));
+            }
+            text.push('\n');
         }
         text.push_str(summary);
         text.push_str(&format!("Omitted files: {}\n", receipt["omitted"]));

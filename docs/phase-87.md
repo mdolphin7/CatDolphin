@@ -107,6 +107,23 @@ modes. It never retries automatically. Each new question has its own budget.
 JSON and redirected sessions still stop on a missing citation. Other errors
 such as a changed commit stop the session. Check the ledger for failed runs.
 
+For one focused question, choose up to eight distinct bracketed numbers
+from /diff. Include at least one changed row from each side that has changes.
+For example, after checking the preview you could type
+
+~~~text
+/rows 2,4,14,16 What were the old and new limits in each file?
+~~~
+
+Only selected excerpts are available to read or search for that question.
+The model still receives your question, the original row numbers and the
+total row count. The next ordinary question uses the full diff again.
+All preview limits and citation checks still apply. JSON receipts for these
+questions include selected_rows. The terminal quotes cited lines for direct
+comparison because a valid citation can accompany an incorrect value.
+Coverage counts still refer to the full preview. Do not rely on a subset
+for a complete review.
+
 To inspect a related setting outside the diff, type /lookup MAX_WAIT in
 change review. This explicitly searches eligible committed source at the
 pinned HEAD, including unchanged files. Use it only if matching source
