@@ -9,6 +9,8 @@ const PAGE_CHARS: usize = 8 * EXCERPT_CHARS;
 
 #[derive(Serialize)]
 pub(super) struct Origin {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
     pub file: usize,
     pub source_sha256: String,
 }
@@ -22,6 +24,24 @@ pub(super) struct Evidence {
 pub(super) struct Page {
     pub matches: Vec<Evidence>,
     pub next_start: Option<usize>,
+}
+
+pub(super) fn row_numbers(numbers: &str, count: usize) -> Result<Vec<usize>> {
+    let mut selected = Vec::new();
+    for part in numbers.split(',') {
+        let index = part
+            .parse::<usize>()
+            .map_err(|_| "invalid evidence number")?;
+        if !part.bytes().all(|b| b.is_ascii_digit())
+            || !(1..=count).contains(&index)
+            || selected.len() == 8
+            || selected.contains(&index)
+        {
+            return Err("choose 1-8 distinct evidence numbers".into());
+        }
+        selected.push(index);
+    }
+    Ok(selected)
 }
 
 pub(super) struct Source<'a> {
@@ -50,6 +70,12 @@ impl<'a> Source<'a> {
     }
     pub(super) fn line_count(&self) -> usize {
         self.lines.len()
+    }
+    pub(super) fn selectable(&self, index: usize) -> bool {
+        index
+            .checked_sub(1)
+            .and_then(|i| self.lines.get(i))
+            .is_some_and(|line| !line.trim().is_empty() && line.chars().count() <= EXCERPT_CHARS)
     }
     pub(super) fn has_unseen(&self) -> bool {
         self.seen.len() < self.selected.map_or(self.lines.len(), <[usize]>::len)

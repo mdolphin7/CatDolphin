@@ -464,20 +464,7 @@ fn citation_summary(rows: &[Citation<'_>], evidence: &[&Citation<'_>]) -> String
 }
 
 fn select_rows(numbers: &str, rows: &[Citation<'_>]) -> Result<Vec<usize>> {
-    let mut selected = Vec::new();
-    for part in numbers.split(',') {
-        let index = part
-            .parse::<usize>()
-            .map_err(|_| "invalid evidence number")?;
-        if !part.bytes().all(|b| b.is_ascii_digit())
-            || !(1..=rows.len()).contains(&index)
-            || selected.len() == 8
-            || selected.contains(&index)
-        {
-            return Err("choose 1-8 distinct evidence numbers from /diff".into());
-        }
-        selected.push(index);
-    }
+    let selected = crate::ask::source::row_numbers(numbers, rows.len())?;
     for side in ["before", "after"] {
         if rows.iter().any(|r| r.side == side && r.row.changed)
             && !rows

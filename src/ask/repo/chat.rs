@@ -126,20 +126,55 @@ fn questions(
         .filter(|item| !matches!(item, Ok(line) if line.trim().is_empty()))
 }
 
-fn display_documents(answer: &Answer, ledger: &Ledger, json: bool) -> Result<()> {
+fn selected_question(rest: &str) -> Result<(&str, &str)> {
+    let (numbers, prompt) = rest.split_once(' ').ok_or("expected /rows 1,2 QUESTION")?;
+    if prompt.trim_start().starts_with('/') {
+        return Err("expected a question after the row selection".into());
+    }
+    Ok((numbers, prompt))
+}
+
+fn display_documents(
+    answer: &Answer,
+    ledger: &Ledger,
+    json: bool,
+    selection: Option<&[usize]>,
+) -> Result<()> {
     let usage = ledger.status_for_runs(&[answer.run_id])?.totals;
+    let uncited: Vec<_> = selection
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .filter(|index| {
+            !answer
+                .evidence
+                .iter()
+                .any(|e| e.origin.as_ref().and_then(|o| o.index) == Some(*index))
+        })
+        .collect();
     if json {
         let mut receipt = serde_json::to_value(answer)?;
+        if let Some(rows) = selection {
+            receipt["selected_rows"] = serde_json::to_value(rows)?;
+            receipt["uncited_rows"] = serde_json::to_value(&uncited)?;
+        }
         receipt["usage"] = serde_json::to_value(usage)?;
         return crate::publish_json(&receipt);
     }
     let mut text = format!("{}\n", answer.text.escape_debug());
     for item in &answer.evidence {
         let origin = item.origin.as_ref().ok_or("missing file number")?;
+        text.push_str("  ");
+        if let Some(index) = origin.index {
+            text.push_str(&format!("[{index}] "));
+        }
         text.push_str(&format!(
-            "  File {}:{} | {:?}\n",
+            "File {}:{} | {:?}\n",
             origin.file, item.line, item.excerpt
         ));
+    }
+    if !uncited.is_empty() {
+        text.push_str(&format!("Selected rows not cited: {uncited:?}\n"));
     }
     text.push_str(&crate::output::usage_line(answer.run_id, &usage));
     crate::output::publish(text.into_bytes(), ())?;
@@ -190,19 +225,36 @@ impl Chat {
             let docs = Documents::open(&self.file)?;
             if interactive {
                 crate::output::warn(format!(
-                    "{} file snapshots in argument order. Independent questions only. 32 lines. /quit exits.\n",
+                    "{} file snapshots in argument order. Local /find TEXT. Focus one question with /rows 1,2 QUESTION. 32 lines. /quit exits.\n",
                     self.file.len()
                 ));
             }
             for question in questions(&rt, interactive) {
                 let question = question?;
-                if question.trim_start().starts_with('/') {
-                    return Err("document chat accepts questions or /quit".into());
-                }
                 docs.check_outputs()?;
-                docs.ask(self.query(question)?, ledger, |answer, ledger| {
-                    display_documents(answer, ledger, json)
-                })?;
+                if let Some(needle) = question.trim().strip_prefix("/find ") {
+                    docs.find(needle.trim_start(), json)?;
+                    continue;
+                }
+                let (selection, prompt) = match question.trim().strip_prefix("/rows ") {
+                    Some(rest) => {
+                        let (numbers, prompt) = selected_question(rest)?;
+                        (
+                            Some(crate::ask::source::row_numbers(numbers, docs.total)?),
+                            prompt,
+                        )
+                    }
+                    None if question.trim_start().starts_with('/') => {
+                        return Err("use /find TEXT, /rows 1,2 QUESTION or /quit".into());
+                    }
+                    None => (None, question.as_str()),
+                };
+                docs.ask(
+                    self.query(prompt.into())?,
+                    selection.as_deref(),
+                    ledger,
+                    |answer, ledger| display_documents(answer, ledger, json, selection.as_deref()),
+                )?;
             }
             return Ok(());
         };
@@ -277,11 +329,7 @@ impl Chat {
                 }
                 let (selection, question) = match question.trim().strip_prefix("/rows ") {
                     Some(rest) => {
-                        let (numbers, prompt) =
-                            rest.split_once(' ').ok_or("expected /rows 1,2 QUESTION")?;
-                        if prompt.trim_start().starts_with('/') {
-                            return Err("expected a question after the row selection".into());
-                        }
+                        let (numbers, prompt) = selected_question(rest)?;
                         (Some(numbers), prompt)
                     }
                     None if question.trim_start().starts_with('/') => {
