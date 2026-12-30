@@ -27,7 +27,7 @@ to reuse only the last successful search term, including an inferred Python
 name. CatDolphin prefixes the new question with that term and retrieves
 fresh evidence at the pinned commit. The expanded question must fit within
 4,096 bytes. A new topic replaces the previous term. Use /clear to forget it.
-A rejected question also clears the term. Slash commands count toward the
+An invalid command or ambiguous question also clears the term. Slash commands count toward the
 32-line limit. No transcript or previous model answer is forwarded or saved
 in the ledger.
 The terminal and model server may retain their own logs. CatDolphin reads
@@ -67,8 +67,9 @@ A missing or ambiguous chain stops the session without a trace.
 
 Only an explicit /follow sends a new question about this trace to the model.
 Each such turn retrieves the chain again and requires citations to both ends.
-A missing citation withholds the answer and ends the session. Earlier trace
-output remains available. A regular question or /clear resets trace mode.
+If the model leaves out an endpoint, the terminal withholds its answer,
+marks the run failed and shows usage. You can explicitly /follow again
+with the same strict checks. Earlier trace output remains available. A regular question or /clear resets trace mode.
 Change review sessions do not accept /trace.
 
 ## Review changes across files
@@ -92,8 +93,13 @@ limit. A preview can show only omissions or lines too long for model
 citations. In either case, questions fail before inference. Use /quit to
 exit. Each question rebuilds the bounded evidence and
 uses the [same citation checks as a single change question](phase-38.md).
-A failure ends the session and withholds the affected answer. Check the
-ledger for usage on failed attempts.
+If the model omits a required side, the terminal reports the failed run and
+usage without showing the answer. Ask another question or inspect /diff.
+
+This recovery requires terminal input and output in both trace and review
+modes. It never retries automatically. Each new question has its own budget.
+JSON and redirected sessions still stop on a missing citation. Other errors
+such as a changed commit stop the session. Check the ledger for failed runs.
 
 The terminal labels each cited location before or after and shows the
 preview omission count. Filters can exclude files entirely. Neither a zero

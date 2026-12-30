@@ -591,6 +591,13 @@ impl Lookup {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{reason}")]
+struct MissingCitation {
+    id: i64,
+    reason: &'static str,
+}
+
 fn answer(
     root: &Path,
     options: &LookupOptions,
@@ -640,9 +647,11 @@ fn answer(
             if let Some(indices) = required {
                 for index in indices {
                     if !cited(index + 1) {
-                        return Err(
-                            "cite the complete source return and downstream assertion".into()
-                        );
+                        return Err(MissingCitation {
+                            id,
+                            reason: "cite the complete source return and downstream assertion",
+                        }
+                        .into());
                     }
                 }
             }
