@@ -73,6 +73,37 @@ class PlanTest(unittest.TestCase):
         self.assertFalse((self.root.parent/'ledger').exists())
         self.assertFalse(git(self.root, 'status', '--porcelain'))
 
+    def test_locate_reviewed_task_only_shows_the_pinned_public_link(self):
+        def locate(plan, name='hour'):
+            return subprocess.run(self.cli + ['list-tasks', '--repo', self.root, '--locate', name],
+                                  input=json.dumps(plan), capture_output=True, text=True, timeout=13)
+
+        (self.root/'hour.py').write_text('dirty checkout')
+        result = locate(self.plan)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        candidate = dict(file='hour.py', definition_line=1, test='test_hour.py', import_line=1, assertion_line=5)
+        self.assertEqual(json.loads(result.stdout), dict(base=self.plan['base'], name='hour', symbol='next_hour',
+                                                        candidate=candidate, integration=None))
+        self.assertFalse(result.stderr)
+        self.assertEqual((self.root/'hour.py').read_text(), 'dirty checkout')
+        first = self.plan['tasks'][0]
+        for result in [locate(self.plan, 'next_hour'), locate(dict(self.plan, base='0'*40)),
+                       locate(dict(self.plan, tasks=[dict(first, file='decoy.py')])),
+                       locate(dict(self.plan, tasks=[dict(first, test='unknown.py')]))]:
+            self.assertTrue(result.returncode and not result.stdout)
+            self.assertNotIn('private_', result.stderr)
+        git(self.root, 'restore', 'hour.py')
+        self.cross_file_fixture()
+        self.assertEqual(json.loads(locate(self.plan).stdout)['integration'], ['hour', 'step'])
+        self.plan['tasks'].append(dict(first, name='other'))
+        outside = locate(self.plan, 'other')
+        self.assertTrue(outside.returncode and not outside.stdout)
+        (self.root/'test_extra.py').write_text((self.root/'test_hour.py').read_text())
+        self.plan['base'] = self.commit()
+        ambiguous = locate(self.plan)
+        self.assertTrue(ambiguous.returncode and not ambiguous.stdout)
+        self.assertFalse((self.root.parent/'ledger').exists())
+
     def test_multiple_tasks_and_missing_usage(self):
         for name, change in [('hour', '(x + 1) % 24'), ('step', 'x + 2')]:
             action = dict(line=2, replacement='return '+change)

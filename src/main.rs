@@ -112,6 +112,9 @@ enum Command {
     ListTasks {
         #[arg(long)]
         repo: PathBuf,
+        /// Find one named task's approved definition and public test at the plan commit.
+        #[arg(long, value_name = "NAME")]
+        locate: Option<String>,
     },
     /// Preview repository evidence at HEAD. JSON only, no model or ledger.
     Locate {
@@ -363,8 +366,8 @@ fn run(cli: Cli) -> CliResult<()> {
     if let Command::Changes { repo, base } = &cli.command {
         return ask::changes(repo, base);
     }
-    if let Command::ListTasks { repo } = &cli.command {
-        return repair::list_tasks(repo);
+    if let Command::ListTasks { repo, locate } = &cli.command {
+        return repair::list_tasks(repo, locate.as_deref());
     }
     if let Command::Locate {
         repo,

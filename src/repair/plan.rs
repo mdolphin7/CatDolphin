@@ -179,9 +179,29 @@ fn read_plan(root: &Path) -> Result<Reviewed> {
     })
 }
 
-pub(crate) fn list_tasks(repo: &Path) -> Result<()> {
+pub(crate) fn list_tasks(repo: &Path, locate: Option<&str>) -> Result<()> {
     let root = repo.canonicalize()?;
     let plan = read_plan(&root)?;
+    let integration = plan.integration.map(|p| p.tasks);
+    if let Some(name) = locate {
+        if integration
+            .as_ref()
+            .is_some_and(|pair| !pair.iter().any(|n| n == name))
+        {
+            return Err("task outside the integration pair".into());
+        }
+        let task = plan
+            .tasks
+            .iter()
+            .find(|t| t.name == name)
+            .ok_or("task not approved")?;
+        let candidate =
+            crate::ask::preview_pair(&root, &plan.base, &task.symbol, &task.file, &task.test)?;
+        return crate::publish_json(&serde_json::json!({
+            "base": plan.base, "name": name, "symbol": task.symbol,
+            "candidate": candidate, "integration": integration,
+        }));
+    }
     let tasks: Vec<_> = plan
         .tasks
         .iter()
@@ -193,7 +213,7 @@ pub(crate) fn list_tasks(repo: &Path) -> Result<()> {
     crate::publish_json(&serde_json::json!({
         "base": plan.base,
         "tasks": tasks,
-        "integration": plan.integration.map(|p| p.tasks),
+        "integration": integration,
     }))
 }
 

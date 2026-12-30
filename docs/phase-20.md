@@ -32,6 +32,14 @@ catd list-tasks --repo /absolute/path/to/fixture < reviewed.json
 
 The JSON shows the current reviewed commit, names and symbols in plan order, and the two integration task names when present. A plan with an integration suite requires [both named tasks and explicit pair verification](phase-46.md). The preview checks the plan structure, repository and commit without opening a ledger, contacting a model or running tests. It does not verify file availability or authorize a repair. Supply the reviewed plan again to run a task.
 
+To inspect the approved source and public test before running a repair, choose one task by name.
+
+~~~bash
+catd list-tasks --repo /absolute/path/to/fixture --locate rollover < reviewed.json
+~~~
+
+This read-only lookup checks HEAD before and after searching the committed tree. It requires one [candidate](phase-17b.md) matching the plan and reports the definition, import and assertion locations without excerpts. A missing, ambiguous or mismatched link stops the lookup. The result is a text match. It cannot establish that tests pass. For integration plans, inspect either member by name and explicitly select both for the actual repair.
+
 ~~~bash
 catd --json repair rollover --plan-stdin --repo /absolute/path/to/fixture --model candidate --port 18153 < reviewed.json
 catd --json repair steps --plan-stdin --repo /absolute/path/to/fixture --model candidate --port 18153 < reviewed.json

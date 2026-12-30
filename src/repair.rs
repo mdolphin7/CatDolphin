@@ -293,6 +293,7 @@ impl Repair {
             self.test.as_deref().ok_or("missing task test")?,
         )
         .await
+        .map(|pair| pair.import_line)
     }
 
     async fn solve(
