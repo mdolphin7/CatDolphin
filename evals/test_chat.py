@@ -246,6 +246,40 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(len(endpoints), 2)
         return base, test, preview, endpoints
 
+    def test_trace_lists_direct_locations_without_substituting_them_for_the_endpoint(self):
+        direct = self.repo/'test_pages.py'
+        direct.write_text('from pages import page_limit\nassert page_limit(40) == 41\n')
+        (self.repo/'other_test.py').write_text(direct.read_text())
+        (self.repo/'test_decoy.py').write_text('from elsewhere import page_limit\nassert page_limit(2) == 3\n')
+        base, downstream, preview, _ = self.trace_fixture()
+        direct.write_text('uncommitted')
+        trace = '/trace page_limit\n'
+        substitute = [i for i, row in enumerate(preview['retrieved'], 1)
+                      if row['line'] == 2 and row['path'] in ('pages.py', 'test_pages.py')]
+        self.assertEqual(len(substitute), 2)
+        requests = []
+        with model_server([dict(action='read', start=1), dict(action='answer', text='partial', lines=substitute)],
+                          requests=requests) as port:
+            cmd = self.command(port)
+            text = subprocess.check_output(cmd, input=trace, text=True, timeout=8)
+            self.assertIn(base, text)
+            self.assertIn('test_service.py:2', text)
+            self.assertEqual(text.count('Direct test candidate:'), 2)
+            for path in ('test_pages.py', 'other_test.py'):
+                self.assertIn(f'{path}:2 (import at line 1)', text)
+            for marker in ('uncommitted', 'test_decoy', 'page_limit(40)'):
+                self.assertNotIn(marker, text)
+            self.assertFalse(requests or self.status()['runs'])
+            out = subprocess.run(cmd + ['--json'], input=trace+'/follow Which test?\n',
+                                 text=True, capture_output=True, timeout=12)
+            self.assertNotEqual(out.returncode, 0)
+            self.assertEqual(json.loads(out.stdout), preview)
+            self.assertEqual(len(requests), 2)
+            downstream.unlink()
+            self.commit()
+            out = subprocess.run(cmd, input=trace, text=True, capture_output=True, timeout=8)
+            self.assertTrue(out.returncode and not out.stdout)
+
     def test_trace_is_local_and_follow_requires_both_endpoints(self):
         base, test, preview, endpoints = self.trace_fixture()
         trace = '/trace page_limit\n'

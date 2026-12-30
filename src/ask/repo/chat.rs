@@ -519,6 +519,18 @@ fn show_trace(root: &std::path::Path, result: &Lookup, json: bool) -> Result<()>
         test.line,
         test.excerpt.trim().escape_debug()
     )?;
+    // Direct hints are separate from the strict downstream citation endpoints.
+    for link in &result.candidates {
+        if link.file == source.path && link.definition_line + 1 == source.line {
+            writeln!(
+                text,
+                "Direct test candidate: {}:{} (import at line {})",
+                link.test.escape_debug(),
+                link.assertion_line,
+                link.import_line
+            )?;
+        }
+    }
     crate::output::publish(text.into_bytes(), ())?;
     Ok(())
 }
