@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -122,6 +123,23 @@ class ReuseTest(unittest.TestCase):
         with patch.object(subprocess, 'run', return_value=failed):
             with self.assertRaisesRegex(ValueError, 'did not finish'):
                 reuse.local_probe(Path('tmp'), json.dumps(plan), reuse.HELD[:1])
+
+    @unittest.skipUnless(os.getenv('CATD_REPAIR_BINARY'), 'requires CLI and sandbox')
+    def test_patched_holdout_timeout_aborts_local_comparison(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(retry, 'CLI', os.environ['CATD_REPAIR_BINARY']):
+            tmp = Path(folder).resolve()
+            repo = tmp/'repo'
+            repo.mkdir()
+            plan = retry.fixture(repo, reuse.HELD[:1])
+            task = plan['tasks'][0]
+            task['goal'] += ' Input x is a plain integer.'
+            suite = repo/task['holdout']
+            suite.write_text(suite.read_text() + 'import time\nif total(0) == 3: time.sleep(12)\n')
+            retry.git(repo, 'add', '.')
+            retry.git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'slow')
+            plan['base'] = retry.git(repo, 'rev-parse', 'HEAD')
+            with self.assertRaisesRegex(ValueError, 'did not finish'):
+                reuse.local_probe(tmp, json.dumps(plan), reuse.HELD[:1])
 
     @unittest.skipUnless(os.getenv('CATD_REPAIR_BINARY'), 'requires CLI and sandbox')
     def test_exact_probes_do_not_contact_a_provider(self):
