@@ -8,6 +8,7 @@ use catdolphin::{Ledger, Outcome};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
+    io::IsTerminal,
     num::NonZeroU16,
     path::PathBuf,
     sync::{
@@ -25,6 +26,9 @@ pub struct Repair {
     /// Read an operator-reviewed JSON plan from stdin. Requires full model usage.
     #[arg(long, conflicts_with_all = ["file", "test", "holdout", "expect_head"])]
     plan_stdin: bool,
+    /// Show escaped changes on terminal stderr after successful delivery.
+    #[arg(long, requires = "plan_stdin", conflicts_with = "local_rule")]
+    review_patch: bool,
     /// Run another reviewed task in order. Repeat up to seven times. Emits a JSON report.
     #[arg(long, requires = "plan_stdin")]
     also: Vec<String>,
@@ -153,6 +157,36 @@ impl Receipt<'_> {
     }
 }
 
+// Only host-rendered diffs reach this view. Keep control bytes and Unicode off the terminal.
+fn preview(label: &str, patch: &str) -> String {
+    let mut view = format!("{label} | changed lines only | not applied\n");
+    for line in patch
+        .split_terminator('\n')
+        .filter(|line| !line.starts_with(' '))
+    {
+        for byte in line.bytes() {
+            view.extend(std::ascii::escape_default(byte).map(char::from));
+            if view.len() >= 2048 {
+                return format!("{label} | preview too large, inspect JSON\n");
+            }
+        }
+        view.push('\n');
+    }
+    view
+}
+
+#[test]
+fn preview_escapes_terminal_controls_and_omits_long_edits() {
+    let text = preview(
+        "Single",
+        " context\n-    return 1\x1b[2J\r\u{202e}\n+    return 2\n",
+    );
+    assert!(text.contains("-    return 1\\x1b[2J\\r\\xe2\\x80\\xae\n+    return 2\n"));
+    assert!(!text.contains("context"));
+    let long = preview("Single", &"-".repeat(2049));
+    assert!(long.contains("too large") && !long.contains('-'));
+}
+
 // Only host-defined codes may reach a batch report. Never forward raw errors.
 #[derive(Default)]
 struct Progress {
@@ -237,6 +271,10 @@ impl Repair {
             return Err("invalid goal or model".into());
         }
         if self.plan_stdin {
+            if self.review_patch && !as_json {
+                return Err("--review-patch requires --json".into());
+            }
+            self.review_patch &= std::io::stderr().is_terminal();
             let mut selected = plan::select(&self)?;
             if selected.len() > 1 {
                 return batch::execute(ledger, selected);
@@ -285,18 +323,32 @@ impl Repair {
                 }
             }
         });
+        let mut review = String::new();
         let publication = match self.model.as_deref() {
             Some(name) => progress.pending.settle(ledger, id, name).and(result),
             None if cancelled.load(Ordering::SeqCst) => Ok(None),
             None => result,
         }
-        .and_then(|receipt| receipt.map(|r| r.publish(as_json)).transpose());
+        .and_then(|receipt| {
+            receipt
+                .map(|r| {
+                    if self.review_patch {
+                        review = preview("Single repair", &r.patch);
+                    }
+                    r.publish(as_json)
+                })
+                .transpose()
+        });
         if !local {
             let result = finish_run(ledger, id, publication);
             if self.plan_stdin {
                 progress.report(ledger, id, &result);
             }
-            return result?.ok_or_else(|| "repair interrupted".into());
+            result?.ok_or("repair interrupted")?;
+            if self.review_patch {
+                crate::output::warn(review);
+            }
+            return Ok(());
         }
         let requested = match publication {
             Ok(Some(())) => Outcome::Succeeded,

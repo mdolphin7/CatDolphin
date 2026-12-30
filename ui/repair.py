@@ -77,7 +77,7 @@ def main():
         if ask(f'Type {action}: ') != action:
             raise SystemExit('Cancelled')
 
-    command = [CLI, '--json', 'repair', selected[0], '--plan-stdin', '--repo', repo,
+    command = [CLI, '--json', 'repair', selected[0], '--plan-stdin', '--review-patch', '--repo', repo,
                '--model=' + args.model, '--port', str(args.port), '--attempts', '2', '--timeout-secs', '45']
     for name in selected[1:]:
         command.extend(['--also', name])

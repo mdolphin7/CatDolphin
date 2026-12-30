@@ -46,7 +46,8 @@ pub(super) fn execute(ledger: &mut Ledger, mut tasks: Vec<(String, Repair)>) -> 
     }
     let parent = ledger.start("repair_batch", None)?;
     let mut interrupt = rt.spawn(tokio::signal::ctrl_c());
-    let result = rt.block_on(run(ledger, parent, &tasks, &mut interrupt));
+    let mut review = String::new();
+    let result = rt.block_on(run(ledger, parent, &tasks, &mut interrupt, &mut review));
     // Only a delivered, uninterrupted report can enter history.
     let outcome = result.as_ref().copied().unwrap_or(Outcome::Failed);
     if let Some(history) = history
@@ -70,7 +71,12 @@ pub(super) fn execute(ledger: &mut Ledger, mut tasks: Vec<(String, Repair)>) -> 
         ledger.finish(parent, outcome)?;
     }
     match result? {
-        Outcome::Succeeded => Ok(()),
+        Outcome::Succeeded => {
+            if spec.review_patch {
+                crate::output::warn(review);
+            }
+            Ok(())
+        }
         Outcome::Failed if spec.verify_pair => Err("repair pair did not pass".into()),
         Outcome::Failed => Err("one or more repairs failed".into()),
         Outcome::Cancelled => Err("repair batch interrupted".into()),
@@ -174,6 +180,7 @@ async fn run(
     parent: i64,
     tasks: &[(String, Repair)],
     mut interrupt: &mut tokio::task::JoinHandle<std::io::Result<()>>,
+    review: &mut String,
 ) -> Result<Outcome> {
     let started = Instant::now();
     let first = &tasks[0].1;
@@ -284,6 +291,12 @@ async fn run(
             return Err("inconsistent batch attempt count".into());
         }
         if let Some(ref mut r) = receipt {
+            if spec.review_patch && !spec.verify_pair {
+                review.push_str(&super::preview(
+                    &format!("Independent repair {name}"),
+                    &r.patch,
+                ));
+            }
             if let Some((_, patch)) = &mut integration_test {
                 patch.push_str(&r.patch);
             }
@@ -347,6 +360,9 @@ async fn run(
         if interrupt.is_finished() {
             interrupt.await??;
             return Ok(Outcome::Cancelled);
+        }
+        if spec.review_patch {
+            *review = super::preview("Jointly verified pair", &patch);
         }
         report["combined_patch"] = json!(patch);
     }
