@@ -319,7 +319,8 @@ fn display(
             let path = row["path"].as_str().ok_or("missing path")?;
             let side = row["side"].as_str().ok_or("missing side")?;
             text.push_str(&format!(
-                "  {side} {}:{}\n",
+                "  [{}] {side} {}:{}\n",
+                row["index"],
                 path.escape_debug(),
                 row["line"]
             ));
