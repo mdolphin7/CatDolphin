@@ -101,7 +101,10 @@ modes. It never retries automatically. Each new question has its own budget.
 JSON and redirected sessions still stop on a missing citation. Other errors
 such as a changed commit stop the session. Check the ledger for failed runs.
 
-The terminal labels each cited location before or after and shows the
-preview omission count. Filters can exclude files entirely. Neither a zero
+The terminal labels each cited location before or after. It counts distinct
+changed lines cited out of all changed lines in the preview. Uncited counts
+are grouped by file and side. Context lines do not count. A replacement
+contributes a removed line and an added line. Use /diff to inspect gaps.
+The omitted file count is separate. Unchanged files are outside the diff. Filters can exclude files entirely. Neither a zero
 omission count nor a valid citation guarantees a complete review. JSON mode
 returns each change receipt with its own usage object.
