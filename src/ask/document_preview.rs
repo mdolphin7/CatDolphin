@@ -3,6 +3,8 @@ use super::{Documents, Result, source};
 use serde::Serialize;
 use serde_json::json;
 
+pub(super) type Citations = std::collections::BTreeMap<(usize, usize), Vec<i64>>;
+
 #[derive(Serialize)]
 struct DocumentRow<'a> {
     index: usize,
@@ -56,23 +58,11 @@ impl Documents<'_> {
             .filter(|row| row.excerpt.contains(needle))
             .take(33)
             .collect();
+        Self::validate_rows(&hits)?;
         self.publish_rows(&hits, false, json)
     }
 
-    pub(super) fn links(&self, numbers: &str, json: bool) -> Result<()> {
-        let indices = source::row_numbers(numbers, self.total)?;
-        if indices.len() < 2 {
-            return Err("choose at least two document rows".into());
-        }
-        let mut rows: Vec<_> = self.rows().filter(|r| indices.contains(&r.index)).collect();
-        rows.sort_by_key(|row| indices.iter().position(|&i| i == row.index));
-        if rows.len() != indices.len() || rows.iter().any(|r| r.excerpt.trim().is_empty()) {
-            return Err("choose nonblank document rows".into());
-        }
-        self.publish_rows(&rows, true, json)
-    }
-
-    fn publish_rows(&self, rows: &[DocumentRow<'_>], compare: bool, json: bool) -> Result<()> {
+    fn validate_rows(rows: &[DocumentRow<'_>]) -> Result<()> {
         if rows.len() > 32
             || rows
                 .iter()
@@ -80,6 +70,58 @@ impl Documents<'_> {
         {
             return Err("too many matches or matching line too long".into());
         }
+        Ok(())
+    }
+
+    fn selected(&self, numbers: &str) -> Result<Vec<DocumentRow<'_>>> {
+        let indices = source::row_numbers(numbers, self.total)?;
+        let mut rows: Vec<_> = self.rows().filter(|r| indices.contains(&r.index)).collect();
+        rows.sort_by_key(|row| indices.iter().position(|&i| i == row.index));
+        if rows.len() != indices.len() || rows.iter().any(|r| r.excerpt.trim().is_empty()) {
+            return Err("choose nonblank document rows".into());
+        }
+        Self::validate_rows(&rows)?;
+        Ok(rows)
+    }
+
+    pub(super) fn links(&self, numbers: &str, json: bool) -> Result<()> {
+        let rows = self.selected(numbers)?;
+        if rows.len() < 2 {
+            return Err("choose at least two document rows".into());
+        }
+        self.publish_rows(&rows, true, json)
+    }
+
+    pub(super) fn brief(&self, numbers: &str, cited: &Citations, json: bool) -> Result<()> {
+        let rows = self.selected(numbers)?;
+        let mut entries = Vec::new();
+        let mut text =
+            String::from("Selected source excerpts | Citation runs in this session only\n");
+        for row in rows {
+            let runs = cited
+                .get(&(row.file, row.line))
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if json {
+                entries.push(json!({"row":row, "cited_by":runs}));
+            } else {
+                text.push_str(&format!(
+                    "[{}] File {}:{} | {:?}\n  SHA-256 {} | Cited by: {runs:?}\n",
+                    row.index, row.file, row.line, row.excerpt, row.source_sha256
+                ));
+            }
+        }
+        let bytes = if json {
+            let mut data = serde_json::to_vec(&json!({"brief":entries}))?;
+            data.push(b'\n');
+            data
+        } else {
+            text.into_bytes()
+        };
+        self.publish_local(bytes)
+    }
+
+    fn publish_rows(&self, rows: &[DocumentRow<'_>], compare: bool, json: bool) -> Result<()> {
         let mut links = Vec::new();
         if compare {
             for pair in rows.windows(2) {
@@ -126,6 +168,10 @@ impl Documents<'_> {
             }
             text.into_bytes()
         };
+        self.publish_local(bytes)
+    }
+
+    fn publish_local(&self, bytes: Vec<u8>) -> Result<()> {
         if bytes.len() > 65536 {
             return Err("local matches too large".into());
         }
