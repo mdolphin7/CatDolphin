@@ -107,6 +107,17 @@ modes. It never retries automatically. Each new question has its own budget.
 JSON and redirected sessions still stop on a missing citation. Other errors
 such as a changed commit stop the session. Check the ledger for failed runs.
 
+Use /diff MAX_WAIT to show only changed lines containing that identifier.
+This local filter preserves the full preview's bracketed numbers. It checks
+source text, including comments and strings, using ASCII token boundaries.
+It skips context and does not search file names. The omission count still
+refers to the full preview. JSON returns base, head, symbol, omitted and
+matches with original indices. No matches means no eligible changed line
+matched. Use /lookup for unchanged code.
+
+**The filter does not restrict the next question.** Review the full diff
+before sharing it, or explicitly choose rows for one question as below.
+
 For one focused question, choose up to eight distinct bracketed numbers
 from /diff. Include at least one changed row from each side that has changes.
 For example, after checking the preview you could type

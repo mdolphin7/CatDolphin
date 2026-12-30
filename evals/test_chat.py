@@ -282,6 +282,32 @@ class ChatTest(unittest.TestCase):
             self.assertEqual({e['path'] for e in row['evidence']}, {'pages.py', 'zones.py'})
         self.assertEqual(self.status()['totals']['calls'], 6)
 
+    def test_filtered_diff_keeps_full_indices_and_does_not_select_model_input(self):
+        self.source.write_text('# LIMIT\nLIMIT = 30\n')
+        base = self.commit()
+        self.source.write_text('# LIMIT\nLIMIT = 75\n')
+        (self.repo/'LIMIT.py').write_text('LIMIT_MS = 5\n')
+        (self.repo/'test_private.py').write_text('LIMIT = 999\n')
+        head = self.commit()
+        self.source.write_text('LIMIT = 1000\n')
+        requests = []
+        actions = [dict(action='read', start=1), dict(action='answer', text='changed', lines=[3, 5])]
+        with model_server(actions, requests=requests) as port:
+            cmd = self.command(port) + ['--changes-since', base, '--expect-head', head, '--json']
+            data = subprocess.check_output(cmd, input='/diff LIMIT\n/diff OTHER\nWhat changed?\n',
+                                           text=True, timeout=12)
+        view, empty, answer = map(json.loads, data.splitlines())
+        self.assertEqual((view['base'], view['head'], view['symbol'], view['omitted']), (base, head, 'LIMIT', 1))
+        self.assertEqual([r['index'] for r in view['matches']], [3, 5])
+        self.assertEqual([r['text'] for r in view['matches']], ['LIMIT = 30\n', 'LIMIT = 75\n'])
+        self.assertEqual(empty['matches'], [])
+        self.assertNotIn('selected_rows', answer)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(len(self.status()['runs']), 1)
+        self.assertIn('LIMIT_MS', json.dumps(requests))
+        for marker in ('/diff', 'OTHER', 'LIMIT = 999', 'LIMIT = 1000'):
+            self.assertNotIn(marker, json.dumps(requests))
+
     def test_review_row_selection_is_scoped_to_one_question(self):
         self.source.write_text('def page_limit():\n    return 42\n')
         (self.repo/'zones.py').write_text('def zone_size():\n    return 99\n')
