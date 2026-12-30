@@ -370,7 +370,7 @@ impl Chat {
             let scope = match review {
                 Some((from, to)) => {
                     format!(
-                        "Model scope: changes from {from} to {to}. Local only: /diff [SYMBOL], /keys PAIRS or /lookup SYMBOL at HEAD. Ask about selected evidence: /rows 1,2 QUESTION."
+                        "Model scope: changes from {from} to {to}. Local only: /diff [SYMBOL], /rows PAIRS for integers, /keys PAIRS or /lookup SYMBOL at HEAD. Ask about selected evidence: /rows 1,2 QUESTION."
                     )
                 }
                 None => format!(
@@ -418,19 +418,24 @@ impl Chat {
                     super::changes::show_lookup(&root, to, symbol.trim_start(), json, &shown)?;
                     continue;
                 }
-                let (selection, question) = match question.trim().strip_prefix("/rows ") {
-                    Some(rest) => {
-                        let (numbers, prompt) = selected_question(rest)?;
-                        (Some(numbers), prompt)
-                    }
-                    None if question.trim_start().starts_with('/') => {
-                        return Err(
+                let (selection, question) =
+                    match question.trim().strip_prefix("/rows ").map(str::trim_start) {
+                        Some(numbers) if !numbers.contains(' ') => {
+                            super::changes::show_values(&root, from, to, numbers, json)?;
+                            continue;
+                        }
+                        Some(rest) => {
+                            let (numbers, prompt) = selected_question(rest)?;
+                            (Some(numbers), prompt)
+                        }
+                        None if question.trim_start().starts_with('/') => {
+                            return Err(
                             "use /diff, /keys PAIRS, /lookup SYMBOL, /rows 1,2 QUESTION or /quit"
                                 .into(),
                         );
-                    }
-                    None => (None, question),
-                };
+                        }
+                        None => (None, question),
+                    };
                 super::ask_changes(
                     &root,
                     from,
