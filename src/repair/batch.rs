@@ -195,6 +195,7 @@ async fn run(
     let mut failed = 0;
     let mut compacted = 0;
     for (name, spec) in tasks {
+        let model = spec.model.as_deref().ok_or("missing model")?;
         let start = Instant::now();
         let id = ledger.start("repair", Some(parent))?;
         let budget = task_budget(
@@ -208,7 +209,7 @@ async fn run(
             biased;
             signal = &mut interrupt => {
                 if let Err(error) = signal.map_err(std::io::Error::from).and_then(|s| s) {
-                    let settled = progress.pending.settle(ledger, id, &spec.model);
+                    let settled = progress.pending.settle(ledger, id, model);
                     ledger.finish(id, Outcome::Failed)?;
                     settled?;
                     return Err(error.into());
@@ -233,7 +234,7 @@ async fn run(
                 (Outcome::Failed, None, Some(progress.reason))
             }
         };
-        if let Err(error) = progress.pending.settle(ledger, id, &spec.model) {
+        if let Err(error) = progress.pending.settle(ledger, id, model) {
             ledger.finish(id, Outcome::Failed)?;
             return Err(error);
         }

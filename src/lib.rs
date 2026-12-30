@@ -406,6 +406,28 @@ impl Ledger {
         Ok(())
     }
 
+    /// The last cancellation check before commit is the completion boundary.
+    /// Keep the write lock while replacing both staged rows on interruption.
+    pub fn finish_cancellable(
+        &mut self,
+        id: i64,
+        mut outcome: Outcome,
+        cancelled: impl FnOnce() -> bool,
+    ) -> Result<Outcome> {
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)?;
+        tx.execute_batch("SAVEPOINT delivery")?;
+        Self::finish_in(&tx, id, outcome, None)?;
+        if outcome != Outcome::Cancelled && cancelled() {
+            tx.execute_batch("ROLLBACK TO delivery")?;
+            outcome = Outcome::Cancelled;
+            Self::finish_in(&tx, id, outcome, None)?;
+        }
+        tx.commit()?;
+        Ok(outcome)
+    }
+
     fn finish_in(
         tx: &rusqlite::Transaction<'_>,
         id: i64,

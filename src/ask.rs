@@ -2,6 +2,7 @@
 mod repo;
 pub(crate) use repo::{
     IntegerMode, LookupOptions, Rule, changes, check_constants, confirm_pair, identifier, locate,
+    module_paths,
 };
 mod snapshot;
 mod source;

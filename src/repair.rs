@@ -3,10 +3,18 @@ mod batch;
 mod plan;
 mod workspace;
 use crate::{CliResult as Result, finish_run, model::Session};
-use catdolphin::Ledger;
+use catdolphin::{Ledger, Outcome};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{num::NonZeroU16, path::PathBuf, time::Duration};
+use std::{
+    num::NonZeroU16,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use workspace::Project;
 
 #[derive(Clone, clap::Args)]
@@ -55,8 +63,13 @@ pub struct Repair {
     #[arg(long, requires_all = ["file", "test"])]
     holdout: Option<String>,
     /// Model on a trusted loopback chat completions server.
-    #[arg(long)]
-    model: String,
+    #[arg(long, required_unless_present = "local_rule")]
+    model: Option<String>,
+    /// Try one fixed local rule on one reviewed task without contacting a model.
+    #[arg(long, requires = "plan_stdin", value_parser = ["subtract-floor-zero"],
+          conflicts_with_all = ["model", "port", "attempts", "max_output_tokens", "also",
+                               "verify_pair", "preflight_integration", "record_experience", "compact_repeats"])]
+    local_rule: Option<String>,
     #[arg(long, default_value = "11434")]
     port: NonZeroU16,
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=4))]
@@ -104,6 +117,8 @@ struct Receipt<'a> {
     file: String,
     test: String,
     attempts: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_rule: Option<&'a str>,
     candidate_checks: u32,
     holdout_checks: u32,
     tests: u32,
@@ -117,6 +132,11 @@ struct Receipt<'a> {
 
 impl Receipt<'_> {
     fn publish(self, as_json: bool) -> Result<()> {
+        if self.local_rule.is_some() {
+            crate::output::warn(
+                "Local checks passed. Wait for a successful exit before using output.\n".into(),
+            );
+        }
         if as_json {
             return crate::publish_json(&self);
         }
@@ -141,6 +161,34 @@ struct Progress {
     reason: &'static str,
 }
 
+// The current-thread runtime cannot poll ctrl_c during a blocking write or commit.
+#[cfg(unix)]
+struct LocalInterrupt(signal_hook_registry::SigId);
+
+#[cfg(unix)]
+impl Drop for LocalInterrupt {
+    fn drop(&mut self) {
+        signal_hook_registry::unregister(self.0);
+    }
+}
+
+// Poll first so an interrupt during listener registration is covered by the flag.
+async fn interrupted(
+    listener: impl Future<Output = std::io::Result<()>>,
+    cancelled: &AtomicBool,
+) -> std::io::Result<()> {
+    let mut listener = std::pin::pin!(listener);
+    std::future::poll_fn(|cx| {
+        let signal = listener.as_mut().poll(cx);
+        if cancelled.load(Ordering::SeqCst) {
+            std::task::Poll::Ready(Ok(()))
+        } else {
+            signal
+        }
+    })
+    .await
+}
+
 impl Repair {
     pub fn execute(mut self, ledger: &mut Ledger, as_json: bool) -> Result<()> {
         if !cfg!(any(target_os = "macos", target_os = "linux")) {
@@ -148,7 +196,10 @@ impl Repair {
         }
         if self.goal.trim().is_empty()
             || self.goal.len() > 4096
-            || !crate::model::valid_name(&self.model)
+            || self
+                .model
+                .as_deref()
+                .is_some_and(|name| !crate::model::valid_name(name))
         {
             return Err("invalid goal or model".into());
         }
@@ -159,27 +210,76 @@ impl Repair {
             }
             self = selected.remove(0).1;
         }
+        let local = self.local_rule.is_some();
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let id = ledger.start("repair", None)?;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        #[cfg(unix)]
+        let _interrupt = if local {
+            let flag = Arc::clone(&cancelled);
+            // SAFETY: the handler performs only a lock-free atomic store.
+            Some(LocalInterrupt(unsafe {
+                signal_hook_registry::register(libc::SIGINT, move || {
+                    flag.store(true, Ordering::SeqCst)
+                })?
+            }))
+        } else {
+            None
+        };
+        let id = ledger.start(if local { "local_repair" } else { "repair" }, None)?;
         let deadline = Duration::from_secs(self.timeout_secs);
         let mut progress = Progress::default();
         let result: Result<Option<Receipt<'_>>> = rt.block_on(async {
             tokio::select! {
                 biased;
-                signal = tokio::signal::ctrl_c() => signal.map(|_| None).map_err(Into::into),
+                signal = interrupted(tokio::signal::ctrl_c(), &cancelled) => signal.map(|_| None).map_err(Into::into),
                 result = tokio::time::timeout(deadline, self.solve(ledger, id, &mut progress, false)) => {
-                    result.map_err(|_| "repair timed out")?.map(Some)
+                    let solved = result.map_err(|_| "repair timed out")?;
+                    match solved {
+                        Err(_) if local => Err(match progress.reason {
+                            "selection" => "reviewed snapshot stale or unavailable",
+                            "pair" => "check for a unique approved source/test match",
+                            "contract" => "unsupported subtraction contract",
+                            "visible" => "local candidate failed visible checks",
+                            "hidden" => "local candidate failed independent checks",
+                            "revision" => "HEAD changed or unavailable during verification",
+                            _ => "local baseline did not verify",
+                        }.into()),
+                        other => other.map(Some),
+                    }
                 }
             }
         });
-        let publication = progress
-            .pending
-            .settle(ledger, id, &self.model)
-            .and(result)
-            .and_then(|receipt| receipt.map(|r| r.publish(as_json)).transpose());
-        finish_run(ledger, id, publication)?.ok_or_else(|| "repair interrupted".into())
+        let publication = match self.model.as_deref() {
+            Some(name) => progress.pending.settle(ledger, id, name).and(result),
+            None if cancelled.load(Ordering::SeqCst) => Ok(None),
+            None => result,
+        }
+        .and_then(|receipt| receipt.map(|r| r.publish(as_json)).transpose());
+        if !local {
+            return finish_run(ledger, id, publication)?.ok_or_else(|| "repair interrupted".into());
+        }
+        let requested = match publication {
+            Ok(Some(())) => Outcome::Succeeded,
+            Ok(None) => Outcome::Cancelled,
+            Err(_) => Outcome::Failed,
+        };
+        let mut finish =
+            || ledger.finish_cancellable(id, requested, || cancelled.load(Ordering::SeqCst));
+        let outcome = match finish() {
+            Err(catdolphin::Error::Db(e)) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => {
+                finish().map_err(|_| {
+                    let state = if cancelled.load(Ordering::SeqCst) { "cancelled" } else { "failed" };
+                    format!("could not finalize local run {id}. Discard output. If still running, use catd finish {id} {state} with the same --db")
+                })?
+            }
+            result => result?,
+        };
+        if outcome == Outcome::Cancelled {
+            return Err("repair interrupted".into());
+        }
+        publication.map(|_| ())
     }
 
     async fn solve(
@@ -191,8 +291,12 @@ impl Repair {
     ) -> Result<Receipt<'_>> {
         progress.reason = "selection";
         let mut project = Project::load(self).await?;
+        let mut local_edit = None;
         if let Some(symbol) = &self.symbol {
-            crate::ask::confirm_pair(
+            if self.local_rule.is_some() {
+                progress.reason = "pair";
+            }
+            let import_line = crate::ask::confirm_pair(
                 &self.repo,
                 &project.base,
                 symbol,
@@ -200,6 +304,10 @@ impl Repair {
                 &project.test,
             )
             .await?;
+            if self.local_rule.is_some() {
+                progress.reason = "contract";
+                local_edit = Some(project.subtraction(import_line).await?);
+            }
         }
         progress.reason = "baseline";
         let mut holdout = project.holdout().await?;
@@ -213,10 +321,41 @@ impl Repair {
         if baseline.passed || baseline.failures == 0 {
             return Err("no failing assertion reproduced".into());
         }
+        if let Some(edit) = local_edit {
+            let (suite, original) = holdout.as_mut().ok_or("missing independent suite")?;
+            progress.reason = "visible";
+            let (patch, expected, line) = project.proposal(edit)?;
+            let candidate = (patch.as_str(), expected.as_str(), line);
+            if !project.accepts(&baseline, candidate).await? {
+                return Err("local candidate failed".into());
+            }
+            progress.reason = "hidden";
+            if !suite.accepts(original, candidate).await? {
+                return Err("local candidate failed".into());
+            }
+            progress.reason = "revision";
+            project.ensure_current().await?;
+            return Ok(Receipt {
+                replay: None,
+                run_id: id,
+                base: project.base,
+                file: project.file,
+                test: project.test,
+                attempts: 1,
+                local_rule: self.local_rule.as_deref(),
+                candidate_checks: project.candidate_checks,
+                holdout_checks: suite.candidate_checks,
+                tests: baseline.tests,
+                baseline_failures: baseline.failures,
+                holdout_tests: Some(original.tests),
+                changed_line: line,
+                patch,
+            });
+        }
         progress.reason = "model";
         let mut session = Session::new(
             self.port,
-            &self.model,
+            self.model.as_deref().ok_or("missing model")?,
             id,
             self.attempts,
             512,
@@ -328,6 +467,7 @@ impl Repair {
                             file: project.file.clone(),
                             test: project.test.clone(),
                             attempts: step,
+                            local_rule: None,
                             candidate_checks: project.candidate_checks,
                             holdout_checks: holdout
                                 .as_ref()
@@ -364,6 +504,20 @@ impl Repair {
 #[cfg(test)]
 mod tests {
     use super::Edit;
+
+    #[tokio::test]
+    async fn interrupt_during_registration_needs_no_second_signal() {
+        let flag = super::AtomicBool::new(false);
+        let listener = std::future::poll_fn(|_| {
+            flag.store(true, super::Ordering::SeqCst);
+            std::task::Poll::Pending
+        });
+        tokio::select! {
+            biased;
+            result = super::interrupted(listener, &flag) => result.unwrap(),
+            _ = std::future::ready(()) => panic!("missed startup interrupt"),
+        }
+    }
 
     #[test]
     fn restore_only_single_line_conditional_candidates() {

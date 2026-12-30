@@ -151,6 +151,42 @@ fn render_patch(path: &str, lines: &[&str], edits: &[(usize, &str)]) -> String {
     patch
 }
 
+fn shadows(entry: &str, paths: &[String]) -> bool {
+    let matches = |candidate: &str| paths.iter().any(|p| p.eq_ignore_ascii_case(candidate));
+    let entry = entry.to_ascii_lowercase();
+    let Some((base, ext)) = entry.rsplit_once('.') else {
+        return false;
+    };
+    let (dir, file) = base.split_at(base.rfind('/').map_or(0, |i| i + 1));
+    match ext {
+        "py" => matches(&entry),
+        "pyc" => {
+            if matches(&format!("{base}.py")) {
+                return true;
+            }
+            let Some(parent) = dir.strip_suffix("__pycache__/") else {
+                return false;
+            };
+            (parent.is_empty() || parent.ends_with('/'))
+                && file
+                    .split_once('.')
+                    .is_some_and(|(stem, _)| matches(&format!("{parent}{stem}.py")))
+        }
+        "so" | "pyd" => {
+            let stem = match file.split_once('.') {
+                Some((stem, tag))
+                    if tag == "abi3" || tag.starts_with("cpython-") || tag.starts_with("cp3") =>
+                {
+                    stem
+                }
+                _ => file,
+            };
+            matches(&format!("{dir}{stem}.py"))
+        }
+        _ => false,
+    }
+}
+
 impl<'a> Project<'a> {
     pub async fn load(spec: &'a Repair) -> Result<Self> {
         if !spec.repo.join(".git").exists() {
@@ -313,6 +349,87 @@ impl<'a> Project<'a> {
             _ => 2,
         }
     }
+    // Match only the complete, reviewed three-line module and one literal setting.
+    pub(super) async fn subtraction(&self, import_line: usize) -> Result<Edit> {
+        let mismatch = "unsupported subtraction contract";
+        let symbol = self.spec.symbol.as_deref().ok_or(mismatch)?;
+        let [(path, setting)] = self.modules.as_slice() else {
+            return Err(mismatch.into());
+        };
+        let module = self
+            .source
+            .strip_prefix("from ")
+            .and_then(|s| s.split_once(" import "))
+            .ok_or(mismatch)?
+            .0;
+        let implementation = self
+            .tests
+            .lines()
+            .nth(import_line.checked_sub(1).ok_or(mismatch)?)
+            .and_then(|line| line.strip_prefix("from "))
+            .and_then(|s| s.split_once(" import "))
+            .ok_or(mismatch)?
+            .0;
+        let mut paths = Vec::new();
+        for (name, approved) in [(module, path), (implementation, &self.file)] {
+            let leaves = crate::ask::module_paths(name).ok_or(mismatch)?;
+            if !leaves.contains(approved) {
+                return Err(mismatch.into());
+            }
+            paths.extend(leaves);
+            for (end, _) in name.match_indices('.') {
+                paths.extend(crate::ask::module_paths(&name[..end]).ok_or(mismatch)?);
+            }
+        }
+        // unittest discovery also prepends each suite's directory to sys.path.
+        let roots = paths.len();
+        for test in [&self.test, self.spec.holdout.as_ref().ok_or(mismatch)?] {
+            if let Some((dir, _)) = test.rsplit_once('/') {
+                for i in (0..roots).step_by(2) {
+                    paths.push(format!("{dir}/{}", paths[i]));
+                }
+            }
+        }
+        let (unit, value) = setting
+            .strip_suffix("\n")
+            .and_then(|s| s.split_once(" = "))
+            .ok_or(mismatch)?;
+        if !unit.starts_with(|c: char| c.is_ascii_uppercase())
+            || !unit
+                .bytes()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+            || value.is_empty()
+            || value.starts_with('0')
+            || !value.bytes().all(|c| c.is_ascii_digit())
+            || self.spec.goal
+                != format!(
+                    "Subtract {unit} from x with a minimum result of 0. Input x is a plain integer."
+                )
+            || self.source
+                != format!("from {module} import {unit}\ndef {symbol}(x):\n    return x - {unit}\n")
+        {
+            return Err(mismatch.into());
+        }
+        // Inspect bounded tree metadata only. Never load competing Python artifacts.
+        let tree = git(
+            &self.spec.repo,
+            &["ls-tree", "-r", "--name-only", "-z", &self.base],
+        )
+        .await?;
+        for entry in tree.split_terminator('\0') {
+            if entry == path || entry == self.file {
+                continue;
+            }
+            if shadows(entry, &paths) {
+                return Err(mismatch.into());
+            }
+        }
+        Ok(Edit {
+            line: 3,
+            replacement: format!("return x - {unit} if x > {unit} else 0"),
+        })
+    }
+
     pub fn proposal(&self, e: Edit) -> std::result::Result<(String, String, usize), &'static str> {
         let mut lines: Vec<_> = self.source.lines().collect();
         let i = e.line.checked_sub(1).ok_or("invalid_edit")?;
@@ -444,6 +561,7 @@ impl<'a> Project<'a> {
         writeln!(original, "{allow_hint}")?;
         let paths: Vec<_> = self.modules.iter().map(|(name, _)| name).collect();
         writeln!(original, "{}", serde_json::to_string(&paths)?)?;
+        writeln!(original, "{}", self.spec.local_rule.is_some())?;
         original.write_all(self.source.as_bytes())?;
         original.rewind()?;
         let mut cmd = sandbox(&root)?;
@@ -560,7 +678,8 @@ mod tests {
             test: None,
             holdout: None,
             expect_head: None,
-            model: "fixture".into(),
+            model: Some("fixture".into()),
+            local_rule: None,
             port: 1.try_into()?,
             attempts: 2,
             max_output_tokens: None,

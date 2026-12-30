@@ -752,3 +752,43 @@ fn read_only_experience_groups_interleaved_children_by_parent_in_finish_order() 
     );
     assert_eq!(reader.status().unwrap().totals.calls, 7);
 }
+
+#[test]
+fn cancellation_after_staging_commits_only_the_cancelled_finish() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("ledger");
+    let mut db = Ledger::open(&path).unwrap();
+    let id = db.start("local_repair", None).unwrap();
+    let reader = Connection::open(&path).unwrap();
+    reader
+        .pragma_update(None, "journal_mode", "DELETE")
+        .unwrap();
+    reader.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let read = || {
+        reader.query_row("SELECT state FROM runs WHERE id = ?", [id], |row| {
+            row.get::<_, String>(0)
+        })
+    };
+    assert_eq!(read().unwrap(), "running");
+    let outcome = db
+        .finish_cancellable(id, Outcome::Succeeded, || {
+            assert_eq!(
+                read().unwrap_err().sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy)
+            );
+            true
+        })
+        .unwrap();
+    assert_eq!(read().unwrap(), "cancelled");
+    assert_eq!(outcome, Outcome::Cancelled);
+    assert_eq!(db.status().unwrap().runs[0].state, "cancelled");
+    let entries = db.events(0, 10).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(matches!(
+        entries[1].event,
+        Event::Finished {
+            outcome: Outcome::Cancelled,
+            ..
+        }
+    ));
+}

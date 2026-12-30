@@ -128,6 +128,7 @@ hint = definition = None
 changed = int(sys.stdin.buffer.readline())
 allow_hint = json.loads(sys.stdin.buffer.readline())
 required_modules = json.loads(sys.stdin.buffer.readline())
+local_rule = json.loads(sys.stdin.buffer.readline())
 baseline = sys.stdin.buffer.read()
 sys.stdin.close()
 if symbol:
@@ -154,6 +155,54 @@ if changed:
         validate(baseline, changed)
     except (ValueError, SyntaxError):
         reject(1, 'Unsupported return expression.')
+
+if local_rule:
+    import _thread
+    import threading
+
+    # Rust matched a single literal setting and a single import before staging.
+    binding = ast.parse(baseline).body[0]
+    setting = required_modules[0]
+    constant = binding.names[0].name
+    expected = ast.parse(Path(setting).read_bytes()).body[0].value.value
+
+    source_path = os.path.realpath(source)
+    policy_path = os.path.realpath(setting)
+    valid = True
+    seen = False
+    starters = tuple(getattr(_thread, name) for name in ('start_new', 'start_new_thread', 'start_joinable_thread')
+                     if hasattr(_thread, name))
+
+    def audit(event, args):
+        global valid
+        if event == 'sys.setprofile' or event.startswith('_thread.start_'):
+            valid = False
+
+    def observe(frame, event, arg):
+        global seen, valid
+        # Only single-threaded suites can supply evidence for a local rule.
+        if event == 'c_call' and any(arg is starter for starter in starters):
+            valid = False
+        if event != 'call' or frame.f_code.co_name != symbol or os.path.realpath(frame.f_code.co_filename) != source_path:
+            return
+        seen = True
+        value = frame.f_globals.get(constant)
+        policy = sys.modules.get(binding.module)
+        if (type(frame.f_locals.get('x')) is not int or type(value) is not int or value != expected
+                or os.path.realpath(getattr(policy, '__file__', '')) != policy_path):
+            valid = False
+
+    def reject_worker(*_):
+        global valid
+        valid = False
+        sys.setprofile(None)
+
+    if sys.getprofile() is not None:
+        sys.exit(2)
+    threading.setprofile(reject_worker)
+    sys.setprofile(observe)
+    # Install after our own registration. Any change before the verdict invalidates it.
+    sys.addaudithook(audit)
 
 del baseline, changed
 sys.path[:0] = ['src', '.']
@@ -204,16 +253,41 @@ class Result(unittest.TestResult):
 
 ids = sorted(names(suite))
 result = Result()
-if definition is not None and sys.getprofile() is None:
+if local_rule:
+    # An import-time call can invalidate the contract but cannot count as a test.
+    seen = False
+    if not valid or sys.getprofile() is not observe:
+        sys.exit(2)
+    suite.run(result)
+    if not seen or not valid or sys.getprofile() is not observe:
+        sys.exit(2)
+    sys.setprofile(None)
+    threading.setprofile(None)
+elif definition is not None and sys.getprofile() is None:
     hint = run_visible(suite, result, definition, eligible)
 else:
     suite.run(result)
 # A failing setUpClass or setUpModule can prevent every test from starting.
 if result.errors and result.testsRun != len(ids):
     reject(output, 'Test fixture failed before all tests could run.')
-loaded = {os.path.realpath(m.__file__) for m in list(sys.modules.values())
-          if getattr(m, '__file__', None)}
-if (os.path.realpath(source) not in loaded or os.path.realpath(test) not in loaded
+if local_rule:
+    # Discovery puts the test directory first. Loading the approved file under
+    # another name does not prove that the source imported its value.
+    policy = sys.modules.get(binding.module)
+    if os.path.realpath(getattr(policy, '__file__', '')) != os.path.realpath(setting):
+        sys.exit(2)
+loaded = set()
+source_path = os.path.realpath(source)
+for imported in list(sys.modules.values()):
+    if not getattr(imported, '__file__', None):
+        continue
+    filename = os.path.realpath(imported.__file__)
+    loaded.add(filename)
+    if local_rule and filename == source_path:
+        value = getattr(imported, constant, None)
+        if type(value) is not int or value != expected:
+            sys.exit(2)
+if (source_path not in loaded or os.path.realpath(test) not in loaded
         or any(os.path.realpath(path) not in loaded for path in required_modules)
         or not ids or len(ids) != result.testsRun or result.skipped
         or result.expectedFailures or result.unexpectedSuccesses):
