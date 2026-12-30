@@ -478,7 +478,11 @@ fn chat_diff_is_pinned_and_local_without_a_model() {
     let db = ledger.path().join("ledger");
     fs::write(root.join("old.py"), "before = 1\n").unwrap();
     fs::write(root.join("client.py"), "MAX_WAIT = 30\nMAX_WAIT_MS = 100\n").unwrap();
-    fs::write(root.join("test_client.py"), "MAX_WAIT = 999\n").unwrap();
+    fs::write(
+        root.join("test_client.py"),
+        format!("MAX_WAIT = 999\nMAX_WAIT = {}", "9".repeat(600)),
+    )
+    .unwrap();
     let base = commit(root);
     fs::remove_file(root.join("old.py")).unwrap();
     fs::write(root.join("new.py"), "after = 2\n").unwrap();

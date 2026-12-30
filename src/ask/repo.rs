@@ -255,6 +255,16 @@ async fn grep_at(
     base: &str,
     remaining: &mut usize,
 ) -> Result<Vec<Row>> {
+    grep_filtered(root, pattern, base, remaining, |_| true).await
+}
+
+async fn grep_filtered(
+    root: &Path,
+    pattern: Pattern<'_>,
+    base: &str,
+    remaining: &mut usize,
+    include: fn(&str) -> bool,
+) -> Result<Vec<Row>> {
     let context = !matches!(pattern, Pattern::Rules(_));
     let mut grep = Command::new("git");
     grep.stdin(Stdio::null()).args([
@@ -309,6 +319,10 @@ async fn grep_at(
             .split_once('\n')
             .ok_or("missing Git record boundary")?;
         rest = tail;
+        // Excluded rows consume the Git byte budget, but never become excerpts.
+        if !include(path) {
+            continue;
+        }
         // Remember gaps before dropping blank context. A strict caller question
         // cannot establish lexical context from a grep window mid-file.
         let line: usize = number.parse()?;

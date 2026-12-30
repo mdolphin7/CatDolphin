@@ -315,11 +315,12 @@ pub(super) fn show_lookup(root: &Path, expected: &str, symbol: &str, json: bool)
     let lookup = async {
         super::check_reviewed(root, expected).await?;
         let mut remaining = SEARCH_BYTES;
-        super::grep_at(
+        super::grep_filtered(
             root,
             super::Pattern::Rules(&[symbol]),
             expected,
             &mut remaining,
+            eligible,
         )
         .await
     };
@@ -327,11 +328,7 @@ pub(super) fn show_lookup(root: &Path, expected: &str, symbol: &str, json: bool)
         tokio::time::timeout(Duration::from_secs(10), lookup).await?
     })?
     .ok_or("interrupted")?;
-    matches.retain(|row| {
-        eligible(&row.path)
-            && row.matched
-            && !row.excerpt.chars().any(|c| c.is_control() && c != '\t')
-    });
+    matches.retain(|row| row.matched && !row.excerpt.chars().any(|c| c.is_control() && c != '\t'));
     if matches.len() > 32 {
         return Err("too many local matches, narrow the symbol".into());
     }
