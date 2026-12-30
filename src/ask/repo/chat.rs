@@ -262,12 +262,29 @@ impl Chat {
                     }
                     None => (None, question.as_str()),
                 };
-                docs.ask(
+                if let Err(error) = docs.ask(
                     self.query(prompt.into())?,
                     selection.as_deref(),
                     ledger,
                     |answer, ledger| display_documents(answer, ledger, json, selection.as_deref()),
-                )?;
+                ) {
+                    let Some(failure) = error.downcast_ref::<crate::model::TurnFailure>() else {
+                        return Err(error);
+                    };
+                    docs.check_outputs()?;
+                    let status = ledger.status_for_runs(&[failure.id])?;
+                    if !matches!(status.runs.as_slice(), [run] if run.state == "failed") {
+                        return Err(error);
+                    }
+                    let usage = crate::output::usage_line(failure.id, &status.totals);
+                    if !interactive || !io::stdout().is_terminal() {
+                        return Err(format!("{failure}\n{}", usage.trim_end()).into());
+                    }
+                    let message = format!(
+                        "Question failed: {failure}. No automatic retry. Use /rows again to restrict the next question.\n{usage}"
+                    );
+                    crate::output::publish(message.into_bytes(), ())?;
+                }
             }
             return Ok(());
         };

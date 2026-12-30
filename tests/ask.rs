@@ -3222,3 +3222,60 @@ fn document_chat_keeps_snapshot_and_reports_each_turn_separately() {
         fs::write(root.join("notes"), "closed\r\nBirch\x1b[2J").unwrap();
     }
 }
+
+#[test]
+fn incomplete_document_turn_reports_only_its_usage_and_stops() {
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("a"), "first").unwrap();
+    fs::write(root.join("b"), "second").unwrap();
+    let mut rejected: Value = serde_json::from_str(&reply(
+        json!({"action":"answer","text":"hidden reply","lines":[1]}),
+    ))
+    .unwrap();
+    rejected["choices"][0]["finish_reason"] = json!("length");
+    let (port, server) = serve(
+        vec![
+            reply(json!({"action":"read","start":1})),
+            rejected.to_string(),
+        ],
+        root.join("a"),
+        None,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .env("CATD_DB", root.join("ledger"))
+        .args([
+            "chat",
+            "--json",
+            "--file",
+            "a",
+            "--file",
+            "b",
+            "--model",
+            "mock",
+            "--port",
+            &port.to_string(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"Question?\nIgnored?\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("incomplete model choice") && err.contains("50 reported tokens"));
+    assert!(!err.contains("hidden reply"));
+    assert_eq!(server.join().unwrap().len(), 2);
+    let status = Ledger::open(root.join("ledger")).unwrap().status().unwrap();
+    assert_eq!(status.runs.len(), 1);
+    assert_eq!(status.runs[0].state, "failed");
+}

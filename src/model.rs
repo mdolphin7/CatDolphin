@@ -178,6 +178,14 @@ fn record(
     }
 }
 
+// Only fixed host diagnostics may be displayed for a rejected model turn.
+#[derive(Debug, thiserror::Error)]
+#[error("{reason}")]
+pub(crate) struct TurnFailure {
+    pub id: i64,
+    pub reason: &'static str,
+}
+
 impl Completion {
     fn checked(
         self,
@@ -207,7 +215,11 @@ impl Completion {
             .get("finish_reason")
             .is_some_and(|reason| reason != "stop")
         {
-            return Err("incomplete model choice".into());
+            return Err(TurnFailure {
+                id,
+                reason: "incomplete model choice",
+            }
+            .into());
         }
         let content = choice
             .pointer("/message/content")

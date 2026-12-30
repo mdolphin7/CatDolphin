@@ -7,7 +7,10 @@ pub(crate) use repo::{
 };
 mod snapshot;
 mod source;
-use crate::{CliResult as Result, finish_run, model::Session};
+use crate::{
+    CliResult as Result, finish_run,
+    model::{Session, TurnFailure},
+};
 use catdolphin::{Ledger, MemoryKey, Outcome};
 use clap::Args;
 use serde::{Deserialize, Serialize};
@@ -484,8 +487,10 @@ impl Query {
             let Some((step, content)) = response? else {
                 return Ok(None);
             };
-            let action: Action =
-                serde_json::from_str(&content).map_err(|_| "invalid model action")?;
+            let action: Action = serde_json::from_str(&content).map_err(|_| TurnFailure {
+                id,
+                reason: "invalid model action",
+            })?;
             let is_search = matches!(&action, Action::Find { .. });
             let observation = match action {
                 Action::Find { needle, start } => {
@@ -573,7 +578,11 @@ impl Query {
             }
             messages.push(json!({"role":"user","content":prompt}));
         }
-        Err("step budget exhausted".into())
+        Err(TurnFailure {
+            id,
+            reason: "step budget exhausted",
+        }
+        .into())
     }
 
     fn observation_prompt(&self, page: &Page, source: &Source, step: u32) -> String {
