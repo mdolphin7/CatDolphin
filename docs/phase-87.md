@@ -194,6 +194,13 @@ It accepts one ASCII identifier of up to 256 bytes and uses the repository
 search's ASCII token boundaries and [review path filters](phase-37.md).
 The filters are heuristic. Zero matches cannot establish absence.
 
+After /diff or /diff SYMBOL, a text lookup labels matching HEAD locations
+from the most recent preview with their original row number and changed or
+context status. An unnumbered match may simply fall outside that preview.
+Only /rows explicitly selects evidence for a question. Change review excludes
+test paths under the review filters. Use /trace in a separate repository
+session to inspect Python test links.
+
 A lookup counts toward the session line limit. It creates no run and sends
 nothing to the model. The next question still sees only the reviewed diff.
 JSON mode returns head, symbol and matches. These are local text matches,

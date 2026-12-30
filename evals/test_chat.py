@@ -613,6 +613,28 @@ class ChatTest(unittest.TestCase):
             self.assertNotIn('return 99', text)
         self.assertEqual(len(requests), 9)
 
+    def test_review_lookup_links_only_head_locations_in_last_displayed_diff(self):
+        self.source.write_text('LIMIT = 7\nRATE = 2\n')
+        (self.repo/'client.py').write_text('from pages import LIMIT\n')
+        (self.repo/'test_hidden.py').write_text('LIMIT = 999\n')
+        base = self.commit()
+        self.source.write_text('LIMIT = 8\nRATE = 2\n')
+        head = self.commit()
+        self.source.write_text('LIMIT = 1000\n')
+        cmd = self.command(1) + ['--changes-since', base, '--expect-head', head]
+        data = ('/lookup LIMIT\n/diff\n/lookup LIMIT\n/lookup RATE\n'
+                '/diff LIMIT\n/lookup RATE\n/lookup LIMIT\n/diff OTHER\n/lookup LIMIT\n')
+        text = subprocess.check_output(cmd, input=data, text=True, timeout=12)
+        matches = [line.strip() for line in text.splitlines() if line.startswith('  ')]
+        self.assertEqual([line for line in matches if line.startswith('[')], [
+            '[3] after changed pages.py:1 | "LIMIT = 8"',
+            '[4] after context pages.py:2 | "RATE = 2"',
+            '[3] after changed pages.py:1 | "LIMIT = 8"'])
+        self.assertEqual(sum(line.startswith('client.py:1') for line in matches), 4)
+        self.assertNotIn('LIMIT = 999', text)
+        self.assertNotIn('LIMIT = 1000', text)
+        self.assertFalse(self.status()['runs'])
+
     def test_review_lookup_never_forwards_unchanged_matches(self):
         (self.repo/'client.py').write_text('MAX_WAIT = 30\n# adjacent_marker\n')
         (self.repo/'secret.py').write_text('MAX_WAIT = 999\n')
