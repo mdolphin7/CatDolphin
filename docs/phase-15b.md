@@ -66,6 +66,25 @@ ledger runs do not count. Missing usage makes the reported token total
 incomplete. The line list includes only actual citations. It cannot verify
 that separate answers form a correct chain. JSON output remains per turn.
 
+### Assemble a local handoff
+
+In document chat, type /rows with **only** the global row numbers to collect
+up to eight source lines in your chosen order. For example, after checking
+an alert, ownership list, runbook and deadline, you might enter
+
+~~~text
+/rows 2,5,8,11
+~~~
+
+The brief quotes the original snapshot lines with file and line numbers,
+SHA-256 digests and the run IDs of earlier answers that cited each line in
+this session. An empty list means no such citation. It says nothing about
+whether the model saw that line. JSON returns a brief array with row and
+cited_by fields. Review the excerpts before sharing them. The brief excludes
+questions and generated answers and makes no model call. It creates no run
+and leaves the next question independent. Adding a question after the row
+numbers still sends that question to the model.
+
 ### Find and select evidence
 
 Type /find Birch to search the snapshots locally for that exact, case-sensitive

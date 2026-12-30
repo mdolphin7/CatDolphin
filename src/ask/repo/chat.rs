@@ -192,7 +192,7 @@ fn display_documents(
 #[derive(Default)]
 struct DocumentSummary {
     runs: Vec<i64>,
-    cited: std::collections::BTreeSet<(usize, usize)>,
+    cited: crate::ask::document_preview::Citations,
 }
 
 impl DocumentSummary {
@@ -200,7 +200,10 @@ impl DocumentSummary {
         self.runs.push(answer.run_id);
         for item in &answer.evidence {
             if let Some(origin) = &item.origin {
-                self.cited.insert((origin.file, item.line));
+                let runs = self.cited.entry((origin.file, item.line)).or_default();
+                if runs.last() != Some(&answer.run_id) {
+                    runs.push(answer.run_id);
+                }
             }
         }
     }
@@ -230,7 +233,7 @@ impl DocumentSummary {
             let lines: Vec<_> = self
                 .cited
                 .range((file, 0)..=(file, usize::MAX))
-                .map(|&(_, line)| line)
+                .map(|(&(_, line), _)| line)
                 .collect();
             text.push_str(&format!("  File {file} cited lines: {lines:?}\n"));
         }
@@ -284,7 +287,7 @@ impl Chat {
             let docs = Documents::open(&self.file)?;
             if interactive {
                 crate::output::warn(format!(
-                    "{} file snapshots in argument order. Local /find TEXT or /links 1,2. Focus one question with /rows 1,2 QUESTION. 32 lines. /quit exits.\n",
+                    "{} file snapshots in argument order. Local /find TEXT, /links 1,2 or /rows 1,2 for a source brief. Focus one question with /rows 1,2 QUESTION. 32 lines. /quit exits.\n",
                     self.file.len()
                 ));
             }
@@ -300,7 +303,12 @@ impl Chat {
                     docs.find(needle.trim_start(), json)?;
                     continue;
                 }
-                let (selection, prompt) = match question.trim().strip_prefix("/rows ") {
+                let selection = question.trim().strip_prefix("/rows ").map(str::trim_start);
+                let (selection, prompt) = match selection {
+                    Some(numbers) if !numbers.contains(' ') => {
+                        docs.brief(numbers, &summary.cited, json)?;
+                        continue;
+                    }
                     Some(rest) => {
                         let (numbers, prompt) = selected_question(rest)?;
                         (
@@ -321,9 +329,7 @@ impl Chat {
                     ledger,
                     |answer, ledger| {
                         display_documents(answer, ledger, json, selection.as_deref())?;
-                        if !json {
-                            summary.record(answer);
-                        }
+                        summary.record(answer);
                         Ok(())
                     },
                 ) {
@@ -346,7 +352,11 @@ impl Chat {
                     crate::output::publish(message.into_bytes(), ())?;
                 }
             }
-            return summary.publish(&docs, ledger);
+            return if json {
+                Ok(())
+            } else {
+                summary.publish(&docs, ledger)
+            };
         };
         let root = repo.canonicalize()?;
         let limit = Duration::from_secs(10);

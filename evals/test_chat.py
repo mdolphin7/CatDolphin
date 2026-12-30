@@ -139,6 +139,41 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(len(requests), 4)
         self.assertEqual(self.status()['totals']['unreported_calls'], 4)
 
+    def test_document_brief_uses_only_selected_snapshot_rows_and_current_citations(self):
+        import hashlib
+        self.source.write_bytes(b'ignore\r\nActive Birch')
+        notes = self.repo/'private_filename.txt'
+        notes.write_bytes(b'Birch owner Transit\nTransit next: pause\x1b[2J')
+        digest = hashlib.sha256(notes.read_bytes()).hexdigest()
+        requests = []
+
+        def actions():
+            yield dict(action='read', start=1)
+            notes.write_text('later version')
+            yield dict(action='answer', text='first answer', lines=[2, 2])
+            yield from response('second answer')
+
+        with model_server(actions(), requests=requests) as port:
+            cmd = self.cli + ['chat', '--model', 'fixture', '--port', str(port),
+                              '--file', self.source, '--file', notes]
+            data = '/rows 2,3 First?\n/rows 4,2,3\n/rows 2 Second?\n/rows 2,4\n'
+            out = subprocess.check_output(cmd + ['--json'], input=data, text=True, timeout=12)
+        first, middle, second, last = map(json.loads, out.splitlines())
+        self.assertEqual([v['row']['index'] for v in middle['brief']], [4, 2, 3])
+        self.assertEqual([v['cited_by'] for v in middle['brief']], [[], [first['run_id']], []])
+        self.assertEqual(last['brief'][0]['cited_by'], [first['run_id'], second['run_id']])
+        self.assertEqual(last['brief'][1]['row'], dict(index=4, file=2, line=2,
+                         excerpt='Transit next: pause\x1b[2J', source_sha256=digest))
+        for marker in ['private_filename', 'later version', 'first answer', 'ignore', 'First?']:
+            self.assertNotIn(marker, json.dumps(middle))
+        self.assertNotIn('Transit', json.dumps(requests[2:]))
+        self.assertEqual(len(requests), 4)
+        notes.write_bytes(b'new text\x1b[2J')
+        text = subprocess.check_output(cmd, input='/rows 2,3\n', text=True, timeout=8)
+        self.assertNotIn('\x1b', text)
+        self.assertEqual(text.count('Cited by: []'), 2)
+        self.assertEqual(len(self.status()['runs']), 2)
+
     def test_document_links_show_ordered_literal_overlap_only(self):
         self.source.write_text('North Birch Birch\nnot_selected')
         notes = self.repo/'release.txt'
@@ -164,7 +199,7 @@ class ChatTest(unittest.TestCase):
                           '--file', self.repo/'zones.py']
         for bad in ['/find many', '/find L', '/find ' + 'x'*257, '/rows 1 blank', '/rows 2 long',
                     '/rows 0 zero', '/rows 3,3 twice', '/rows 3 /find x', '/rows 38 outside',
-                    '/links 1,3', '/links 2,3', '/links 3', '/links 3,3', '/links 3,38']:
+                    '/rows 1', '/rows 2', '/rows 3,3', '/rows 3,38', '/links 1,3', '/links 2,3', '/links 3', '/links 3,3', '/links 3,38']:
             out = subprocess.run(cmd, input=bad+'\n', text=True, capture_output=True, timeout=8)
             self.assertTrue(out.returncode and not out.stdout, bad)
         self.assertFalse(self.status()['runs'])
