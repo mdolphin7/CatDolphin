@@ -275,9 +275,10 @@ struct Citation<'a> {
 }
 
 impl Preview {
-    fn context(&self, numbered: bool) -> Result<(String, Vec<Citation<'_>>)> {
+    fn context(&self, numbered: bool, symbol: Option<&str>) -> Result<(String, Vec<Citation<'_>>)> {
         let mut text = String::new();
         let mut rows = Vec::new();
+        let mut index = 0;
         for file in &self.files {
             for (side, revision, lines) in [
                 ("before", &self.base, &file.before),
@@ -286,7 +287,13 @@ impl Preview {
                 for row in lines {
                     // Quoting keeps every physical source line in one tool row, including CRLF.
                     let kind = if row.changed { "changed" } else { "context" };
-                    let index = rows.len() + 1;
+                    // Count even filtered rows so /rows always addresses the full preview.
+                    index += 1;
+                    if symbol
+                        .is_some_and(|name| !row.changed || !super::whole_match(&row.text, name))
+                    {
+                        continue;
+                    }
                     if numbered {
                         text.push_str(&format!("[{index}] "));
                     }
@@ -364,25 +371,47 @@ pub(super) fn show_lookup(root: &Path, expected: &str, symbol: &str, json: bool)
     Ok(())
 }
 
-pub(super) fn show_diff(root: &Path, base: &str, expected: &str, json: bool) -> Result<()> {
+pub(super) fn show_diff(
+    root: &Path,
+    base: &str,
+    expected: &str,
+    symbol: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    if symbol.is_some_and(|s| s.len() > 256 || !super::identifier(s)) {
+        return Err("expected one ASCII identifier after /diff".into());
+    }
     let (preview, data) = load(root, base)?;
     if preview.head != expected {
         return Err("HEAD differs from the reviewed commit".into());
     }
-    let bytes = if json {
-        data
-    } else {
-        // A local preview can still show omissions without any citable lines.
-        let (context, _) = preview.context(true)?;
-        let text = format!(
-            "{} -> {} | Omitted files: {}\n{context}",
-            preview.base, preview.head, preview.omitted
-        );
-        if text.len() > SEARCH_BYTES {
-            return Err("change preview too large".into());
+    let bytes = match (json, symbol) {
+        (true, None) => data,
+        (true, Some(name)) => {
+            let (_, rows) = preview.context(true, symbol)?;
+            let mut bytes = serde_json::to_vec(&json!({
+                "base":base, "head":expected, "omitted":preview.omitted, "symbol":name, "matches":rows
+            }))?;
+            bytes.push(b'\n');
+            bytes
         }
-        text.into_bytes()
+        (false, _) => {
+            let (context, rows) = preview.context(true, symbol)?;
+            let mut text = format!(
+                "{base} -> {expected} | Omitted files: {}\n",
+                preview.omitted
+            );
+            if let Some(name) = symbol {
+                text.push_str(&format!("Changed lines matching {name}: {}\n", rows.len()));
+                text.push_str("Local filter only. Ordinary questions use the full diff.\n");
+            }
+            text.push_str(&context);
+            text.into_bytes()
+        }
     };
+    if bytes.len() > SEARCH_BYTES {
+        return Err("change preview too large".into());
+    }
     if !super::still_current(root, expected)? {
         return Err("interrupted".into());
     }
@@ -452,7 +481,7 @@ pub(in crate::ask) fn ask_changes(
     if preview.head != expected {
         return Err("HEAD differs from the reviewed commit".into());
     }
-    let (text, rows) = preview.context(false)?;
+    let (text, rows) = preview.context(false, None)?;
     if rows.is_empty() {
         return Err("no eligible changed lines".into());
     }

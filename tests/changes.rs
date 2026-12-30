@@ -520,6 +520,17 @@ fn chat_diff_is_pinned_and_local_without_a_model() {
     let out = invoke(true, b"/diff\n/quit\n");
     assert!(out.status.success());
     assert_eq!(out.stdout, changes(root, &base).stdout);
+    let filtered = invoke(false, b"/diff before\n");
+    assert!(filtered.status.success());
+    let text = String::from_utf8(filtered.stdout).unwrap();
+    assert!(text.contains("full diff.\n[2] before changed old.py:1") && !text.contains("new.py"));
+    let added = invoke(true, b"/diff after\n");
+    let view: Value = serde_json::from_slice(&added.stdout).unwrap();
+    assert_eq!(view["matches"][0]["index"], 1);
+    assert_eq!(view["matches"][0]["revision"], head);
+    assert_eq!(view["matches"][0]["path"], "new.py");
+    let invalid = invoke(false, b"/diff bad input\n");
+    assert!(!invalid.status.success() && invalid.stdout.is_empty());
     let out = invoke(false, b"/lookup MAX_WAIT\n");
     assert!(out.status.success());
     assert_eq!(
