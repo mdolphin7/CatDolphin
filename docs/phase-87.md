@@ -61,7 +61,11 @@ has a single visible chain of return wrappers to a downstream assertion.
 
 The trace uses the [strict caller checks](phase-57.md) on the pinned commit.
 It prints the source return, intermediate callers and final test location
-without a model request or ledger run. JSON mode returns the same lookup as
+without a model request or ledger run. The terminal also lists candidate
+assertion and import locations for tests that directly import the original
+function. These hints come from the same search. They grant no permission to
+run tests and cannot replace the downstream assertion in a follow-up answer.
+JSON mode returns the same lookup as
 catd locate with --callers. The links are lexical hints. No code runs.
 A missing or ambiguous chain stops the session without a trace.
 
