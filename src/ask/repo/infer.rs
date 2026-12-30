@@ -92,6 +92,10 @@ fn choose<'a>(definitions: &'a str, question: &str, language: Language) -> Optio
     selected
 }
 
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error("cannot infer a unique {0} name, supply --focus")]
+pub(super) struct NoFocus(&'static str);
+
 pub(super) async fn select(
     root: &Path,
     base: &str,
@@ -120,13 +124,13 @@ pub(super) async fn select(
                 "--",
                 "*.py",
             ]);
-            "cannot infer a unique Python name, supply --focus"
+            NoFocus("Python")
         }
         Language::Js => {
             git.args([
                 "-o", "-e", JS_PREFIX, base, "--", "*.js", "*.ts", "*.tsx", "*.py",
             ]);
-            "cannot infer a unique JS or TS name, supply --focus"
+            NoFocus("JS or TS")
         }
     };
     git.args([":(exclude,glob)**/.*", ":(exclude,glob)**/.*/**"]);

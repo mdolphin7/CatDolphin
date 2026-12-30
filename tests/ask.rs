@@ -3114,6 +3114,13 @@ fn chat_handles_literal_inferred_and_explicit_questions_without_history() {
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("limits.py:2") && text.contains("50 reported tokens"));
+    let unmatched = invoke("What is the queue size?", false, 0);
+    assert!(!unmatched.status.success() && unmatched.stdout.is_empty());
+    let error = String::from_utf8(unmatched.stderr).unwrap();
+    assert!(
+        error.contains("backticks") && !error.contains("--focus"),
+        "{error}"
+    );
     for question in [
         "page_limit zone_size",
         "`page_limit",

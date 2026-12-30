@@ -33,6 +33,8 @@ receipt per successful question with its own usage object and no prompts.
 The session reads at most 32 lines, including blank lines, with a maximum
 of 4,096 UTF-8 bytes per question. Each turn permits six model calls,
 1,024 output tokens and 45 seconds for inference. Lookup has a separate
-10-second timeout. EOF, /quit and Ctrl+C end the session. A changed HEAD,
-failed lookup, invalid response or oversized input stops processing. Check
+10-second timeout. If Python name inference fails at the interactive prompt,
+retry with a literal in backticks. With piped input or JSON mode, restart
+with the corrected question. EOF, /quit and Ctrl+C end the session. A changed
+HEAD, other lookup error, invalid response or oversized input stops processing. Check
 the exit code before consuming output. Start a new session to change commits.

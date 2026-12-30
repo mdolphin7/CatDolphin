@@ -126,7 +126,20 @@ impl Chat {
                     signal = tokio::signal::ctrl_c() => { signal?; Err("interrupted".into()) },
                     found = timeout(limit, search(&root, selection, &options, None)) => found?,
                 }
-            })?;
+            });
+            let result = match result {
+                Err(e) if e.is::<super::infer::NoFocus>() => {
+                    if !interactive {
+                        return Err("cannot infer a unique Python name, restart with a literal in backticks".into());
+                    }
+                    crate::output::warn(
+                        "Cannot infer a unique Python name. Retry with a literal in backticks.\n"
+                            .into(),
+                    );
+                    continue;
+                }
+                other => other?,
+            };
             answer(
                 &root,
                 &options,
