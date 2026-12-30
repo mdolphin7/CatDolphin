@@ -192,14 +192,21 @@ fn finish(
     interrupt: impl Fn(&std::thread::JoinHandle<io::Result<()>>),
 ) -> io::Result<()> {
     let mut stop = deadline + Duration::from_millis(100);
-    let mut expired = false;
+    let mut reason = None;
     while !worker.is_finished() {
-        if Instant::now() >= stop {
-            return Err(stalled());
+        let now = Instant::now();
+        if reason.is_none() {
+            if now >= deadline {
+                reason = Some(stalled());
+            } else if cancelled() {
+                reason = Some(io::ErrorKind::Interrupted.into());
+                stop = now + Duration::from_millis(100);
+            }
         }
-        if cancelled() || Instant::now() >= deadline {
-            stop = stop.min(Instant::now() + Duration::from_millis(100));
-            expired = true;
+        if now >= stop {
+            return Err(reason.unwrap_or_else(stalled));
+        }
+        if reason.is_some() {
             interrupt(&worker);
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -207,13 +214,52 @@ fn finish(
     let result = worker
         .join()
         .map_err(|_| io::Error::other("output worker failed"))?;
-    if expired { Err(stalled()) } else { result }
+    reason.map_or(result, Err)
+}
+
+// Unix send temporarily installs a process-wide signal handler.
+#[cfg(test)]
+static PIPE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn cancellation_stops_blocked_pipe_before_the_deadline() {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, OnceLock, mpsc};
+    use std::thread;
+
+    let _serial = PIPE_TEST.lock().unwrap();
+    let (mut reader, mut writer) = io::pipe().unwrap();
+    writer.write_all(b"x").unwrap();
+    // Exceed the pipe capacity without assuming a platform-specific buffer size.
+    let mut bytes = vec![b'x'; 2 * 1024 * 1024];
+    bytes.extend_from_slice(b"report");
+    let caller = thread::current().id();
+    let writing = Arc::new(OnceLock::new());
+    let (guard, released) = mpsc::channel::<()>();
+    let start = Instant::now();
+    let error = send(writer, bytes, Duration::from_secs(5), guard, move || {
+        if thread::current().id() != caller {
+            writing.get_or_init(Instant::now);
+        }
+        writing
+            .get()
+            .is_some_and(|t| t.elapsed() >= Duration::from_millis(100))
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert!(start.elapsed() < Duration::from_secs(3));
+    // The worker must be gone before the reader resumes, even on Windows.
+    assert_eq!(released.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    let mut data = Vec::new();
+    reader.read_to_end(&mut data).unwrap();
+    assert!(!data.is_empty() && data.iter().all(|&b| b == b'x'));
 }
 
 #[cfg(all(test, unix))]
 #[test]
 fn timeout_stops_publication_before_the_caller_resumes() {
     use std::io::Read;
+    let _serial = PIPE_TEST.lock().unwrap();
     let (mut reader, writer) = io::pipe().unwrap();
     let result = send(
         writer,
