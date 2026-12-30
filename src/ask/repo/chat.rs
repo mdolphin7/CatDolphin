@@ -188,6 +188,58 @@ fn display_documents(
     Ok(())
 }
 
+// Only run IDs and citation coordinates survive a turn. Never replay them to the model.
+#[derive(Default)]
+struct DocumentSummary {
+    runs: Vec<i64>,
+    cited: std::collections::BTreeSet<(usize, usize)>,
+}
+
+impl DocumentSummary {
+    fn record(&mut self, answer: &Answer) {
+        self.runs.push(answer.run_id);
+        for item in &answer.evidence {
+            if let Some(origin) = &item.origin {
+                self.cited.insert((origin.file, item.line));
+            }
+        }
+    }
+
+    fn publish(&self, docs: &Documents<'_>, ledger: &Ledger) -> Result<()> {
+        if self.runs.len() < 2 {
+            return Ok(());
+        }
+        let status = ledger.status_for_runs(&self.runs)?;
+        if status.runs.len() != self.runs.len() || status.active != 0 {
+            return Err("incomplete document session accounting".into());
+        }
+        let answered = status
+            .runs
+            .iter()
+            .filter(|r| r.state == "succeeded")
+            .count();
+        let usage = status.totals;
+        let mut text = format!(
+            "Document session | {answered}/{} answered | {} reported tokens | {} calls | {} missing usage reports\n",
+            self.runs.len(),
+            usage.input + usage.output,
+            usage.calls + usage.unreported_calls,
+            usage.unreported_calls
+        );
+        for file in 1..=docs.files.len() {
+            let lines: Vec<_> = self
+                .cited
+                .range((file, 0)..=(file, usize::MAX))
+                .map(|&(_, line)| line)
+                .collect();
+            text.push_str(&format!("  File {file} cited lines: {lines:?}\n"));
+        }
+        docs.check_outputs()?;
+        crate::output::publish(text.into_bytes(), ())?;
+        Ok(())
+    }
+}
+
 impl Chat {
     pub(crate) fn sources(&self) -> &[PathBuf] {
         &self.file
@@ -236,6 +288,7 @@ impl Chat {
                     self.file.len()
                 ));
             }
+            let mut summary = DocumentSummary::default();
             for question in questions(&rt, interactive) {
                 let question = question?;
                 docs.check_outputs()?;
@@ -266,7 +319,13 @@ impl Chat {
                     self.query(prompt.into())?,
                     selection.as_deref(),
                     ledger,
-                    |answer, ledger| display_documents(answer, ledger, json, selection.as_deref()),
+                    |answer, ledger| {
+                        display_documents(answer, ledger, json, selection.as_deref())?;
+                        if !json {
+                            summary.record(answer);
+                        }
+                        Ok(())
+                    },
                 ) {
                     let Some(failure) = error.downcast_ref::<crate::model::TurnFailure>() else {
                         return Err(error);
@@ -280,13 +339,14 @@ impl Chat {
                     if !interactive || !io::stdout().is_terminal() {
                         return Err(format!("{failure}\n{}", usage.trim_end()).into());
                     }
+                    summary.runs.push(failure.id);
                     let message = format!(
                         "Question failed: {failure}. No automatic retry. Use /rows again to restrict the next question.\n{usage}"
                     );
                     crate::output::publish(message.into_bytes(), ())?;
                 }
             }
-            return Ok(());
+            return summary.publish(&docs, ledger);
         };
         let root = repo.canonicalize()?;
         let limit = Duration::from_secs(10);

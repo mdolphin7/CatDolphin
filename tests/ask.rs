@@ -3218,6 +3218,9 @@ fn document_chat_keeps_snapshot_and_reports_each_turn_separately() {
             assert!(text.contains("Selected rows not cited: [1]"));
             assert!(text.contains("File 2:2 | \"Birch"));
             assert_eq!(text.matches("50 reported tokens").count(), 2);
+            assert!(text.contains("Document session | 2/2 answered | 100 reported tokens | 4 calls | 0 missing usage reports"));
+            assert!(text.contains("File 1 cited lines: [1]"));
+            assert!(text.contains("File 2 cited lines: [2]"));
         }
         fs::write(root.join("notes"), "closed\r\nBirch\x1b[2J").unwrap();
     }
