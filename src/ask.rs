@@ -136,6 +136,8 @@ struct Answer {
     unreported_calls: u32,
     text: String,
     evidence: Vec<Evidence>,
+    #[serde(skip)]
+    observed_rows: Vec<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -582,6 +584,7 @@ impl Query {
                     };
                     return Ok(Some(Answer {
                         run_id: id,
+                        observed_rows: source.observed_rows(),
                         steps: step,
                         unreported_calls: session.unreported_calls(),
                         text,

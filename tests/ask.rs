@@ -3204,12 +3204,14 @@ fn document_chat_keeps_snapshot_and_reports_each_turn_separately() {
                 .collect();
             assert_eq!(rows.len(), 3);
             assert_eq!(rows[1]["matches"][0]["index"], 3);
+            assert_eq!(rows[2]["observed_rows"], json!([1, 3]));
             assert_eq!(rows[2]["uncited_rows"], json!([1]));
             assert_eq!(rows[2]["evidence"][0]["file"], 2);
             assert_eq!(rows[2]["evidence"][0]["line"], 2);
             assert_eq!(rows[2]["usage"]["calls"], 2);
         } else {
             assert!(text.contains("[3] File 2:2"));
+            assert!(text.contains("Observed rows: [1, 3] of [1, 3] selected"));
             assert!(text.contains("Selected rows not cited: [1]"));
             assert!(text.contains("File 2:2 | \"Birch"));
             assert_eq!(text.matches("50 reported tokens").count(), 2);

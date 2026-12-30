@@ -64,9 +64,13 @@ Select one to eight distinct nonblank rows of up to 512 characters each.
 The model receives the question, file line ranges and only the selected
 excerpts when it reads or searches. The next ordinary question can read all
 files again. A local search never counts as a model observation. The terminal
-lists selected rows missing from the citations. JSON adds selected_rows,
-uncited_rows and a global index per cited excerpt. Citation coverage does
-not establish that an answer is correct.
+shows which selected rows reached the model and which were not cited.
+In JSON, selected_rows records your selection. observed_rows lists the
+complete excerpts returned by read or find during this question, once each
+in selection order. Only evidence contains actual citations, each with a
+global index. uncited_rows includes both unseen rows and rows seen but not
+cited. Seeing a line does not establish that the model used it or that the
+answer is correct.
 
 ## Offline verification
 
