@@ -149,8 +149,23 @@ impl Chat {
             crate::output::warn(format!("{scope} 32 lines. /quit exits.\n"));
         }
         let mut options = LookupOptions {
-            lookup_head: Some(base),
+            lookup_head: Some(base.clone()),
             ..Default::default()
+        };
+        let recover = |error: Box<dyn std::error::Error>, ledger: &Ledger| -> Result<()> {
+            let Some(missing) = error.downcast_ref::<super::MissingCitation>() else {
+                return Err(error);
+            };
+            if !interactive || !io::stdout().is_terminal() || !super::still_current(&root, &base)? {
+                return Err(error);
+            }
+            let usage = ledger.status_for_runs(&[missing.id])?.totals;
+            let message = format!(
+                "Answer withheld. Required: {missing}.\n{}",
+                usage_line(missing.id, &usage)
+            );
+            crate::output::publish(message.into_bytes(), ())?;
+            Ok(())
         };
         let mut topic = None;
         for _ in 0..32 {
@@ -187,7 +202,8 @@ impl Chat {
                     self.query(question.into())?,
                     ledger,
                     publish,
-                )?;
+                )
+                .or_else(|error| recover(error, ledger))?;
                 continue;
             }
             let previous = topic.take();
@@ -228,7 +244,8 @@ impl Chat {
                 Focus::Question(..) => result.inferred_focus.clone(),
             };
             if let Some(query) = query {
-                answer(&root, &options, strict, query, ledger, result, publish)?;
+                answer(&root, &options, strict, query, ledger, result, publish)
+                    .or_else(|error| recover(error, ledger))?;
             } else {
                 show_trace(&root, &result, json)?;
             }
@@ -302,12 +319,16 @@ fn display(mut receipt: serde_json::Value, ledger: &Ledger, id: i64, json: bool)
             }
         }
     }
-    text.push_str(&format!(
+    text.push_str(&usage_line(id, &usage));
+    crate::output::publish(text.into_bytes(), ())?;
+    Ok(())
+}
+
+fn usage_line(id: i64, usage: &catdolphin::Totals) -> String {
+    format!(
         "Run {id} | {} reported tokens | {} calls | {} missing usage reports\n",
         usage.input + usage.output,
         usage.calls + usage.unreported_calls,
         usage.unreported_calls
-    ));
-    crate::output::publish(text.into_bytes(), ())?;
-    Ok(())
+    )
 }

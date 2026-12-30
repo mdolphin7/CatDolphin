@@ -377,7 +377,11 @@ pub(in crate::ask) fn ask_changes(
                 if rows.iter().any(|c| c.side == side && c.row.changed)
                     && !evidence.iter().any(|c| c.side == side && c.row.changed)
                 {
-                    return Err("cite a changed row from each available side".into());
+                    return Err(super::MissingCitation {
+                        id,
+                        reason: "cite a changed row from each available side",
+                    }
+                    .into());
                 }
             }
             let receipt = json!({

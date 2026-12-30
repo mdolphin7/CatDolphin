@@ -127,6 +127,47 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(len(requests), 6)
         self.assertNotIn('/trace', json.dumps(requests))
 
+    @unittest.skipUnless(os.name == 'posix', 'requires a pseudo-terminal')
+    def test_interactive_review_withholds_partial_answer_then_accepts_new_question(self):
+        import pty
+        head = self.commit()
+        requests = []
+        actions = response('unsupported') + [dict(action='read', start=1),
+                                              dict(action='answer', text='supported', lines=[1, 3])]
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+
+        def prompt():
+            data = b''
+            deadline = time.monotonic() + 8
+            while b'catd> ' not in data:
+                self.assertTrue(select.select([master], [], [], max(0, deadline - time.monotonic()))[0])
+                data += os.read(master, 4096)
+            return data
+
+        with model_server(actions, requests=requests) as port:
+            cmd = self.command(port) + ['--changes-since', self.base, '--expect-head', head]
+            with subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave) as child:
+                try:
+                    prompt()
+                    os.write(master, b'first-marker?\n')
+                    withheld = prompt()
+                    self.assertNotIn(b'unsupported', withheld)
+                    self.assertIn(b'Answer withheld', withheld)
+                    self.assertIn(b'20 reported tokens', withheld)
+                    self.assertEqual(len(requests), 2)
+                    os.write(master, b'What changed?\n')
+                    self.assertIn(b'supported', prompt())
+                    os.write(master, b'/quit\n')
+                    self.assertEqual(child.wait(timeout=5), 0)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        self.assertEqual(len(requests), 4)
+        self.assertNotIn('first-marker', json.dumps(requests[2:]))
+        self.assertEqual([r['state'] for r in self.status()['runs']], ['failed', 'succeeded'])
+
     def test_diff_preview_is_local_pinned_and_separate_from_answer_usage(self):
         self.source.write_text('def page_limit():\n    return 42\n')
         (self.repo/'noise.py').write_text('# \x1b[2J\n')
