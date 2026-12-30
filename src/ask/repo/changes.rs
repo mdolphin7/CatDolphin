@@ -244,8 +244,12 @@ fn load(root: &Path, base: &str) -> Result<(Preview, Vec<u8>)> {
         .enable_all()
         .build()?;
     let report = rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(10), preview(root, base)).await
-    })??;
+        tokio::select! {
+            biased;
+            signal = tokio::signal::ctrl_c() => { signal?; Err("interrupted".into()) },
+            result = tokio::time::timeout(Duration::from_secs(10), preview(root, base)) => result?,
+        }
+    })?;
     let mut data = serde_json::to_vec(&report)?;
     data.push(b'\n');
     if data.len() > SEARCH_BYTES {
@@ -314,6 +318,7 @@ pub(in crate::ask) fn ask_changes(
     expected: &str,
     mut query: Query,
     ledger: &mut Ledger,
+    publish: impl FnOnce(serde_json::Value, &Ledger, i64) -> Result<()>,
 ) -> Result<()> {
     let (preview, _) = load(root, base)?;
     if preview.head != expected {
@@ -353,7 +358,7 @@ pub(in crate::ask) fn ask_changes(
             if !super::still_current(root, expected)? {
                 return Ok(None);
             }
-            crate::publish_json(&receipt)?;
+            publish(receipt, ledger, id)?;
             Ok(Some(()))
         });
     finish_run(ledger, id, result)?.ok_or_else(|| "interrupted".into())
