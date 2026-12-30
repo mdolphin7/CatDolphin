@@ -14,6 +14,27 @@ Each case starts a fresh CLI and ledger. Success requires a successful exit, an 
 
 The four synthetic chain tasks link a node to a cluster and then a port across 48 lines. The scorer checks the final port and its source line. It does not require a specific search strategy. These cases informed prompt tuning, so report them separately from the transfer probes.
 
+## Document questions
+
+~~~bash
+python3 -B -m evals.documents --model candidate --port 18153
+~~~
+
+This offline comparison runs one direct lookup and two questions that depend on
+three records across three synthetic 48-line documents. Each question runs once
+with full file access and once with fixed, known /rows evidence. Both runs use
+the same documents and question, fresh ledgers and the normal chat budgets.
+The selected mode assumes a reviewer already knows the row numbers. It does
+not measure the effort of discovering them.
+
+The report separates publication, exact answers after lowercasing and trimming,
+and complete citations. Each required citation must match the snapshot digest,
+file number, local line and excerpt. Selected answers must also retain the global
+row indices. The observed count measures selected rows delivered to the model.
+Only supported means both correct and completely cited. Missing usage leaves the
+token total unknown. Failed turns count toward calls and elapsed time. A zero
+process exit means the comparison ran, even if no answers passed.
+
 ## Multi-file change review
 
 Run the paired review benchmark against a trusted offline model after a release build.
