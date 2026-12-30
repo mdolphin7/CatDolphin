@@ -391,10 +391,25 @@ fn candidates_in(rows: &[Row], name: &str, file: Option<&str>) -> (Vec<Candidate
     }
     let definition = format!("def {name}(");
     let suffix = format!(" import {name}");
-    let assertions = [
-        format!("assert {name}("),
-        format!("self.assertEqual({name}("),
-    ];
+    let call_prefix = format!("{name}(");
+    let assertion = |line: &str| {
+        let line = line.trim_start();
+        if let Some(expr) = line.strip_prefix("assert ") {
+            return expr.starts_with(&call_prefix);
+        }
+        let Some(args) = line.strip_prefix("self.assertEqual(").map(str::trim_start) else {
+            return false;
+        };
+        args.starts_with(&call_prefix)
+            || args.split_once(',').is_some_and(|(expected, actual)| {
+                let literal = expected.trim_end();
+                let digits = literal.strip_prefix(['-', '+']).unwrap_or(literal);
+                !digits.is_empty()
+                    && (digits == "0" || !digits.starts_with('0'))
+                    && digits.bytes().all(|b| b.is_ascii_digit())
+                    && actual.trim_start().starts_with(&call_prefix)
+            })
+    };
     // Git groups hits by file. Only consider assertions after the import in that file.
     for group in rows.chunk_by(|a, b| a.path == b.path) {
         let test = &group[0].path;
@@ -406,12 +421,10 @@ fn candidates_in(rows: &[Row], name: &str, file: Option<&str>) -> (Vec<Candidate
             let Some(paths) = imported_paths(import, &suffix) else {
                 continue;
             };
-            let Some(call) = group.iter().find(|row| {
-                row.line > import.line
-                    && assertions
-                        .iter()
-                        .any(|start| row.excerpt.trim_start().starts_with(start))
-            }) else {
+            let Some(call) = group
+                .iter()
+                .find(|row| row.line > import.line && assertion(&row.excerpt))
+            else {
                 continue;
             };
             for row in rows.iter().filter(|r| {
@@ -744,6 +757,41 @@ mod tests {
         rows.push(row("pkg/calc.py", 7, "def bill_total(x):"));
         assert_eq!(candidates(&rows, "bill_total").0.len(), 2);
         assert!(candidates(&rows, "bill_total(").0.is_empty());
+    }
+
+    #[test]
+    fn integer_first_assertions_preserve_ambiguity_and_require_a_direct_second_argument() {
+        let mut rows = vec![
+            row("calc.py", 1, "def total(x):"),
+            row("test_a.py", 1, "from calc import total"),
+            row("test_a.py", 2, "self.assertEqual(total(1), 0)"),
+            row("test_b.py", 1, "from calc import total"),
+        ];
+        for text in [
+            "self.assertEqual(0, total(1))",
+            "  self.assertEqual( -12 ,total(2))",
+            "self.assertEqual(+3, total(4))",
+        ] {
+            rows.push(row("test_b.py", 4, text));
+            let (links, truncated) = candidates(&rows, "total");
+            assert!(!truncated);
+            assert_eq!(links.len(), 2);
+            assert_eq!(links[1].assertion_line, 4);
+            rows.pop();
+        }
+        for text in [
+            "self.assertEqual(1, 1, total(2))",
+            "self.assertEqual(0, wrap(total(2)))",
+            "self.assertEqual(0, total_more(1))",
+            "self.assertEqual(-, total(2))",
+            "self.assertEqual(01, total(2))",
+            "self.assertEqual(other(0, total(2)), 3)",
+            "# self.assertEqual(0, total(2))",
+        ] {
+            rows.push(row("test_b.py", 4, text));
+            assert_eq!(candidates(&rows, "total").0.len(), 1);
+            rows.pop();
+        }
     }
 
     #[test]
