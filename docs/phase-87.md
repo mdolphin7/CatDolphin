@@ -135,6 +135,21 @@ comparison because a valid citation can accompany an incorrect value.
 Coverage counts still refer to the full preview. Do not rely on a subset
 for a complete review.
 
+For an ordered value check, list the evidence numbers in the desired order
+and ask for comma-separated unsigned decimal integers. When every selected
+row is a changed assignment cited exactly once, CatDolphin compares the
+answer with the literals in **selection order**, regardless of citation order.
+For example, if rows 2 and 4 contain LIMIT = 18 and LIMIT = 27, the answer
+27, 18 to /rows 2,4 triggers a warning. The original answer stays visible.
+
+The check accepts simple uppercase Python assignments and JavaScript or
+TypeScript export const assignments, with one canonical decimal per row
+below 2^53. JSON adds selected_literal_order with matches or differs. An
+absent field means the comparison was unavailable. This checks the text of
+individual lines only. It cannot establish runtime values, units, intended
+ordering or whether the answer addresses the question. It makes no model
+request and does not change the run outcome.
+
 To inspect a related setting outside the diff, type /lookup MAX_WAIT in
 change review. This explicitly searches eligible committed source at the
 pinned HEAD, including unchanged files. Use it only if matching source
