@@ -222,6 +222,20 @@ fn literal_match(text: &str, evidence: &[Evidence]) -> Result<&'static str> {
     Ok("literal_match")
 }
 
+struct DocumentBatch {
+    id: i64,
+    interrupt: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl DocumentBatch {
+    fn check(&self) -> Result<()> {
+        if self.interrupt.is_finished() {
+            return Err("extraction batch interrupted".into());
+        }
+        Ok(())
+    }
+}
+
 struct Documents<'a> {
     paths: &'a [PathBuf],
     files: Vec<Snapshot>,
@@ -254,6 +268,7 @@ impl<'a> Documents<'a> {
         mut query: Query,
         selection: Option<&[usize]>,
         extract: bool,
+        batch: Option<&DocumentBatch>,
         ledger: &mut Ledger,
         publish: impl FnOnce(&Answer, &Ledger) -> Result<()>,
     ) -> Result<()> {
@@ -278,8 +293,14 @@ impl<'a> Documents<'a> {
             return Err("choose nonblank document rows of at most 512 characters".into());
         }
         query.question = format!("{ranges}Use global line numbers.\n{}", query.question);
-        let id = ledger.start("across", None)?;
-        let result = query.solve(ledger, id, source, 512).and_then(|answer| {
+        let id = ledger.start("across", batch.map(|b| b.id))?;
+        let solved = query.solve_checked(ledger, id, source, 512, async || {
+            if let Some(batch) = batch {
+                batch.check()?;
+            }
+            Ok(())
+        });
+        let result = solved.and_then(|answer| {
             let Some(mut answer) = answer else {
                 return Ok(None);
             };
@@ -393,6 +414,7 @@ impl Ask {
                 self.query,
                 None,
                 false,
+                None,
                 ledger,
                 |answer, _| crate::publish_json(answer),
             );

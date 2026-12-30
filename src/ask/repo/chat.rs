@@ -22,6 +22,9 @@ pub(crate) struct Chat {
     /// Require one selected document row per question and a literal answer from it.
     #[arg(long, requires = "file", conflicts_with = "repo")]
     extract: bool,
+    /// Read exactly 2-8 extraction questions from piped stdin and deliver one JSON report.
+    #[arg(long, requires = "extract", conflicts_with = "repo", value_parser = clap::value_parser!(u8).range(2..=8))]
+    batch: Option<u8>,
     /// Review only changes from this full base commit. Preview both IDs with catd changes first.
     #[arg(long, requires = "expect_head")]
     changes_since: Option<String>,
@@ -36,18 +39,31 @@ pub(crate) struct Chat {
 }
 
 // A blocking stdin read must not hold up runtime shutdown on Ctrl+C.
-async fn read_line() -> Result<String> {
+async fn read_line() -> Result<Option<String>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new().spawn(move || {
         let mut line = String::new();
         let read = io::stdin().lock().take(4098).read_line(&mut line);
         let _ = tx.send(read.map(|_| line));
     })?;
-    tokio::select! {
+    let mut line = tokio::select! {
         biased;
-        signal = tokio::signal::ctrl_c() => {signal?; Err("interrupted".into())},
-        line = rx => Ok(line??),
+        signal = tokio::signal::ctrl_c() => {signal?; return Err("interrupted".into())},
+        line = rx => line??,
+    };
+    if line.is_empty() {
+        return Ok(None);
     }
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    if line.len() > 4096 || line.chars().any(char::is_control) {
+        return Err("expected one question of at most 4096 bytes".into());
+    }
+    Ok(Some(line))
 }
 
 fn select(question: &str) -> Result<Focus<'_>> {
@@ -108,22 +124,10 @@ fn questions(
             if interactive {
                 crate::output::warn("catd> ".into());
             }
-            let mut line = match rt.block_on(read_line()) {
+            let line = match rt.block_on(read_line()).transpose()? {
                 Ok(line) => line,
                 Err(err) => return Some(Err(err)),
             };
-            if line.is_empty() {
-                return None;
-            }
-            if line.ends_with('\n') {
-                line.pop();
-                if line.ends_with('\r') {
-                    line.pop();
-                }
-            }
-            if line.len() > 4096 || line.chars().any(char::is_control) {
-                return Some(Err("expected one question of at most 4096 bytes".into()));
-            }
             (line.trim() != "/quit").then_some(Ok(line))
         })
         .filter(|item| !matches!(item, Ok(line) if line.trim().is_empty()))
@@ -137,14 +141,8 @@ fn selected_question(rest: &str) -> Result<(&str, &str)> {
     Ok((numbers, prompt))
 }
 
-fn display_documents(
-    answer: &Answer,
-    ledger: &Ledger,
-    json: bool,
-    selection: Option<&[usize]>,
-) -> Result<()> {
-    let usage = ledger.status_for_runs(&[answer.run_id])?.totals;
-    let uncited: Vec<_> = selection
+fn uncited_rows(answer: &Answer, selection: Option<&[usize]>) -> Vec<usize> {
+    selection
         .unwrap_or_default()
         .iter()
         .copied()
@@ -154,14 +152,28 @@ fn display_documents(
                 .iter()
                 .any(|e| e.origin.as_ref().and_then(|o| o.index) == Some(*index))
         })
-        .collect();
+        .collect()
+}
+
+fn document_receipt(answer: &Answer, selection: Option<&[usize]>) -> Result<serde_json::Value> {
+    let mut receipt = serde_json::to_value(answer)?;
+    if let Some(rows) = selection {
+        receipt["selected_rows"] = serde_json::to_value(rows)?;
+        receipt["observed_rows"] = serde_json::to_value(&answer.observed_rows)?;
+        receipt["uncited_rows"] = serde_json::to_value(uncited_rows(answer, selection))?;
+    }
+    Ok(receipt)
+}
+
+fn display_documents(
+    answer: &Answer,
+    ledger: &Ledger,
+    json: bool,
+    selection: Option<&[usize]>,
+) -> Result<()> {
+    let usage = ledger.status_for_runs(&[answer.run_id])?.totals;
     if json {
-        let mut receipt = serde_json::to_value(answer)?;
-        if let Some(rows) = selection {
-            receipt["selected_rows"] = serde_json::to_value(rows)?;
-            receipt["observed_rows"] = serde_json::to_value(&answer.observed_rows)?;
-            receipt["uncited_rows"] = serde_json::to_value(&uncited)?;
-        }
+        let mut receipt = document_receipt(answer, selection)?;
         receipt["usage"] = serde_json::to_value(usage)?;
         return crate::publish_json(&receipt);
     }
@@ -183,6 +195,7 @@ fn display_documents(
             answer.observed_rows
         ));
     }
+    let uncited = uncited_rows(answer, selection);
     if !uncited.is_empty() {
         text.push_str(&format!("Selected rows not cited: {uncited:?}\n"));
     }
@@ -278,9 +291,96 @@ impl Chat {
         Ok(query)
     }
 
+    async fn read_batch(&self, docs: &Documents<'_>, count: u8) -> Result<Vec<(usize, Query)>> {
+        let mut plan = Vec::new();
+        for _ in 0..count {
+            let line = read_line().await?.ok_or("incomplete extraction batch")?;
+            let rest = line
+                .trim()
+                .strip_prefix("/rows ")
+                .ok_or("expected /rows NUMBER QUESTION for every batch entry")?;
+            let (numbers, prompt) = selected_question(rest.trim_start())?;
+            plan.push((docs.extraction_index(numbers)?, self.query(prompt.into())?));
+        }
+        if read_line().await?.is_some() {
+            return Err("extra input after extraction batch".into());
+        }
+        Ok(plan)
+    }
+
+    fn extract_batch(&self, ledger: &mut Ledger, count: u8) -> Result<()> {
+        use catdolphin::Outcome;
+        use serde_json::json;
+        if io::stdin().is_terminal() || !self.extract || self.repo.is_some() {
+            return Err("supply an explicit extraction batch on piped stdin".into());
+        }
+        let docs = Documents::open(&self.file)?;
+        // Keep cancellation observable between independent turns and during delivery.
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()?;
+        let interrupt = rt.spawn(tokio::signal::ctrl_c());
+        let plan = rt.block_on(async {
+            timeout(Duration::from_secs(10), self.read_batch(&docs, count)).await
+        })??;
+        docs.check_outputs()?;
+        let id = ledger.start("extraction_batch", None)?;
+        let batch = crate::ask::DocumentBatch { id, interrupt };
+        let result: Result<()> = (|| {
+            let mut answers = Vec::new();
+            let mut ids = Vec::new();
+            for (index, query) in plan {
+                batch.check()?;
+                docs.check_outputs()?;
+                docs.ask(
+                    query,
+                    Some(&[index]),
+                    true,
+                    Some(&batch),
+                    ledger,
+                    |answer, _| {
+                        ids.push(answer.run_id);
+                        answers.push(document_receipt(answer, Some(&[index]))?);
+                        Ok(())
+                    },
+                )?;
+            }
+            let status = ledger.status_for_runs(&ids)?;
+            if status.runs.len() != usize::from(count) || !status.runs.iter().map(|r| r.id).eq(ids)
+            {
+                return Err("incomplete extraction batch".into());
+            }
+            for (answer, run) in answers.iter_mut().zip(status.runs) {
+                if run.parent != Some(id) || run.state != "succeeded" {
+                    return Err("inconsistent extraction batch".into());
+                }
+                answer["usage"] = json!(run.usage);
+            }
+            let report = json!({"run_id":id,"answers":answers,"usage":status.totals});
+            docs.check_outputs()?;
+            batch.check()?;
+            crate::publish_json(&report)
+        })();
+        let outcome = if result.is_ok() {
+            Outcome::Succeeded
+        } else {
+            Outcome::Failed
+        };
+        if ledger.finish_cancellable(id, outcome, || batch.interrupt.is_finished())?
+            == Outcome::Cancelled
+        {
+            return Err("extraction batch interrupted".into());
+        }
+        result
+    }
+
     pub(crate) fn execute(self, ledger: &mut Ledger, json: bool) -> Result<()> {
         if !crate::model::valid_name(&self.model) {
             return Err("invalid model name".into());
+        }
+        if let Some(count) = self.batch {
+            return self.extract_batch(ledger, count);
         }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -330,6 +430,7 @@ impl Chat {
                     self.query(prompt.into())?,
                     selection.as_deref(),
                     self.extract,
+                    None,
                     ledger,
                     |answer, ledger| {
                         display_documents(answer, ledger, json, selection.as_deref())?;
