@@ -3142,3 +3142,74 @@ fn chat_handles_literal_inferred_and_explicit_questions_without_history() {
     }
     assert_eq!(Ledger::open(db).unwrap().status().unwrap().runs.len(), 5);
 }
+
+#[test]
+fn document_chat_keeps_snapshot_and_reports_each_turn_separately() {
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("alert"), "active route").unwrap();
+    fs::write(root.join("notes"), "closed\r\nBirch\x1b[2J").unwrap();
+    for json in [false, true] {
+        let read = reply(json!({"action":"read","start":1}));
+        let (port, server) = serve(
+            vec![
+                read.clone(),
+                reply(json!({"action":"answer","text":"first answer","lines":[1]})),
+                read,
+                reply(json!({"action":"answer","text":"Birch","lines":[3]})),
+            ],
+            root.join("notes"),
+            Some("changed"),
+        );
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_catd"));
+        cmd.current_dir(root).env("CATD_DB", root.join("db")).args([
+            "chat",
+            "--file",
+            "alert",
+            "--file",
+            "notes",
+            "--model",
+            "mock",
+            "--port",
+            &port.to_string(),
+        ]);
+        if json {
+            cmd.arg("--json");
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"marker?\r\n\nOwner?\n/quit\nignored\n")
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let requests = server.join().unwrap();
+        let second = serde_json::to_string(&requests[2..]).unwrap();
+        for marker in ["marker?", "first answer", "changed"] {
+            assert!(!second.contains(marker));
+        }
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(!text.contains('\x1b'));
+        if json {
+            let rows: Vec<Value> = text
+                .lines()
+                .map(|s| serde_json::from_str(s).unwrap())
+                .collect();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[1]["evidence"][0]["file"], 2);
+            assert_eq!(rows[1]["evidence"][0]["line"], 2);
+            assert_eq!(rows[1]["usage"]["calls"], 2);
+        } else {
+            assert!(text.contains("File 2:2 | \"Birch"));
+            assert_eq!(text.matches("50 reported tokens").count(), 2);
+        }
+        fs::write(root.join("notes"), "closed\r\nBirch\x1b[2J").unwrap();
+    }
+}

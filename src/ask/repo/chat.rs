@@ -2,6 +2,7 @@
 use super::{
     Focus, Language, Ledger, Lookup, LookupOptions, Query, Result, answer, focus, head, search,
 };
+use crate::ask::{Answer, Documents, snapshot};
 use std::{
     io::{self, BufRead, IsTerminal, Read},
     num::NonZeroU16,
@@ -13,8 +14,11 @@ use tokio::time::timeout;
 #[derive(clap::Args)]
 pub(crate) struct Chat {
     /// Trusted synthetic Git root. Only committed source is searched.
-    #[arg(long)]
-    repo: PathBuf,
+    #[arg(long, required_unless_present = "file", conflicts_with = "file")]
+    repo: Option<PathBuf>,
+    /// Repeat for two to four UTF-8 documents captured once per session.
+    #[arg(long, required_unless_present = "repo", conflicts_with_all = ["changes_since", "expect_head"])]
+    file: Vec<PathBuf>,
     /// Review only changes from this full base commit. Preview both IDs with catd changes first.
     #[arg(long, requires = "expect_head")]
     changes_since: Option<String>,
@@ -92,7 +96,70 @@ fn turn<'a>(
     ))
 }
 
+fn questions(
+    rt: &tokio::runtime::Runtime,
+    interactive: bool,
+) -> impl Iterator<Item = Result<String>> {
+    (0..32)
+        .map_while(move |_| {
+            if interactive {
+                crate::output::warn("catd> ".into());
+            }
+            let mut line = match rt.block_on(read_line()) {
+                Ok(line) => line,
+                Err(err) => return Some(Err(err)),
+            };
+            if line.is_empty() {
+                return None;
+            }
+            if line.ends_with('\n') {
+                line.pop();
+                if line.ends_with('\r') {
+                    line.pop();
+                }
+            }
+            if line.len() > 4096 || line.chars().any(char::is_control) {
+                return Some(Err("expected one question of at most 4096 bytes".into()));
+            }
+            (line.trim() != "/quit").then_some(Ok(line))
+        })
+        .filter(|item| !matches!(item, Ok(line) if line.trim().is_empty()))
+}
+
+fn display_documents(answer: &Answer, ledger: &Ledger, json: bool) -> Result<()> {
+    let usage = ledger.status_for_runs(&[answer.run_id])?.totals;
+    if json {
+        let mut receipt = serde_json::to_value(answer)?;
+        receipt["usage"] = serde_json::to_value(usage)?;
+        return crate::publish_json(&receipt);
+    }
+    let mut text = format!("{}\n", answer.text.escape_debug());
+    for item in &answer.evidence {
+        let origin = item.origin.as_ref().ok_or("missing file number")?;
+        text.push_str(&format!(
+            "  File {}:{} | {:?}\n",
+            origin.file, item.line, item.excerpt
+        ));
+    }
+    text.push_str(&crate::output::usage_line(answer.run_id, &usage));
+    crate::output::publish(text.into_bytes(), ())?;
+    Ok(())
+}
+
 impl Chat {
+    pub(crate) fn sources(&self) -> &[PathBuf] {
+        &self.file
+    }
+
+    pub(crate) fn check_outputs(&self) -> Result<()> {
+        if self.repo.is_none() && !(2..=4).contains(&self.file.len()) {
+            return Err("provide two to four --file arguments for document chat".into());
+        }
+        self.file
+            .iter()
+            .try_for_each(|path| snapshot::check_path(path))
+    }
+
     fn query(&self, question: String) -> Result<Query> {
         let query = Query {
             question,
@@ -115,10 +182,31 @@ impl Chat {
         if !crate::model::valid_name(&self.model) {
             return Err("invalid model name".into());
         }
-        let root = self.repo.canonicalize()?;
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
+        let interactive = !json && io::stdin().is_terminal();
+        let Some(repo) = &self.repo else {
+            let docs = Documents::open(&self.file)?;
+            if interactive {
+                crate::output::warn(format!(
+                    "{} file snapshots in argument order. Independent questions only. 32 lines. /quit exits.\n",
+                    self.file.len()
+                ));
+            }
+            for question in questions(&rt, interactive) {
+                let question = question?;
+                if question.trim_start().starts_with('/') {
+                    return Err("document chat accepts questions or /quit".into());
+                }
+                docs.check_outputs()?;
+                docs.ask(self.query(question)?, ledger, |answer, ledger| {
+                    display_documents(answer, ledger, json)
+                })?;
+            }
+            return Ok(());
+        };
+        let root = repo.canonicalize()?;
         let limit = Duration::from_secs(10);
         let base = rt.block_on(async { timeout(limit, head(&root)).await })??;
         let review = match (&self.changes_since, &self.expect_head) {
@@ -136,7 +224,6 @@ impl Chat {
             }
             _ => return Err("expected both reviewed commits and a matching HEAD".into()),
         };
-        let interactive = !json && io::stdin().is_terminal();
         if interactive {
             let scope = match review {
                 Some((from, to)) => {
@@ -170,24 +257,9 @@ impl Chat {
             Ok(())
         };
         let mut topic = None;
-        for _ in 0..32 {
-            if interactive {
-                crate::output::warn("catd> ".into());
-            }
-            let line = rt.block_on(read_line())?;
-            let question = line
-                .strip_suffix("\r\n")
-                .or_else(|| line.strip_suffix('\n'))
-                .unwrap_or(&line);
-            if question.len() > 4096 || question.chars().any(char::is_control) {
-                return Err("expected one question of at most 4096 bytes".into());
-            }
-            if line.is_empty() || question.trim() == "/quit" {
-                break;
-            }
-            if question.trim().is_empty() {
-                continue;
-            }
+        for line in questions(&rt, interactive) {
+            let line = line?;
+            let question = line.as_str();
             let publish = |receipt, ledger: &Ledger, id| display(receipt, ledger, id, json, "");
             if let Some((from, to)) = review {
                 if let Some(numbers) = question.trim().strip_prefix("/keys ") {

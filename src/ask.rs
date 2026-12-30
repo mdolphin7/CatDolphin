@@ -12,7 +12,7 @@ use clap::Args;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use snapshot::Snapshot;
-pub(crate) use snapshot::{SourceOnStderr, diagnostics_allowed, help_allowed};
+pub(crate) use snapshot::{SourceOnStderr, check_ledger, diagnostics_allowed, help_allowed};
 use source::{Evidence, Page, Source};
 use std::{
     io::Write,
@@ -144,15 +144,75 @@ struct Answer {
     verification: Option<&'static str>,
 }
 
+struct Documents<'a> {
+    paths: &'a [PathBuf],
+    files: Vec<Snapshot>,
+    hashes: Vec<String>,
+}
+
+impl<'a> Documents<'a> {
+    fn open(paths: &'a [PathBuf]) -> Result<Self> {
+        let files = paths
+            .iter()
+            .map(|p| Snapshot::open(p, false))
+            .collect::<Result<Vec<_>>>()?;
+        let hashes = files.iter().map(Snapshot::digest).collect();
+        Ok(Self {
+            paths,
+            files,
+            hashes,
+        })
+    }
+
+    fn check_outputs(&self) -> Result<()> {
+        self.paths.iter().try_for_each(|p| snapshot::check_path(p))
+    }
+
+    fn ask(
+        &self,
+        mut query: Query,
+        ledger: &mut Ledger,
+        publish: impl FnOnce(&Answer, &Ledger) -> Result<()>,
+    ) -> Result<()> {
+        // Split each snapshot independently, including final lines without a newline.
+        let mut source = Source::new("", false);
+        let mut starts = Vec::new();
+        let mut ranges = String::new();
+        for (i, file) in self.files.iter().enumerate() {
+            let start = source.line_count() + 1;
+            starts.push(start);
+            source.append(&file.data);
+            ranges.push_str(&format!(
+                "File {} uses lines {start}–{}. ",
+                i + 1,
+                source.line_count()
+            ));
+        }
+        query.question = format!("{ranges}Use global line numbers.\n{}", query.question);
+        let id = ledger.start("across", None)?;
+        let result = query.solve(ledger, id, source, 512).and_then(|answer| {
+            let Some(mut answer) = answer else {
+                return Ok(None);
+            };
+            for item in &mut answer.evidence {
+                let file = starts.partition_point(|start| *start <= item.line);
+                item.line -= starts[file - 1] - 1;
+                item.origin = Some(source::Origin {
+                    file,
+                    source_sha256: self.hashes[file - 1].clone(),
+                });
+            }
+            self.check_outputs()?;
+            publish(&answer, ledger)?;
+            Ok(Some(()))
+        });
+        finish_run(ledger, id, result)?.ok_or_else(|| "interrupted".into())
+    }
+}
+
 impl Ask {
     pub fn sources(&self) -> &[PathBuf] {
         &self.file
-    }
-
-    pub fn check_ledger(&self, db: &std::path::Path) -> Result<()> {
-        self.file
-            .iter()
-            .try_for_each(|path| snapshot::check_ledger(path, db))
     }
 
     pub fn check_outputs(&self) -> Result<()> {
@@ -170,51 +230,6 @@ impl Ask {
         self.file
             .iter()
             .try_for_each(|path| snapshot::check_path(path))
-    }
-
-    fn across(mut self, ledger: &mut Ledger) -> Result<()> {
-        let files = self
-            .file
-            .iter()
-            .map(|path| Snapshot::open(path, false))
-            .collect::<Result<Vec<_>>>()?;
-        // Split each snapshot independently, including final lines without a newline.
-        let mut source = Source::new("", false);
-        let mut starts = Vec::new();
-        let mut ranges = String::new();
-        for (i, file) in files.iter().enumerate() {
-            let start = source.line_count() + 1;
-            starts.push(start);
-            source.append(&file.data);
-            ranges.push_str(&format!(
-                "File {} uses lines {start}–{}. ",
-                i + 1,
-                source.line_count()
-            ));
-        }
-        self.query.question = format!("{ranges}Use global line numbers.\n{}", self.query.question);
-        let id = ledger.start("across", None)?;
-        let result = self
-            .query
-            .solve(ledger, id, source, 512)
-            .and_then(|answer| {
-                let Some(mut answer) = answer else {
-                    return Ok(None);
-                };
-                let hashes: Vec<_> = files.iter().map(Snapshot::digest).collect();
-                for item in &mut answer.evidence {
-                    let file = starts.partition_point(|start| *start <= item.line);
-                    item.line -= starts[file - 1] - 1;
-                    item.origin = Some(source::Origin {
-                        file,
-                        source_sha256: hashes[file - 1].clone(),
-                    });
-                }
-                self.check_outputs()?;
-                crate::publish_json(&answer)?;
-                Ok(Some(()))
-            });
-        finish_run(ledger, id, result)?.ok_or_else(|| "interrupted".into())
     }
 
     fn compare(self, ledger: &mut Ledger) -> Result<()> {
@@ -271,7 +286,8 @@ impl Ask {
             );
         }
         if self.across {
-            return self.across(ledger);
+            return Documents::open(&self.file)?
+                .ask(self.query, ledger, |answer, _| crate::publish_json(answer));
         }
         if self.query.compare {
             return self.compare(ledger);
