@@ -106,6 +106,8 @@ enum Command {
     Worker,
     /// Ask about selected files or a trusted Git snapshot with checked citations.
     Ask(ask::Ask),
+    /// Ask independent read-only questions about one pinned Git checkout.
+    Chat(ask::Chat),
     /// Preview repository evidence at HEAD. JSON only, no model or ledger.
     Locate {
         /// Literal search term, or a question with --infer-focus.
@@ -431,6 +433,7 @@ fn run(cli: Cli) -> CliResult<()> {
                 serde_json::to_value(history.summary(&ledger)?)?
             }
         }
+        Command::Chat(chat) => return chat.execute(&mut ledger, cli.json),
         Command::Ask(ask) => return ask.execute(&mut ledger, cli.json),
         Command::Memory {
             action,

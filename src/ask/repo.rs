@@ -1,5 +1,7 @@
 //! Search an immutable tree. Model responses never become paths or commands.
 mod callers;
+mod chat;
+pub(crate) use chat::Chat;
 mod changes;
 mod infer;
 mod integers;
@@ -88,7 +90,7 @@ enum Language {
     Js,
 }
 
-#[derive(clap::Args)]
+#[derive(Default, clap::Args)]
 #[group(id = "lookup_options", multiple = true)]
 pub(crate) struct LookupOptions {
     /// Infer a function from adjacent words. Defaults to Python. Use =js for JavaScript and TypeScript.
@@ -563,10 +565,30 @@ pub(super) fn ask(
     literal: Option<&str>,
     options: &LookupOptions,
     require_chain_citations: bool,
-    mut query: Query,
+    query: Query,
     ledger: &mut Ledger,
 ) -> Result<()> {
-    let mut result = lookup(root, literal, &query.question, options, None)?;
+    let result = lookup(root, literal, &query.question, options, None)?;
+    answer(
+        root,
+        options,
+        require_chain_citations,
+        query,
+        ledger,
+        result,
+        |receipt, _, _| crate::publish_json(&receipt),
+    )
+}
+
+fn answer(
+    root: &Path,
+    options: &LookupOptions,
+    require_chain_citations: bool,
+    mut query: Query,
+    ledger: &mut Ledger,
+    mut result: Lookup,
+    publish: impl FnOnce(serde_json::Value, &Ledger, i64) -> Result<()>,
+) -> Result<()> {
     let required = if require_chain_citations {
         Some(
             result
@@ -635,7 +657,7 @@ pub(super) fn ask(
             {
                 return Ok(None);
             }
-            crate::publish_json(&receipt)?;
+            publish(receipt, ledger, id)?;
             Ok(Some(()))
         });
     finish_run(ledger, id, result)?.ok_or_else(|| "interrupted".into())

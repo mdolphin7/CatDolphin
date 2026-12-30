@@ -25,6 +25,16 @@ cargo build --release --locked
 export PATH="$PWD/target/release:$PATH"
 ```
 
+## Ask questions in a terminal
+
+Select a trusted synthetic Git checkout and a trusted offline model once.
+The [read-only session](docs/phase-87.md) pins HEAD, shows cited locations
+and usage for each question, and keeps turns independent. Type /quit to exit.
+
+~~~bash
+catd chat --repo ./fixture --model candidate --port 18153
+~~~
+
 ## Try a live repair
 
 With an existing trusted offline model and a working [sandbox](docs/repair.md), replace the alias and port below. The [trial](docs/phase-54.md) creates a disposable project, repairs two functions and checks them together.
