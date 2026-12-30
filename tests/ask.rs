@@ -3445,11 +3445,15 @@ fn document_batch_checks_all_rows_before_spending_and_delivers_once() {
     assert!(Ledger::open(&db).unwrap().status().unwrap().runs.is_empty());
     for (attempt, value) in ["invented", "Maple"].into_iter().enumerate() {
         let read = reply(json!({"action":"read","start":1}));
+        let mut missing: Value = serde_json::from_str(&read).unwrap();
+        missing.as_object_mut().unwrap().remove("usage");
+        let mut zero: Value = serde_json::from_str(&read).unwrap();
+        zero["usage"] = json!({"prompt_tokens":0,"completion_tokens":0});
         let (port, server) = serve(
             vec![
-                read.clone(),
+                missing.to_string(),
                 reply(json!({"action":"answer","text":"Birch","lines":[1]})),
-                read,
+                zero.to_string(),
                 reply(json!({"action":"answer","text":value,"lines":[3]})),
             ],
             root.join("b"),
@@ -3476,7 +3480,9 @@ fn document_batch_checks_all_rows_before_spending_and_delivers_once() {
         assert_eq!(first.parent, Some(parent.id));
         assert_eq!(last.parent, Some(parent.id));
         assert_eq!(parent.usage.calls, 0);
-        assert_eq!(first.usage.calls + last.usage.calls, 4);
+        assert_eq!(parent.usage.unreported_calls, 0);
+        assert_eq!((first.usage.calls, first.usage.unreported_calls), (1, 1));
+        assert_eq!((last.usage.calls, last.usage.unreported_calls), (2, 0));
         if attempt == 0 {
             assert!(!out.status.success() && out.stdout.is_empty());
             assert_eq!(parent.state, "failed");
@@ -3486,7 +3492,24 @@ fn document_batch_checks_all_rows_before_spending_and_delivers_once() {
             assert_eq!(parent.state, "succeeded");
             let report: Value = serde_json::from_slice(&out.stdout).unwrap();
             assert_eq!(report["run_id"], parent.id);
-            assert_eq!(report["usage"]["calls"], 4);
+            let totals = Ledger::open(&db)
+                .unwrap()
+                .status_for_runs(&[first.id, last.id])
+                .unwrap()
+                .totals;
+            assert_eq!(
+                (
+                    totals.calls,
+                    totals.input,
+                    totals.output,
+                    totals.cached,
+                    totals.unpriced_calls
+                ),
+                (3, 42, 8, 14, 3)
+            );
+            assert_eq!(report["usage"], json!(totals));
+            assert_eq!(report["answers"][0]["usage"], json!(first.usage));
+            assert_eq!(report["answers"][1]["usage"], json!(last.usage));
             assert_eq!(report["answers"][0]["text"], "Birch");
             assert_eq!(report["answers"][1]["text"], "Maple");
             assert_eq!(report["answers"][1]["observed_rows"], json!([3]));

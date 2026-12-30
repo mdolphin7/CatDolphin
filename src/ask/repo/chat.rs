@@ -369,7 +369,11 @@ impl Chat {
             let report = json!({"run_id":id,"answers":answers,"usage":status.totals});
             docs.check_outputs()?;
             batch.check()?;
-            crate::publish_json(&report)
+            let mut bytes = serde_json::to_vec(&report)?;
+            bytes.push(b'\n');
+            let signal = batch.interrupt.abort_handle();
+            crate::output::publish_cancellable(bytes, (), move || signal.is_finished())?;
+            Ok(())
         })();
         batch.finish(ledger, result)
     }

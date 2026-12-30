@@ -5,6 +5,14 @@ use std::{
 };
 
 pub fn publish(bytes: Vec<u8>, guard: impl Send + 'static) -> io::Result<()> {
+    publish_cancellable(bytes, guard, || false)
+}
+
+pub fn publish_cancellable(
+    bytes: Vec<u8>,
+    guard: impl Send + 'static,
+    cancelled: impl Fn() -> bool + Clone + Send + 'static,
+) -> io::Result<()> {
     let budget = Duration::from_secs(3);
     #[cfg(windows)]
     {
@@ -12,10 +20,10 @@ pub fn publish(bytes: Vec<u8>, guard: impl Send + 'static) -> io::Result<()> {
         if !io::stdout().is_terminal() {
             // Avoid a buffered flush on process exit after cancelling a pipe write.
             let handle = io::stdout().as_handle().try_clone_to_owned()?;
-            return send(std::fs::File::from(handle), bytes, budget, guard);
+            return send(std::fs::File::from(handle), bytes, budget, guard, cancelled);
         }
     }
-    send(io::stdout(), bytes, budget, guard)
+    send(io::stdout(), bytes, budget, guard, cancelled)
 }
 
 pub(crate) fn usage_line(id: i64, usage: &catdolphin::Totals) -> String {
@@ -33,6 +41,7 @@ pub fn warn(message: String) {
         message.into_bytes(),
         Duration::from_millis(250),
         (),
+        || false,
     );
 }
 
@@ -46,6 +55,7 @@ fn send(
     bytes: Vec<u8>,
     budget: Duration,
     guard: impl Send + 'static,
+    cancelled: impl Fn() -> bool + Clone + Send + 'static,
 ) -> io::Result<()> {
     use rustix::io::{Errno, write};
     use std::{os::unix::thread::JoinHandleExt, thread};
@@ -95,6 +105,7 @@ fn send(
     }
     let _restore = Restore(previous);
     let deadline = Instant::now() + budget;
+    let stop_requested = cancelled.clone();
     let worker = thread::Builder::new().spawn(move || {
         let _guard = guard;
         // SAFETY: the signal mask is private to this short-lived writer thread.
@@ -109,6 +120,9 @@ fn send(
         }
         let mut remaining = bytes.as_slice();
         while !remaining.is_empty() {
+            if stop_requested() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             if Instant::now() >= deadline {
                 return Err(stalled());
             }
@@ -122,7 +136,7 @@ fn send(
         }
         Ok(())
     })?;
-    finish(worker, deadline, |worker| {
+    finish(worker, deadline, cancelled, |worker| {
         // SAFETY: the joinable thread handle remains owned during this call.
         unsafe {
             libc::pthread_kill(worker.as_pthread_t(), SIGNAL);
@@ -136,14 +150,19 @@ fn send(
     bytes: Vec<u8>,
     budget: Duration,
     guard: impl Send + 'static,
+    cancelled: impl Fn() -> bool + Clone + Send + 'static,
 ) -> io::Result<()> {
     use std::{os::windows::io::AsRawHandle, thread};
     use windows_sys::Win32::System::IO::CancelSynchronousIo;
     let deadline = Instant::now() + budget;
+    let stop_requested = cancelled.clone();
     let worker = thread::Builder::new().spawn(move || {
         let _guard = guard;
         let mut remaining = bytes.as_slice();
         while !remaining.is_empty() {
+            if stop_requested() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             if Instant::now() >= deadline {
                 return Err(stalled());
             }
@@ -155,7 +174,7 @@ fn send(
         }
         out.flush()
     })?;
-    finish(worker, deadline, |worker| {
+    finish(worker, deadline, cancelled, |worker| {
         // SAFETY: the live JoinHandle owns this thread handle.
         unsafe {
             CancelSynchronousIo(worker.as_raw_handle());
@@ -169,15 +188,17 @@ fn send(
 fn finish(
     worker: std::thread::JoinHandle<io::Result<()>>,
     deadline: Instant,
+    cancelled: impl Fn() -> bool,
     interrupt: impl Fn(&std::thread::JoinHandle<io::Result<()>>),
 ) -> io::Result<()> {
-    let stop = deadline + Duration::from_millis(100);
+    let mut stop = deadline + Duration::from_millis(100);
     let mut expired = false;
     while !worker.is_finished() {
         if Instant::now() >= stop {
             return Err(stalled());
         }
-        if Instant::now() >= deadline {
+        if cancelled() || Instant::now() >= deadline {
+            stop = stop.min(Instant::now() + Duration::from_millis(100));
             expired = true;
             interrupt(&worker);
         }
@@ -199,6 +220,7 @@ fn timeout_stops_publication_before_the_caller_resumes() {
         vec![1; 2 * 1024 * 1024],
         Duration::from_millis(100),
         (),
+        || false,
     );
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
     // The consumer resumes while this process is still alive. Only bytes
@@ -224,7 +246,7 @@ fn ignored_cancellation_does_not_block_cleanup_or_release_the_writer_lock() {
         finished.send(()).unwrap();
         Ok(())
     });
-    let error = finish(worker, Instant::now(), |_| {}).unwrap_err();
+    let error = finish(worker, Instant::now(), || false, |_| {}).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     assert!(matches!(
         source.as_file().try_lock(),

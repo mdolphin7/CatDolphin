@@ -235,18 +235,41 @@ impl DocumentBatch {
         Ok(())
     }
 
+    fn finish_child(&self, ledger: &mut Ledger, id: i64, result: Result<Option<()>>) -> Result<()> {
+        let outcome = match &result {
+            Ok(Some(())) => Outcome::Succeeded,
+            Ok(None) => Outcome::Cancelled,
+            Err(_) => Outcome::Failed,
+        };
+        // Each transaction already has a five-second busy timeout. Retry only once.
+        let mut finish = || ledger.finish_cancellable(id, outcome, || self.interrupt.is_finished());
+        let state = finish().or_else(|error| {
+            if matches!(&error, catdolphin::Error::Db(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)) {
+                finish().map_err(|retry| format!("batch {} child {id}: {error}, retry: {retry}", self.id))
+            } else {
+                Err(format!("batch {} child {id}: {error}", self.id))
+            }
+        })?;
+        if state == Outcome::Cancelled {
+            return Err("extraction batch interrupted".into());
+        }
+        result.map(|_| ())
+    }
+
     fn finish(self, ledger: &mut Ledger, result: Result<()>) -> Result<()> {
         let outcome = if result.is_ok() {
             Outcome::Succeeded
         } else {
             Outcome::Failed
         };
-        if ledger.finish_cancellable(self.id, outcome, || self.interrupt.is_finished())?
-            == Outcome::Cancelled
-        {
-            return Err("extraction batch interrupted".into());
+        match ledger.finish_cancellable(self.id, outcome, || self.interrupt.is_finished()) {
+            Ok(Outcome::Cancelled) => Err("extraction batch interrupted".into()),
+            Ok(_) => result,
+            Err(error) => {
+                let detail = result.err().map(|e| format!("{e}; ")).unwrap_or_default();
+                Err(format!("{detail}could not finish batch {}: {error}", self.id).into())
+            }
         }
-        result
     }
 }
 
@@ -282,7 +305,7 @@ impl<'a> Documents<'a> {
         mut query: Query,
         selection: Option<&[usize]>,
         extract: bool,
-        batch: Option<&mut DocumentBatch>,
+        mut batch: Option<&mut DocumentBatch>,
         ledger: &mut Ledger,
         publish: impl FnOnce(&Answer, &Ledger) -> Result<()>,
     ) -> Result<()> {
@@ -309,7 +332,7 @@ impl<'a> Documents<'a> {
         query.question = format!("{ranges}Use global line numbers.\n{}", query.question);
         let id = ledger.start("across", batch.as_ref().map(|b| b.id))?;
         // The batch listener stays armed while SQLite waits to create this child.
-        let solved = match batch {
+        let solved = match batch.as_deref_mut() {
             Some(batch) => query.solve_until(ledger, id, source, 512, async || Ok(()), async {
                 (&mut batch.interrupt).await?
             }),
@@ -345,6 +368,9 @@ impl<'a> Documents<'a> {
             publish(&answer, ledger)?;
             Ok(Some(()))
         });
+        if let Some(batch) = batch {
+            return batch.finish_child(ledger, id, result);
+        }
         finish_run(ledger, id, result)?.ok_or_else(|| "interrupted".into())
     }
 }
@@ -874,4 +900,34 @@ impl Teach {
             }
         }
     }
+}
+
+#[test]
+fn batch_retries_busy_child_finish_before_closing_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger");
+    let mut ledger = Ledger::open(&db).unwrap();
+    let id = ledger.start("extraction_batch", None).unwrap();
+    let child = ledger.start("across", Some(id)).unwrap();
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    let batch = DocumentBatch {
+        id,
+        interrupt: rt.spawn(std::future::pending()),
+    };
+    let lock = rusqlite::Connection::open(&db).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let unlock = std::thread::spawn(move || {
+        // The first transaction's busy timeout is five seconds.
+        std::thread::sleep(Duration::from_millis(5500));
+        lock.execute_batch("ROLLBACK").unwrap();
+    });
+    let result = batch.finish_child(&mut ledger, child, Err("invalid answer".into()));
+    unlock.join().unwrap();
+    assert_eq!(
+        batch.finish(&mut ledger, result).unwrap_err().to_string(),
+        "invalid answer"
+    );
+    let status = ledger.status().unwrap();
+    assert_eq!(status.active, 0);
+    assert!(status.runs.iter().all(|r| r.state == "failed"));
 }
