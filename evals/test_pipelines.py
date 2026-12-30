@@ -23,6 +23,23 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(result['reported_tokens'], 150)
 
     @unittest.skipUnless(os.getenv('CATD_REPAIR_BINARY'), 'requires CLI and sandbox')
+    def test_holdout_reference_and_conflicting_integration(self):
+        expressions = ('x // WIDTH', 'x * STRIDE', '(x + 2) % LANES', 'x + BASE',
+                       '(x + BLOCK - 1) // BLOCK', 'x + SPARE', 'x // SIZE', 'x * 3 if x * 3 < LIMIT else LIMIT')
+        edits = [dict(line=3, replacement='return ' + expr) for expr in expressions]
+        projects = dict(pipelines.HOLDOUT)
+        pair, expected = projects['pagination']
+        projects['conflict'] = pair, expected + [(0, 1)]
+        requests = []
+        with patch.object(retry, 'CLI', os.environ['CATD_REPAIR_BINARY']), model_server(
+                edits + edits[:2], requests=requests) as port:
+            report = pipelines.run(SimpleNamespace(model='fixture', port=port), projects)
+        self.assertEqual((report['delivered'], report['calls'], len(requests)), (4, 10, 10))
+        self.assertEqual(report['groups']['conflict']['integration'], 'failed')
+        for marker in ['test_pipeline', 'test_invisible', 'workflow.py', 'combined.py', 'independent/']:
+            self.assertNotIn(marker, json.dumps(requests))
+
+    @unittest.skipUnless(os.getenv('CATD_REPAIR_BINARY'), 'requires CLI and sandbox')
     def test_reference_edits_pass_each_composition_without_private_evidence(self):
         edits = [dict(line=line, replacement='return ' + expr) for line, expr in [
             (3, 'x - INCLUDED if x > INCLUDED else 0'), (3, '(x + SIZE - 1) // SIZE'),
