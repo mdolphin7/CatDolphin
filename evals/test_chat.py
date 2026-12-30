@@ -282,6 +282,40 @@ class ChatTest(unittest.TestCase):
             self.assertEqual({e['path'] for e in row['evidence']}, {'pages.py', 'zones.py'})
         self.assertEqual(self.status()['totals']['calls'], 6)
 
+    def test_review_row_selection_is_scoped_to_one_question(self):
+        self.source.write_text('def page_limit():\n    return 42\n')
+        (self.repo/'zones.py').write_text('def zone_size():\n    return 99\n')
+        head = self.commit()
+        flags = ['--changes-since', self.base, '--expect-head', head]
+        requests = []
+        read = dict(action='read', start=1)
+        answer = dict(action='answer', text='compared', lines=[2, 4])
+        actions = [dict(action='find', needle='zones.py'), read, answer, read, answer,
+                   read, dict(answer, lines=[2, 8]), read, answer]
+        with model_server(actions, requests=requests) as port:
+            cmd = self.command(port) + flags
+            for selection in ('0,4', '2,9', '1,4', '2,3', '2,2,4', '2,,4', '+2,4', '2,4 /lookup'):
+                bad = subprocess.run(cmd, input=f'/rows {selection} Compare?\n', capture_output=True, text=True, timeout=8)
+                self.assertTrue(bad.returncode and not bad.stdout)
+            self.assertFalse(requests or self.status()['runs'])
+            question = '/rows 2,4 Compare?\n'
+            data = subprocess.check_output(cmd + ['--json'], input=question+'All changes?\n', text=True, timeout=10)
+            selected, full = map(json.loads, data.splitlines())
+            self.assertEqual(selected['selected_rows'], [2, 4])
+            self.assertEqual([e['index'] for e in selected['evidence']], [2, 4])
+            self.assertNotIn('selected_rows', full)
+            self.assertNotIn('zone_size', json.dumps(requests[:3]))
+            self.assertNotIn('return 99', json.dumps(requests[:3]))
+            self.assertIn('return 99', json.dumps(requests[3:]))
+            unseen = subprocess.run(cmd, input=question, capture_output=True, text=True, timeout=10)
+            self.assertTrue(unseen.returncode and not unseen.stdout)
+            self.assertIn('not observed', unseen.stderr)
+            text = subprocess.check_output(cmd, input=question, text=True, timeout=10)
+            self.assertIn('[4] after pages.py:2 | ', text)
+            self.assertIn('return 42', text)
+            self.assertNotIn('return 99', text)
+        self.assertEqual(len(requests), 9)
+
     def test_review_lookup_never_forwards_unchanged_matches(self):
         (self.repo/'client.py').write_text('MAX_WAIT = 30\n# adjacent_marker\n')
         (self.repo/'secret.py').write_text('MAX_WAIT = 999\n')

@@ -26,6 +26,7 @@ pub(super) struct Page {
 
 pub(super) struct Source<'a> {
     lines: Vec<&'a str>,
+    selected: Option<&'a [usize]>,
     seen: BTreeMap<usize, String>,
     propose: bool,
 }
@@ -33,8 +34,15 @@ impl<'a> Source<'a> {
     pub(super) fn new(data: &'a str, propose: bool) -> Self {
         Self {
             lines: data.lines().collect(),
+            selected: None,
             seen: BTreeMap::new(),
             propose,
+        }
+    }
+    pub(super) fn review(data: &'a str, selected: Option<&'a [usize]>) -> Self {
+        Self {
+            selected,
+            ..Self::new(data, false)
         }
     }
     pub(super) fn append(&mut self, data: &'a str) {
@@ -44,7 +52,7 @@ impl<'a> Source<'a> {
         self.lines.len()
     }
     pub(super) fn has_unseen(&self) -> bool {
-        self.seen.len() < self.lines.len()
+        self.seen.len() < self.selected.map_or(self.lines.len(), <[usize]>::len)
     }
 
     pub(super) fn observe(&mut self, start: usize, needle: &str) -> Result<Page> {
@@ -55,6 +63,9 @@ impl<'a> Source<'a> {
         let mut remaining = PAGE_CHARS;
         let mut next_start = None;
         for (i, line) in self.lines.iter().enumerate().skip(start - 1) {
+            if self.selected.is_some_and(|rows| !rows.contains(&(i + 1))) {
+                continue;
+            }
             let Some(offset) = line.find(needle) else {
                 continue;
             };
@@ -98,6 +109,9 @@ impl<'a> Source<'a> {
 
     // Suggest only a literal already visible on this page. Never mark its target seen.
     pub(super) fn reference(&self, page: &Page) -> Option<&str> {
+        if self.selected.is_some() {
+            return None;
+        }
         for item in &page.matches {
             if !self.complete(item) {
                 continue;
@@ -198,6 +212,21 @@ impl<'a> Source<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn review_selection_preserves_sparse_indices_for_reads_and_searches() {
+        let mut source = Source::review("hidden = 7\nx = hidden\nother\nvalue", Some(&[2, 4]));
+        let page = source.observe(1, "x =").unwrap();
+        assert_eq!(page.matches[0].line, 2);
+        assert_eq!(source.reference(&page), None);
+        assert!(source.has_unseen());
+        assert!(source.observe(1, "hidden =").unwrap().matches.is_empty());
+        assert!(source.citations(vec![4]).is_err());
+        assert_eq!(source.observe(3, "").unwrap().matches[0].line, 4);
+        assert!(!source.has_unseen());
+        assert!(source.citations(vec![1]).is_err());
+        assert!(source.citations(vec![2, 4]).is_ok());
+    }
+
     #[test]
     fn references_need_complete_evidence_and_a_unique_unseen_target() {
         for other in [
