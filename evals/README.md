@@ -14,6 +14,28 @@ Each case starts a fresh CLI and ledger. Success requires a successful exit, an 
 
 The four synthetic chain tasks link a node to a cluster and then a port across 48 lines. The scorer checks the final port and its source line. It does not require a specific search strategy. These cases informed prompt tuning, so report them separately from the transfer probes.
 
+## Multi-file change review
+
+Run the paired review benchmark against a trusted offline model after a release build.
+
+~~~bash
+python3 -B -m evals.review --model candidate --port 18153
+~~~
+
+Each disposable Python project migrates a producer, adapter and consumer to new event keys.
+One migration is compatible. The others break the adapter input or output contract.
+An unrelated metrics change separates the relevant lines across pages. Both arms use
+the same pinned commits, question and budgets with fresh ledgers. The selected arm
+supplies the six known evidence indices explicitly. This measures review with operator
+assistance. It does not measure autonomous evidence discovery.
+
+Read the JSON by expected verdict and mode. A published answer scores correct only
+for the expected label after trimming and lowercasing. Complete requires all six exact
+old and new citations. Supported requires both. Rejected answers count toward calls
+and time. Missing usage makes the token total unknown. The report omits answer text
+and source. A successful process exit means the comparison ran. Check supported for
+individual task outcomes.
+
 ## Initial measurements
 
 Apple M4 Max, llama.cpp b13678, Qwen2.5 Instruct Q4_K_M, temperature 0, seed 42, context 4096, one slot. Each result is a single pass. The five development tasks informed the prompt changes. The three additional probes were run separately. These small sets cannot establish general accuracy.
