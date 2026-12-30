@@ -3282,3 +3282,91 @@ fn incomplete_document_turn_reports_only_its_usage_and_stops() {
     assert_eq!(status.runs.len(), 1);
     assert_eq!(status.runs[0].state, "failed");
 }
+
+#[test]
+fn document_extraction_checks_each_field_before_delivery() {
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("a"), "service Birch\nnot_selected").unwrap();
+    fs::write(root.join("b"), "owner Maple").unwrap();
+    let read = reply(json!({"action":"read","start":1}));
+    let (port, server) = serve(
+        vec![
+            read.clone(),
+            reply(json!({"action":"answer","text":"Birch","lines":[1]})),
+            read,
+            reply(json!({"action":"answer","text":"Birch","lines":[3]})),
+        ],
+        root.join("b"),
+        Some("owner Birch"),
+    );
+    let run = |input: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", root.join("ledger"))
+            .args([
+                "chat",
+                "--json",
+                "--extract",
+                "--file",
+                "a",
+                "--file",
+                "b",
+                "--model",
+                "mock",
+                "--port",
+                &port.to_string(),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for bad in ["Who?\n", "/rows 1,3 Who?\n"] {
+        let out = run(bad.as_bytes());
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(
+            String::from_utf8(out.stderr)
+                .unwrap()
+                .contains("one document row")
+        );
+    }
+    let out = run(b"/rows 1 Service?\n/rows 3,1\n/rows 3 Who?\n");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("absent from the cited excerpts")
+    );
+    let rows: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["verification"], "literal_match");
+    assert_eq!(rows[0]["text"], "Birch");
+    assert_eq!(rows[1]["brief"][0]["row"]["excerpt"], "owner Maple");
+    assert_eq!(rows[1]["brief"][0]["cited_by"], json!([]));
+    assert_eq!(rows[1]["brief"][1]["cited_by"], json!([rows[0]["run_id"]]));
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        !serde_json::to_string(&requests[2..])
+            .unwrap()
+            .contains("Birch")
+    );
+    assert!(
+        !serde_json::to_string(&requests)
+            .unwrap()
+            .contains("not_selected")
+    );
+    let status = Ledger::open(root.join("ledger")).unwrap().status().unwrap();
+    assert_eq!(status.runs.len(), 2);
+    assert_eq!(status.runs[1].state, "failed");
+    assert_eq!(status.totals.calls, 4);
+}

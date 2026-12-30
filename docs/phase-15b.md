@@ -66,6 +66,41 @@ ledger runs do not count. Missing usage makes the reported token total
 incomplete. The line list includes only actual citations. It cannot verify
 that separate answers form a correct chain. JSON output remains per turn.
 
+### Extract one cited fact per question
+
+Use --extract when a report needs exact phrases from different documents.
+Choose one snapshot row for each question after inspecting the sources.
+For example, start a session with four synthetic handoff files.
+
+~~~bash
+catd chat --extract --file alerts.txt --file owners.txt --file actions.txt --file deadlines.txt --model candidate --port 18153
+~~~
+
+If the relevant global rows are 2, 5, 8 and 11, enter these lines.
+
+~~~text
+/rows 2 What is the affected service? Reply with its name only.
+/rows 5 Who is the owner? Reply with the owner name only.
+/rows 8 What is the next action? Return the exact action phrase only.
+/rows 11 What time is the update due? Return HH:MM only.
+/rows 2,5,8,11
+~~~
+
+Each question has its own budget. Only the selected row can supply evidence.
+The last line assembles a local source brief. No question is generated or
+replayed. A missing selection or multiple rows for a question stops the
+session before inference. An answer absent from its cited excerpt fails the
+run and stops the session without publishing that answer. Earlier outputs
+remain visible. Check the exit code and every field before using a report.
+JSON answers carry verification set to literal_match. This checks an exact
+substring. A partial time or the wrong name on the same line can still match.
+
+In eight synthetic handoffs Qwen3 4B Instruct returned all four expected
+phrases and citations in every split workflow. Qwen3 1.7B did so in two.
+Splitting used 14,714 tokens on 4B versus 3,936 for eight single questions.
+The extra questions accounted for the improvement. The literal check can
+withhold an unsupported answer but cannot improve a model's reasoning.
+
 ### Assemble a local handoff
 
 In document chat, type /rows with **only** the global row numbers to collect

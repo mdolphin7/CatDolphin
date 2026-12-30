@@ -19,6 +19,9 @@ pub(crate) struct Chat {
     /// Repeat for two to four UTF-8 documents captured once per session.
     #[arg(long, required_unless_present = "repo", conflicts_with_all = ["changes_since", "expect_head"])]
     file: Vec<PathBuf>,
+    /// Require one selected document row per question and a literal answer from it.
+    #[arg(long, requires = "file", conflicts_with = "repo")]
+    extract: bool,
     /// Review only changes from this full base commit. Preview both IDs with catd changes first.
     #[arg(long, requires = "expect_head")]
     changes_since: Option<String>,
@@ -326,6 +329,7 @@ impl Chat {
                 if let Err(error) = docs.ask(
                     self.query(prompt.into())?,
                     selection.as_deref(),
+                    self.extract,
                     ledger,
                     |answer, ledger| {
                         display_documents(answer, ledger, json, selection.as_deref())?;
