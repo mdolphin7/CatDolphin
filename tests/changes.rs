@@ -467,3 +467,63 @@ fn checkpoints_distinguish_current_compliance_from_sampled_history() {
     assert!(!duplicate.status.success() && duplicate.stdout.is_empty());
     assert!(!root.join("unused").exists());
 }
+
+#[test]
+fn chat_diff_is_pinned_and_local_without_a_model() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let dir = repo();
+    let root = dir.path();
+    let ledger = tempfile::tempdir().unwrap();
+    let db = ledger.path().join("ledger");
+    fs::write(root.join("old.py"), "before = 1\n").unwrap();
+    let base = commit(root);
+    fs::remove_file(root.join("old.py")).unwrap();
+    fs::write(root.join("new.py"), "after = 2\n").unwrap();
+    let head = commit(root);
+    let invoke = |json: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_catd"));
+        cmd.env("CATD_DB", &db).current_dir(root).args([
+            "chat",
+            "--repo",
+            ".",
+            "--model",
+            "fixture",
+            "--port",
+            "1",
+            "--changes-since",
+            &base,
+            "--expect-head",
+            &head,
+        ]);
+        if json {
+            cmd.arg("--json");
+        }
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"/diff\n/quit\n")
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let out = invoke(false);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("before changed old.py:1") && text.contains("after changed new.py:1"));
+    let out = invoke(true);
+    assert!(out.status.success());
+    assert_eq!(out.stdout, changes(root, &base).stdout);
+    assert!(
+        catdolphin::Ledger::open(db)
+            .unwrap()
+            .status()
+            .unwrap()
+            .runs
+            .is_empty()
+    );
+}

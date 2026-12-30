@@ -89,6 +89,55 @@ class ChatTest(unittest.TestCase):
             self.assertEqual(len(requests), 2)
             self.assertEqual(json.loads(result.stdout)['text'], '37')
 
+    def test_diff_preview_is_local_pinned_and_separate_from_answer_usage(self):
+        self.source.write_text('def page_limit():\n    return 42\n')
+        (self.repo/'noise.py').write_text('# \x1b[2J\n')
+        (self.repo/'test_private.py').write_text('private_marker = 15\n')
+        head = self.commit()
+        self.source.write_text('dirty checkout')
+        flags = ['--changes-since', self.base, '--expect-head', head]
+        requests = []
+        actions = [dict(action='read', start=1), dict(action='answer', text='compared', lines=[2, 4])]
+        with model_server(actions, requests=requests) as port:
+            cmd = self.command(port) + flags
+            text = subprocess.check_output(cmd, input='/diff\n/quit\n', text=True, timeout=8)
+            self.assertIn('before changed pages.py:2', text)
+            self.assertIn('after context pages.py:1', text)
+            self.assertIn('Omitted files: 2', text)
+            for marker in ('private_marker', 'dirty checkout', '\x1b'):
+                self.assertNotIn(marker, text)
+            self.assertFalse(self.status()['runs'] or requests)
+            data = subprocess.check_output(cmd + ['--json'], input='/diff\nWhat changed?\n', text=True, timeout=10)
+        preview, answer = map(json.loads, data.splitlines())
+        expected = subprocess.check_output(self.cli + ['changes', '--repo', self.repo, '--base', self.base], timeout=5)
+        self.assertEqual(preview, json.loads(expected))
+        self.assertEqual(answer['usage']['calls'], len(requests))
+        self.assertEqual(len(requests), 2)
+        self.assertNotIn('/diff', json.dumps(requests))
+        self.assertEqual(self.source.read_text(), 'dirty checkout')
+
+    def test_local_diff_does_not_require_model_eligible_evidence(self):
+        git(self.repo, 'restore', 'pages.py')
+        (self.repo/'test_private.py').write_text('private_marker = 1\n')
+        requests = []
+        with model_server([], requests=requests) as port:
+            for quote_heavy in (False, True):
+                if quote_heavy:
+                    (self.repo/'quoted.py').write_text('# ' + '"'*300 + '\n')
+                head = self.commit()
+                cmd = self.command(port) + ['--changes-since', self.base, '--expect-head', head]
+                preview = subprocess.check_output(self.cli + ['changes', '--repo', self.repo, '--base', self.base], timeout=6)
+                raw = subprocess.check_output(cmd + ['--json'], input=b'/diff\n/quit\n', timeout=8)
+                self.assertEqual(raw, preview)
+                self.assertEqual(json.loads(raw)['omitted'], 1)
+                self.assertEqual(len(json.loads(raw)['files']), int(quote_heavy))
+                text = subprocess.check_output(cmd, input='/diff\n/quit\n', text=True, timeout=8)
+                self.assertIn('Omitted files: 1', text)
+                self.assertNotIn('private_marker', text)
+                question = subprocess.run(cmd, input='Review this', capture_output=True, text=True, timeout=8)
+                self.assertTrue(question.returncode and not question.stdout)
+        self.assertFalse(requests or self.status()['runs'])
+
     def test_review_session_is_limited_to_two_explicit_commits(self):
         self.source.write_text('limit = 40\n')
         (self.repo/'zones.py').write_text('zone = 15\n')
