@@ -1,6 +1,7 @@
 //! A fixed-capability repair loop. Only the host creates paths and runs tests.
 mod batch;
 mod plan;
+pub(crate) use plan::list_tasks;
 mod workspace;
 use crate::{CliResult as Result, finish_run, model::Session};
 use catdolphin::{Ledger, Outcome};
@@ -204,7 +205,7 @@ impl Repair {
             return Err("invalid goal or model".into());
         }
         if self.plan_stdin {
-            let mut selected = plan::select(&self, &crate::bounded_input(65536)?)?;
+            let mut selected = plan::select(&self)?;
             if selected.len() > 1 {
                 return batch::execute(ledger, selected);
             }

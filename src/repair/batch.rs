@@ -14,20 +14,21 @@ pub(super) fn execute(ledger: &mut Ledger, mut tasks: Vec<(String, Repair)>) -> 
         let [(_, a), (_, b)] = tasks.as_mut_slice() else {
             return Err("pair verification requires exactly two reviewed tasks".into());
         };
-        // Canonicalize only the common inputs. Private suites keep their own modules.
-        a.shared_modules.sort_unstable();
-        b.shared_modules.sort_unstable();
-        if let Some(pair) = &mut a.integration {
-            pair.shared_modules.sort_unstable();
-            if pair.shared_modules != a.shared_modules || pair.shared_modules != b.shared_modules {
-                return Err("integration and both tasks require identical shared paths".into());
+        if a.integration.is_none() {
+            a.shared_modules.sort_unstable();
+            b.shared_modules.sort_unstable();
+            if a.preflight_integration {
+                return Err(
+                    "--preflight-integration requires a cross-file integration plan".into(),
+                );
+            } else if a.file != b.file
+                || a.symbol == b.symbol
+                || a.shared_modules != b.shared_modules
+            {
+                return Err(
+                    "expected distinct functions in one file with identical shared paths".into(),
+                );
             }
-        } else if a.preflight_integration {
-            return Err("--preflight-integration requires a cross-file integration plan".into());
-        } else if a.file != b.file || a.symbol == b.symbol || a.shared_modules != b.shared_modules {
-            return Err(
-                "expected distinct functions in one file with identical shared paths".into(),
-            );
         }
     }
     // A single runtime worker keeps Ctrl-C observable during blocking SQLite writes.

@@ -24,6 +24,14 @@ Replace the placeholders with the canonical absolute path and full lowercase com
 }
 ~~~
 
+Preview the task names before choosing one.
+
+~~~bash
+catd list-tasks --repo /absolute/path/to/fixture < reviewed.json
+~~~
+
+The JSON shows the current reviewed commit, names and symbols in plan order, and the two integration task names when present. A plan with an integration suite requires [both named tasks and explicit pair verification](phase-46.md). The preview checks the plan structure, repository and commit without opening a ledger, contacting a model or running tests. It does not verify file availability or authorize a repair. Supply the reviewed plan again to run a task.
+
 ~~~bash
 catd --json repair rollover --plan-stdin --repo /absolute/path/to/fixture --model candidate --port 18153 < reviewed.json
 catd --json repair steps --plan-stdin --repo /absolute/path/to/fixture --model candidate --port 18153 < reviewed.json

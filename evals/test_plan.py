@@ -48,6 +48,31 @@ class PlanTest(unittest.TestCase):
             '--model', 'fixture', '--port', str(port), *extra], input=data, capture_output=True,
             text=True, timeout=20)
 
+    def test_list_tasks_is_pinned_private_and_does_not_open_a_ledger(self):
+        cmd = self.cli + ['list-tasks', '--repo', self.root]
+
+        def listing(plan):
+            return subprocess.run(cmd, input=json.dumps(plan), text=True, capture_output=True, timeout=12)
+
+        tasks = [dict(name=t['name'], symbol=t['symbol']) for t in self.plan['tasks']]
+        for pair in (None, ['hour', 'step']):
+            if pair:
+                self.cross_file_fixture()
+            result = listing(self.plan)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), dict(base=self.plan['base'], tasks=tasks, integration=pair))
+            self.assertFalse(result.stderr)
+        first, second = self.plan['tasks']
+        for change in [dict(root=str(self.root.parent)), dict(base='0'*40), dict(tasks=[first, first]),
+                       dict(tasks=[first, dict(second, extra=True)]), dict(tasks=[first, dict(second, holdout=first['file'])]),
+                       dict(integration=dict(self.plan['integration'], tasks=['hour', 'unknown'])),
+                       dict(integration=dict(self.plan['integration'], shared_modules=['limits.py']))]:
+            result = listing(dict(self.plan, **change))
+            self.assertTrue(result.returncode and not result.stdout)
+            self.assertNotIn('private_', result.stderr)
+        self.assertFalse((self.root.parent/'ledger').exists())
+        self.assertFalse(git(self.root, 'status', '--porcelain'))
+
     def test_multiple_tasks_and_missing_usage(self):
         for name, change in [('hour', '(x + 1) % 24'), ('step', 'x + 2')]:
             action = dict(line=2, replacement='return '+change)

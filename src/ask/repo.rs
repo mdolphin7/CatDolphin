@@ -533,7 +533,7 @@ async fn check_reviewed(root: &Path, expected: &str) -> Result<()> {
     Ok(())
 }
 
-fn still_current(root: &Path, expected: &str) -> Result<bool> {
+pub(crate) fn still_current(root: &Path, expected: &str) -> Result<bool> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

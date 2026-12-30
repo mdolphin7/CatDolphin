@@ -108,6 +108,11 @@ enum Command {
     Ask(ask::Ask),
     /// Ask read-only questions about a pinned checkout. Use /follow to reuse a search term.
     Chat(ask::Chat),
+    /// List task names and symbols from a reviewed plan on stdin. JSON only, no execution.
+    ListTasks {
+        #[arg(long)]
+        repo: PathBuf,
+    },
     /// Preview repository evidence at HEAD. JSON only, no model or ledger.
     Locate {
         /// Literal search term, or a question with --infer-focus.
@@ -358,6 +363,9 @@ fn run(cli: Cli) -> CliResult<()> {
     if let Command::Changes { repo, base } = &cli.command {
         return ask::changes(repo, base);
     }
+    if let Command::ListTasks { repo } = &cli.command {
+        return repair::list_tasks(repo);
+    }
     if let Command::Locate {
         repo,
         literal,
@@ -407,6 +415,7 @@ fn run(cli: Cli) -> CliResult<()> {
     let mut ledger = Ledger::open(path)?;
     let result = match cli.command {
         Command::Worker
+        | Command::ListTasks { .. }
         | Command::Locate { .. }
         | Command::Changes { .. }
         | Command::CheckConstants { .. } => {
