@@ -468,10 +468,35 @@ fn checkpoints_distinguish_current_compliance_from_sampled_history() {
     assert!(!root.join("unused").exists());
 }
 
+fn review_chat(root: &Path, db: &Path, base: &str, head: &str, json: bool, input: &[u8]) -> Output {
+    use std::{io::Write, process::Stdio};
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_catd"));
+    cmd.env("CATD_DB", db).current_dir(root).args([
+        "chat",
+        "--repo",
+        ".",
+        "--model",
+        "fixture",
+        "--port",
+        "1",
+        "--changes-since",
+        base,
+        "--expect-head",
+        head,
+    ]);
+    if json {
+        cmd.arg("--json");
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
 #[test]
 fn chat_diff_is_pinned_and_local_without_a_model() {
-    use std::io::Write;
-    use std::process::Stdio;
     let dir = repo();
     let root = dir.path();
     let ledger = tempfile::tempdir().unwrap();
@@ -488,31 +513,7 @@ fn chat_diff_is_pinned_and_local_without_a_model() {
     fs::write(root.join("new.py"), "after = 2\n").unwrap();
     let head = commit(root);
     fs::write(root.join("client.py"), "MAX_WAIT = 7\n").unwrap();
-    let invoke = |json: bool, input: &[u8]| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_catd"));
-        cmd.env("CATD_DB", &db).current_dir(root).args([
-            "chat",
-            "--repo",
-            ".",
-            "--model",
-            "fixture",
-            "--port",
-            "1",
-            "--changes-since",
-            &base,
-            "--expect-head",
-            &head,
-        ]);
-        if json {
-            cmd.arg("--json");
-        }
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = cmd.spawn().unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
-        child.wait_with_output().unwrap()
-    };
+    let invoke = |json, input: &[u8]| review_chat(root, &db, &base, &head, json, input);
     let out = invoke(false, b"/diff\n/quit\n");
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
@@ -613,4 +614,82 @@ fn reviewed_tasks_list_and_locate_only_the_pinned_public_link() {
     assert!(run(&plan, locate).is_none());
     plan["tasks"][0]["holdout"] = json!("units.py");
     assert!(run(&plan, &[]).is_none());
+}
+
+#[test]
+fn selected_key_links_are_local_and_revision_bound() {
+    let dir = repo();
+    let root = dir.path();
+    let ledger = tempfile::tempdir().unwrap();
+    let db = ledger.path().join("ledger");
+    let snapshot = |a: &str, b: &str, c: &str, d: &str| {
+        fs::write(
+            root.join("a.py"),
+            format!("def send(x):\n    return {{'{a}': x}}\n"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("b.py"),
+            format!("def map(x):\n    return {{'{c}': x['{b}']}}\n"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("c.py"),
+            format!("def read(x):\n    return x['{d}']\n"),
+        )
+        .unwrap();
+        commit(root)
+    };
+    let base = snapshot("alpha", "alpha", "beta", "beta");
+    let head = snapshot("route", "region", "label", "name");
+    fs::write(root.join("a.py"), "dirty").unwrap();
+    let invoke = |selection: &str, json| {
+        review_chat(
+            root,
+            &db,
+            &base,
+            &head,
+            json,
+            format!("/keys {selection}\n").as_bytes(),
+        )
+    };
+    let selection = "2,4,6,8,10,12";
+    let out = invoke(selection, true);
+    assert!(out.status.success());
+    let view: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(view["base"], base);
+    assert_eq!(view["head"], head);
+    assert_eq!(view["evidence"].as_array().unwrap().len(), 6);
+    assert_eq!(
+        view["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["equal"].as_bool().unwrap())
+            .collect::<Vec<_>>(),
+        [true, true, false, false]
+    );
+    let text = String::from_utf8(invoke(selection, false).stdout).unwrap();
+    assert!(text.contains("after [4] route != [8] region"));
+    assert!(text.contains("after [8] label != [12] name"));
+    for invalid in [
+        "2,4",
+        "2,4,6,8,10",
+        "1,4,10,12",
+        "4,2,10,12",
+        "2,8,10,12",
+        "2,4,6,8",
+        "2,4,2,4",
+    ] {
+        let bad = invoke(invalid, true);
+        assert!(!bad.status.success() && bad.stdout.is_empty(), "{invalid}");
+    }
+    assert!(
+        catdolphin::Ledger::open(db)
+            .unwrap()
+            .status()
+            .unwrap()
+            .runs
+            .is_empty()
+    );
 }

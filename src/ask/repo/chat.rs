@@ -141,7 +141,7 @@ impl Chat {
             let scope = match review {
                 Some((from, to)) => {
                     format!(
-                        "Model scope: changes from {from} to {to}. Local only: /diff [SYMBOL] or /lookup SYMBOL at HEAD. Ask about selected evidence: /rows 1,2 QUESTION."
+                        "Model scope: changes from {from} to {to}. Local only: /diff [SYMBOL], /keys PAIRS or /lookup SYMBOL at HEAD. Ask about selected evidence: /rows 1,2 QUESTION."
                     )
                 }
                 None => format!(
@@ -190,6 +190,10 @@ impl Chat {
             }
             let publish = |receipt, ledger: &Ledger, id| display(receipt, ledger, id, json, "");
             if let Some((from, to)) = review {
+                if let Some(numbers) = question.trim().strip_prefix("/keys ") {
+                    super::changes::show_keys(&root, from, to, numbers.trim_start(), json)?;
+                    continue;
+                }
                 let filter = question.trim().strip_prefix("/diff ").map(str::trim_start);
                 if question.trim() == "/diff" || filter.is_some() {
                     super::changes::show_diff(&root, from, to, filter, json)?;
@@ -209,7 +213,10 @@ impl Chat {
                         (Some(numbers), prompt)
                     }
                     None if question.trim_start().starts_with('/') => {
-                        return Err("use /diff, /lookup SYMBOL, /rows 1,2 QUESTION or /quit".into());
+                        return Err(
+                            "use /diff, /keys PAIRS, /lookup SYMBOL, /rows 1,2 QUESTION or /quit"
+                                .into(),
+                        );
                     }
                     None => (None, question),
                 };
