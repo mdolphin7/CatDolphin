@@ -134,7 +134,11 @@ Missing usage counts remain explicit. Only child runs incur model usage.
 A failed extraction stops the batch without publishing earlier answers.
 The ledger retains attempted work. Always check the exit status before
 using the JSON, since interruption or output failure can occur during
-delivery. Without --batch, answers still stream one at a time.
+delivery. If the ledger remains locked after a bounded retry, discard the
+output. Once the lock clears, use catd status with the same ledger to check
+for unfinished runs. After confirming the process has exited, mark any
+unfinished children failed before marking the parent failed with catd finish.
+Without --batch, answers still stream one at a time.
 
 ### Assemble a local handoff
 

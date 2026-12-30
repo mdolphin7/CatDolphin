@@ -165,6 +165,22 @@ class ChatTest(unittest.TestCase):
                 os.close(writer)
         self.assertFalse(self.status()['runs'])
 
+    def test_document_batch_times_out_waiting_for_eof_without_a_signal(self):
+        cmd = self.cli + ['chat', '--extract', '--batch', '2', '--model', 'fixture', '--port', '1',
+                          '--file', self.source, '--file', self.repo/'zones.py']
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            try:
+                child.stdin.write(b'/rows 1 First?\n/rows 2 Second?\n')
+                child.stdin.flush()
+                # Keep stdin open until the process exits of its own accord.
+                self.assertNotEqual(child.wait(timeout=16), 0)
+                self.assertFalse(child.stdout.read())
+                self.assertIn(b'batch input timed out, close stdin', child.stderr.read())
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        self.assertFalse(self.status()['runs'])
+
     @unittest.skipUnless(os.name == 'posix', 'requires SIGINT and POSIX pipes')
     def test_document_batch_cancel_during_request_or_blocked_output(self):
         self.source.write_text('Birch')
