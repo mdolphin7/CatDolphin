@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -114,6 +116,29 @@ class ReuseTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             reuse.run(None, exact=True, fallback=True)
 
+    def test_local_probe_discards_output_if_finalization_fails(self):
+        plan = dict(root='repo', tasks=[dict(name=reuse.HELD[0][0])])
+        failed = subprocess.CompletedProcess([], 1, stdout='unusable', stderr='Discard output')
+        with patch.object(subprocess, 'run', return_value=failed):
+            with self.assertRaisesRegex(ValueError, 'did not finish'):
+                reuse.local_probe(Path('tmp'), json.dumps(plan), reuse.HELD[:1])
+
+    @unittest.skipUnless(os.getenv('CATD_REPAIR_BINARY'), 'requires CLI and sandbox')
+    def test_exact_probes_do_not_contact_a_provider(self):
+        base = reference_edits()
+        actions = base[:4] + list(edits(reuse.EXTRA)) + base[4:] * 2
+        requests = []
+        with patch.object(retry, 'CLI', os.environ['CATD_REPAIR_BINARY']), \
+                patch.object(reuse, 'model_server', side_effect=AssertionError('unexpected fixture')), \
+                model_server(actions, requests=requests) as port:
+            result = reuse.run(SimpleNamespace(model='fixture', port=port), exact=True)
+        self.assertTrue(result['complete'] and result['probe']['expected'])
+        self.assertEqual(result['probe']['model_calls'], 0)
+        self.assertEqual(result['exact']['outcomes'], ['kept'] * 6)
+        self.assertEqual((len(requests), result['model_calls'], result['reported_tokens']), (10, 10, 100))
+        self.assertNotIn('independent/', json.dumps(requests))
+        self.assertNotIn('patch', json.dumps(result))
+
     @unittest.skipUnless(os.getenv('CATD_REPAIR_BINARY'), 'requires CLI and sandbox')
     def test_exact_preserves_fourth_attempt_and_counts_hidden_conflict_as_loss(self):
         # Same public contract but one hidden exception. The probe must still pass the independent suite.
@@ -137,8 +162,9 @@ class ReuseTest(unittest.TestCase):
         self.assertEqual(trial['outcomes'], ['lost'] + ['kept'] * 5)
         self.assertEqual((trial['control_calls'], trial['trial_calls'], trial['direct_tokens']), (9, 7, 50))
         self.assertEqual((len(requests), result['model_calls'], result['reported_tokens']), (16, 16, 160))
-        probe, direct = [call.args for call in measure.call_args_list[-2:]]
-        self.assertEqual(probe[2], [c[0] for c in reuse.HELD + reuse.EXTRA])
+        self.assertEqual(result['probe']['model_calls'], 0)
+        self.assertEqual(measure.call_count, 3)
+        direct = measure.call_args.args
         self.assertEqual(direct[2:4], (['floor_fee', 'peak_fee'], 4))
         self.assertEqual(direct[4][direct[4].index('--timeout-secs') + 1], '45')
         self.assertNotIn('independent/', json.dumps(requests))

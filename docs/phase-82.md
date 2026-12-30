@@ -1,5 +1,7 @@
 # Keep the full model budget for different contracts
 
+For the current implementation see [Phase 84](phase-84.md). The simulated results below describe Phase 82.
+
 With the [offline reuse setup](phase-80.md), run this from the checkout.
 
 ~~~bash
