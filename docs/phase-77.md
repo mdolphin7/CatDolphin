@@ -37,3 +37,9 @@ These runs used seed 42 and temperature zero with no manual corrections. On two
 additional fare and inventory workflows, 4B delivered one pair with 3,267 total
 tokens and 1.7B delivered none with 2,982 tokens. The small samples do not
 predict performance on arbitrary repositories.
+
+## Choose an offline model for cross-file repairs
+
+Add --holdout to the command above to run four separate projects covering pagination, lane rotation, block allocation and discounts. Each checks 15 inputs through the private caller. Compare fully delivered pairs first, then total tokens and time per delivery. Keep these cases out of prompt tuning.
+
+In one local comparison at temperature zero and seed 42, Qwen3 4B Instruct 2507 delivered all four pairs in 9 calls and 2,087 reported tokens. Qwen3 1.7B delivered only block allocation in 20 calls and 5,756 tokens across the suite. Qwen3 0.6B proposed unchanged edits on all 32 attempts. DeepSeek R1 Distill Qwen 1.5B and 7B delivered no pairs and both had incomplete measurements. These results cover small Python return-line repairs under the stated budget. The operator still selects the model.
