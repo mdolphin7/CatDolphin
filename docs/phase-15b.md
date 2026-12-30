@@ -93,7 +93,12 @@ session before inference. An answer absent from its cited excerpt fails the
 run and stops the session without publishing that answer. Earlier outputs
 remain visible. Check the exit code and every field before using a report.
 JSON answers carry verification set to literal_match. This checks an exact
-substring. A partial time or the wrong name on the same line can still match.
+substring. For answers containing ASCII digits, extraction also rejects cuts
+inside digit runs, after a sign or decimal point before a number, and around a
+period, comma, colon, slash, hyphen or underscore between digits. For example,
+15 alone cannot match +15, and 09 cannot match 09:20. A separate occurrence
+of 15 in that row can still match. This limited text check cannot establish
+units, interpret every numeric format or distinguish two names on one line.
 
 In eight synthetic handoffs Qwen3 4B Instruct returned all four expected
 phrases and citations in every split workflow. Qwen3 1.7B did so in two.

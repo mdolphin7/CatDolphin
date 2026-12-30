@@ -3283,9 +3283,79 @@ fn incomplete_document_turn_reports_only_its_usage_and_stops() {
     assert_eq!(status.runs[0].state, "failed");
 }
 
+fn document_turn(root: &std::path::Path, port: u16, extract: bool, input: &[u8]) -> Output {
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
+        .current_dir(root)
+        .env("CATD_DB", root.join("ledger"))
+        .args([
+            "chat",
+            "--json",
+            "--file",
+            "a",
+            "--file",
+            "b",
+            "--model",
+            "mock",
+            "--port",
+            &port.to_string(),
+        ])
+        .args(extract.then_some("--extract"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn document_extraction_rejects_partial_time_but_keeps_usage() {
+    for extract in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("a"), "due 09:20").unwrap();
+        fs::write(root.join("b"), "other").unwrap();
+        let (port, server) = serve(
+            vec![
+                reply(json!({"action":"read","start":1})),
+                reply(json!({"action":"answer","text":"09","lines":[1]})),
+            ],
+            root.join("a"),
+            None,
+        );
+        let out = document_turn(root, port, extract, b"/rows 1 Due time?\n");
+        assert_eq!(server.join().unwrap().len(), 2);
+        let status = Ledger::open(root.join("ledger")).unwrap().status().unwrap();
+        assert_eq!(status.active, 0);
+        assert_eq!(status.runs.len(), 1);
+        let run = &status.runs[0];
+        assert_eq!(
+            (run.usage.calls, run.usage.input, run.usage.output),
+            (2, 42, 8)
+        );
+        if extract {
+            assert!(!out.status.success() && out.stdout.is_empty());
+            assert!(
+                String::from_utf8(out.stderr)
+                    .unwrap()
+                    .contains("splits a number")
+            );
+            assert_eq!(run.state, "failed");
+        } else {
+            assert!(out.status.success());
+            assert_eq!(
+                serde_json::from_slice::<Value>(&out.stdout).unwrap()["text"],
+                "09"
+            );
+            assert_eq!(run.state, "succeeded");
+        }
+    }
+}
+
 #[test]
 fn document_extraction_checks_each_field_before_delivery() {
-    use std::process::Stdio;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::write(root.join("a"), "service Birch\nnot_selected").unwrap();
@@ -3301,31 +3371,7 @@ fn document_extraction_checks_each_field_before_delivery() {
         root.join("b"),
         Some("owner Birch"),
     );
-    let run = |input: &[u8]| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
-            .current_dir(root)
-            .env("CATD_DB", root.join("ledger"))
-            .args([
-                "chat",
-                "--json",
-                "--extract",
-                "--file",
-                "a",
-                "--file",
-                "b",
-                "--model",
-                "mock",
-                "--port",
-                &port.to_string(),
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
-        child.wait_with_output().unwrap()
-    };
+    let run = |input: &[u8]| document_turn(root, port, true, input);
     for bad in ["Who?\n", "/rows 1,3 Who?\n"] {
         let out = run(bad.as_bytes());
         assert!(!out.status.success() && out.stdout.is_empty());
