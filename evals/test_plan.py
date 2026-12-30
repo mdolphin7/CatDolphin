@@ -164,6 +164,8 @@ class PlanTest(unittest.TestCase):
             result = json.loads(out.stdout)
             self.assertEqual(result['base'], self.plan['base'])
             self.assertEqual(result['file'], name+'.py')
+            self.assertIn('Repair succeeded | attempts: verified', out.stderr)
+            self.assertIn(f"Run {result['run_id']} | 10 reported tokens | 1 calls | 0 missing usage reports", out.stderr)
             self.assertNotIn('changed_line', result)
             self.assertEqual(result['holdout_tests'], 1)
             self.assertIn('+    return '+change, result['patch'])
@@ -171,11 +173,23 @@ class PlanTest(unittest.TestCase):
             out = self.invoke(self.plan, 'step', port)
         self.assertNotEqual(out.returncode, 0)
         self.assertIn('complete usage', out.stderr)
+        self.assertIn('Repair failed | attempts: missing_usage', out.stderr)
+        self.assertIn('0 reported tokens | 1 calls | 1 missing usage reports', out.stderr)
         self.assertFalse(out.stdout)
         status = json.loads(subprocess.check_output(self.cli+['status'], timeout=5))
         self.assertEqual(status['totals']['unreported_calls'], 1)
         self.assertEqual(status['runs'][-1]['state'], 'failed')
         self.assertFalse(git(self.root, 'status', '--porcelain'))
+
+    def test_failed_reviewed_repair_reports_only_attempt_codes_and_usage(self):
+        actions = [dict(line=2, replacement='return 0'), dict(line=2, replacement='return 0')]
+        with model_server(actions) as port:
+            out = self.invoke(self.plan, port=port)
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertIn('Repair failed | attempts: independent_failed, repeated', out.stderr)
+        self.assertIn('20 reported tokens | 2 calls | 0 missing usage reports', out.stderr)
+        for marker in ('private_', 'hour.py', 'fix hour', 'return 0'):
+            self.assertNotIn(marker, out.stderr)
 
     def test_equivalent_edit_in_an_unapproved_helper_is_rejected(self):
         for program, line in [

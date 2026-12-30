@@ -36,6 +36,8 @@ Type a listed task name such as rollover. Check the commit, definition and publi
 
 The picker uses the same bounded plan bytes for preview and repair. Prompts use the controlling terminal. Standard output carries the repair JSON. Each task gets two attempts and 45 seconds. The CLI repeats its own checks and never applies the patch to your checkout. Use CATD_DB to select a ledger. Review the plan separately before starting, including goals and private suites omitted from the preview.
 
+For a single reviewed model repair, check stderr for the run state, attempt outcomes in order, reported tokens, calls and missing usage reports. For example, independent_failed followed by repeated means a candidate failed independent checks and the model proposed the same patch again. Missing reports leave the token total incomplete. If the summary is unavailable, inspect the ledger. Only use a patch after a successful exit. Paired runs include per-task outcomes and usage in their JSON report.
+
 ### Inspect one step at a time
 
 Preview the task names before choosing one.
