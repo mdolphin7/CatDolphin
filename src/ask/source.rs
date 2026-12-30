@@ -77,6 +77,19 @@ impl<'a> Source<'a> {
             .and_then(|i| self.lines.get(i))
             .is_some_and(|line| !line.trim().is_empty() && line.chars().count() <= EXCERPT_CHARS)
     }
+    // Keep the operator's order. Only complete tool results count as observations.
+    pub(super) fn observed_rows(&self) -> Vec<usize> {
+        self.selected
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .filter(|i| {
+                self.seen
+                    .get(i)
+                    .is_some_and(|text| text == self.lines[*i - 1])
+            })
+            .collect()
+    }
     pub(super) fn has_unseen(&self) -> bool {
         self.seen.len() < self.selected.map_or(self.lines.len(), <[usize]>::len)
     }
@@ -244,11 +257,13 @@ mod tests {
         let page = source.observe(1, "x =").unwrap();
         assert_eq!(page.matches[0].line, 2);
         assert_eq!(source.reference(&page), None);
+        assert_eq!(source.observed_rows(), [2]);
         assert!(source.has_unseen());
         assert!(source.observe(1, "hidden =").unwrap().matches.is_empty());
         assert!(source.citations(vec![4]).is_err());
         assert_eq!(source.observe(3, "").unwrap().matches[0].line, 4);
         assert!(!source.has_unseen());
+        assert_eq!(source.observed_rows(), [2, 4]);
         assert!(source.citations(vec![1]).is_err());
         assert!(source.citations(vec![2, 4]).is_ok());
     }

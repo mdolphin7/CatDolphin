@@ -156,6 +156,7 @@ fn display_documents(
         let mut receipt = serde_json::to_value(answer)?;
         if let Some(rows) = selection {
             receipt["selected_rows"] = serde_json::to_value(rows)?;
+            receipt["observed_rows"] = serde_json::to_value(&answer.observed_rows)?;
             receipt["uncited_rows"] = serde_json::to_value(&uncited)?;
         }
         receipt["usage"] = serde_json::to_value(usage)?;
@@ -171,6 +172,12 @@ fn display_documents(
         text.push_str(&format!(
             "File {}:{} | {:?}\n",
             origin.file, item.line, item.excerpt
+        ));
+    }
+    if let Some(rows) = selection {
+        text.push_str(&format!(
+            "Observed rows: {:?} of {rows:?} selected\n",
+            answer.observed_rows
         ));
     }
     if !uncited.is_empty() {

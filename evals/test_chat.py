@@ -99,6 +99,8 @@ class ChatTest(unittest.TestCase):
             self.assertEqual(empty, {'matches': []})
             self.assertEqual(scoped['selected_rows'], [2, 4])
             self.assertEqual(scoped['uncited_rows'], [2])
+            self.assertEqual(scoped['observed_rows'], [2, 4])
+            self.assertNotIn('observed_rows', full)
             self.assertEqual(scoped['evidence'], [found['matches'][1]])
             self.assertNotIn('selected_rows', full)
             self.assertNotIn('index', full['evidence'][0])
@@ -111,6 +113,31 @@ class ChatTest(unittest.TestCase):
             text = subprocess.check_output(cmd, input='/rows 2,4 Owner?\n', text=True, timeout=10)
             self.assertIn('Selected rows not cited: [2]', text)
         self.assertEqual(len(requests), 9)
+
+    def test_selected_observed_and_cited_rows_stay_distinct_per_question(self):
+        self.source.write_text('alert Birch\nunused\n')
+        notes = self.repo/'notes.txt'
+        notes.write_text('Birch owner Transit\nTransit runbook')
+        requests = []
+        actions = [dict(action='read', start=1), dict(action='answer', text='first', lines=[1]),
+                   dict(action='find', needle='Transit'),
+                   dict(action='answer', text='second', lines=[3, 3])]
+        with model_server(actions, requests=requests, report_usage=False) as port:
+            cmd = self.cli + ['chat', '--model', 'fixture', '--port', str(port), '--json',
+                              '--file', self.source, '--file', notes]
+            data = '/rows 1,3,4 Initial?\n/find alert\n/rows 4,1,3 Owner?\n'
+            result = subprocess.check_output(cmd, input=data, text=True, timeout=14)
+        first, local, second = map(json.loads, result.splitlines())
+        self.assertEqual(first['observed_rows'], [1, 3, 4])
+        self.assertEqual(local['matches'][0]['index'], 1)
+        self.assertEqual(second['selected_rows'], [4, 1, 3])
+        self.assertEqual(second['observed_rows'], [4, 3])
+        self.assertEqual(second['uncited_rows'], [4, 1])
+        self.assertEqual([e['index'] for e in second['evidence']], [3, 3])
+        self.assertNotIn('alert Birch', json.dumps(requests[2:]) + json.dumps(second))
+        self.assertNotIn('Transit runbook', json.dumps(second))
+        self.assertEqual(len(requests), 4)
+        self.assertEqual(self.status()['totals']['unreported_calls'], 4)
 
     def test_document_search_and_selection_limits_fail_before_inference(self):
         self.source.write_text('\n' + 'L'*513 + '\n' + 'many\n'*33)
