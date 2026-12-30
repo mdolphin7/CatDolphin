@@ -186,7 +186,7 @@ impl Chat {
             if question.trim().is_empty() {
                 continue;
             }
-            let publish = |receipt, ledger: &Ledger, id| display(receipt, ledger, id, json);
+            let publish = |receipt, ledger: &Ledger, id| display(receipt, ledger, id, json, "");
             if let Some((from, to)) = review {
                 if question.trim() == "/diff" {
                     super::changes::show_diff(&root, from, to, json)?;
@@ -201,7 +201,7 @@ impl Chat {
                     to,
                     self.query(question.into())?,
                     ledger,
-                    publish,
+                    |receipt, ledger, id, summary| display(receipt, ledger, id, json, summary),
                 )
                 .or_else(|error| recover(error, ledger))?;
                 continue;
@@ -287,7 +287,13 @@ fn show_trace(root: &std::path::Path, result: &Lookup, json: bool) -> Result<()>
     Ok(())
 }
 
-fn display(mut receipt: serde_json::Value, ledger: &Ledger, id: i64, json: bool) -> Result<()> {
+fn display(
+    mut receipt: serde_json::Value,
+    ledger: &Ledger,
+    id: i64,
+    json: bool,
+    summary: &str,
+) -> Result<()> {
     let usage = ledger.status_for_runs(&[id])?.totals;
     if json {
         receipt["usage"] = serde_json::to_value(usage)?;
@@ -310,6 +316,7 @@ fn display(mut receipt: serde_json::Value, ledger: &Ledger, id: i64, json: bool)
                 row["line"]
             ));
         }
+        text.push_str(summary);
         text.push_str(&format!("Omitted files: {}\n", receipt["omitted"]));
     } else {
         for row in receipt["retrieved"].as_array().ok_or("missing evidence")? {

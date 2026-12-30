@@ -250,7 +250,7 @@ impl Ask {
                     "--repo, --expect-head and --changes-since must be used together".into(),
                 );
             };
-            return repo::ask_changes(root, base, tip, self.query, ledger, |receipt, _, _| {
+            return repo::ask_changes(root, base, tip, self.query, ledger, |receipt, _, _, _| {
                 crate::publish_json(&receipt)
             });
         }

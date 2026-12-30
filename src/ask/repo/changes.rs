@@ -333,13 +333,35 @@ pub(super) fn show_diff(root: &Path, base: &str, expected: &str, json: bool) -> 
     Ok(())
 }
 
+fn citation_summary(rows: &[Citation<'_>], evidence: &[&Citation<'_>]) -> String {
+    let cited: std::collections::HashSet<_> = evidence.iter().map(|c| c.index).collect();
+    let mut missing = std::collections::BTreeMap::new();
+    let (mut count, mut total) = (0, 0);
+    for row in rows.iter().filter(|c| c.row.changed) {
+        total += 1;
+        if cited.contains(&row.index) {
+            count += 1;
+        } else {
+            *missing.entry((row.path, row.side)).or_insert(0) += 1;
+        }
+    }
+    let mut text = format!("Changed lines cited: {count}/{total} in preview\n");
+    for ((path, side), n) in missing {
+        text.push_str(&format!(
+            "  Uncited: {side} {} ({n})\n",
+            path.escape_debug()
+        ));
+    }
+    text
+}
+
 pub(in crate::ask) fn ask_changes(
     root: &Path,
     base: &str,
     expected: &str,
     mut query: Query,
     ledger: &mut Ledger,
-    publish: impl FnOnce(serde_json::Value, &Ledger, i64) -> Result<()>,
+    publish: impl FnOnce(serde_json::Value, &Ledger, i64, &str) -> Result<()>,
 ) -> Result<()> {
     let (preview, _) = load(root, base)?;
     if preview.head != expected {
@@ -384,6 +406,7 @@ pub(in crate::ask) fn ask_changes(
                     .into());
                 }
             }
+            let summary = citation_summary(&rows, &evidence);
             let receipt = json!({
                 "run_id":id, "steps":answer.steps, "unreported_calls":answer.unreported_calls,
                 "base":preview.base, "head":preview.head, "omitted":preview.omitted,
@@ -392,8 +415,46 @@ pub(in crate::ask) fn ask_changes(
             if !super::still_current(root, expected)? {
                 return Ok(None);
             }
-            publish(receipt, ledger, id)?;
+            publish(receipt, ledger, id, &summary)?;
             Ok(Some(()))
         });
     finish_run(ledger, id, result)?.ok_or_else(|| "interrupted".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn count_unique_changed_rows_and_group_gaps_by_file_and_side() {
+        let line = |changed| Line {
+            line: 1,
+            changed,
+            text: "not part of summary".into(),
+        };
+        let changed = line(true);
+        let context = line(false);
+        let rows = [
+            ("old.py", "before", &changed),
+            ("new.py", "after", &changed),
+            ("both.py", "before", &context),
+            ("both.py", "before", &changed),
+            ("both.py", "after", &changed),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (path, side, row))| Citation {
+            index: i + 1,
+            side,
+            revision: "commit",
+            path,
+            row,
+        })
+        .collect::<Vec<_>>();
+        let evidence = [&rows[0], &rows[0], &rows[1], &rows[2]];
+        assert_eq!(
+            citation_summary(&rows, &evidence),
+            "Changed lines cited: 2/4 in preview\n  Uncited: after both.py (1)\n  Uncited: before both.py (1)\n"
+        );
+    }
 }

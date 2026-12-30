@@ -258,6 +258,8 @@ class ChatTest(unittest.TestCase):
             self.assertNotIn(marker, out + human + json.dumps(requests))
         self.assertIn('before pages.py:1', human)
         self.assertIn('after zones.py:1', human)
+        self.assertIn('Changed lines cited: 6/6 in preview', human)
+        self.assertNotIn('Uncited:', human)
         self.assertIn('Omitted files: 1', human)
         first, second = map(json.loads, out.splitlines())
         for row in (first, second):
@@ -265,6 +267,26 @@ class ChatTest(unittest.TestCase):
             self.assertEqual({e['revision'] for e in row['evidence']}, {self.base, head})
             self.assertEqual({e['path'] for e in row['evidence']}, {'pages.py', 'zones.py'})
         self.assertEqual(self.status()['totals']['calls'], 6)
+
+    def test_review_counts_only_changed_citations_and_names_visible_gaps(self):
+        self.source.write_text('def page_limit():\n    return 40\n')
+        (self.repo/'zones.py').unlink()
+        (self.repo/'routes.py').write_text('TIMEOUT = 8\n')
+        (self.repo/'test_private.py').write_text('private_marker = 1\n')
+        head = self.commit()
+        flags = ['--changes-since', self.base, '--expect-head', head]
+        actions = [dict(action='read', start=1), dict(action='answer', text='compared', lines=[1, 2, 4])]
+        with model_server(actions * 2) as port:
+            cmd = self.command(port) + flags
+            text = subprocess.check_output(cmd, input='Compare?\n', text=True, timeout=10)
+            raw = subprocess.check_output(cmd + ['--json'], input='Compare?\n', text=True, timeout=10)
+        self.assertIn('Changed lines cited: 2/5 in preview', text)
+        self.assertIn('Uncited: before zones.py (2)', text)
+        self.assertIn('Uncited: after routes.py (1)', text)
+        self.assertIn('Omitted files: 1', text)
+        self.assertNotIn('private', text + raw)
+        self.assertNotIn('Uncited:', raw)
+        self.assertEqual(json.loads(raw)['usage']['calls'], 2)
 
     def test_review_rejects_stale_or_partial_scope_and_incomplete_citations(self):
         head = self.commit()
