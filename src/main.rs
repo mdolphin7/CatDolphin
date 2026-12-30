@@ -106,7 +106,7 @@ enum Command {
     Worker,
     /// Ask about selected files or a trusted Git snapshot with checked citations.
     Ask(ask::Ask),
-    /// Ask read-only questions about a pinned checkout. Use /follow to reuse a search term.
+    /// Ask independent questions about explicit files or a pinned Git checkout.
     Chat(ask::Chat),
     /// List task names and symbols from a reviewed plan on stdin. JSON only, no execution.
     ListTasks {
@@ -352,6 +352,16 @@ fn read_input(limit: u64, too_large: &'static str) -> CliResult<String> {
     Ok(text)
 }
 
+impl Command {
+    fn sources(&self) -> &[PathBuf] {
+        match self {
+            Self::Ask(ask) => ask.sources(),
+            Self::Chat(chat) => chat.sources(),
+            _ => &[],
+        }
+    }
+}
+
 fn run(cli: Cli) -> CliResult<()> {
     if let Command::CheckConstants {
         repo,
@@ -381,8 +391,10 @@ fn run(cli: Cli) -> CliResult<()> {
     if matches!(cli.command, Command::Worker) {
         return dispatch::worker();
     }
-    if let Command::Ask(ask) = &cli.command {
-        ask.check_outputs()?;
+    match &cli.command {
+        Command::Ask(ask) => ask.check_outputs()?,
+        Command::Chat(chat) => chat.check_outputs()?,
+        _ => (),
     }
     let path = match cli.db {
         Some(path) => path,
@@ -412,8 +424,8 @@ fn run(cli: Cli) -> CliResult<()> {
         }
         builder.create(dir)?;
     }
-    if let Command::Ask(ask) = &cli.command {
-        ask.check_ledger(&path)?;
+    for source in cli.command.sources() {
+        ask::check_ledger(source, &path)?;
     }
     let mut ledger = Ledger::open(path)?;
     let result = match cli.command {
@@ -717,11 +729,15 @@ fn run(cli: Cli) -> CliResult<()> {
     Ok(())
 }
 // Only recover the subcommand for diagnostics. Never execute a partial parse.
-fn known_non_ask() -> bool {
+fn known_non_file_command() -> bool {
     Cli::command()
         .ignore_errors(true)
         .try_get_matches()
-        .is_ok_and(|matches| matches.subcommand_name().is_some_and(|name| name != "ask"))
+        .is_ok_and(|matches| {
+            matches
+                .subcommand_name()
+                .is_some_and(|name| !matches!(name, "ask" | "chat"))
+        })
 }
 
 fn main() -> ExitCode {
@@ -734,16 +750,13 @@ fn main() -> ExitCode {
                 {
                     return ExitCode::FAILURE;
                 }
-            } else if ask::diagnostics_allowed(None) || known_non_ask() {
+            } else if ask::diagnostics_allowed(None) || known_non_file_command() {
                 output::warn(err.to_string());
             }
             return ExitCode::from(err.exit_code() as u8);
         }
     };
-    let sources = match &cli.command {
-        Command::Ask(ask) => ask.sources().to_vec(),
-        _ => Vec::new(),
-    };
+    let sources = cli.command.sources().to_vec();
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) if err.is::<ask::SourceOnStderr>() => ExitCode::FAILURE,

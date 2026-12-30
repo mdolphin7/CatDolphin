@@ -8,6 +8,8 @@ Use the Rust CLI to [ask a local model about one file](docs/ask.md) and inspect 
 
 [Set up the CLI](#set-up-the-cli) before trying the offline workflows. You can [schedule a synthetic task](docs/phase-4.md), [verify a local worker result](docs/phase-5.md), [watch the terminal dashboard](docs/phase-6.md), or [explore exported task graphs](docs/phase-11.md). The [delegation demo](docs/phase-7.md) uses explicit project limits to draft progress reports and replies from synthetic percentages. It never sends them.
 
+Ask [several questions about the same documents](docs/phase-15b.md#ask-several-questions-about-the-same-files) in one terminal session with per-answer citations and token usage.
+
 Try [local file questions in a browser](docs/phase-15c.md) with a trusted offline model, synthetic files and per-answer token usage.
 
 Check [up to eight configuration rules](docs/phase-66.md) across Python and JavaScript or TypeScript modules at a reviewed commit without a model.

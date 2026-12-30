@@ -44,6 +44,62 @@ class ChatTest(unittest.TestCase):
     def status(self):
         return json.loads(subprocess.check_output(self.cli + ['--json', 'status'], timeout=5))
 
+    def test_document_chat_uses_frozen_files_and_independent_observations(self):
+        import hashlib
+        notes = self.repo/'private_filename.txt'
+        notes.write_bytes(b'old release\r\nowner = Birch')
+        digest = hashlib.sha256(notes.read_bytes()).hexdigest()
+        requests = []
+
+        def actions():
+            yield dict(action='read', start=1)
+            notes.write_text('later version')
+            yield dict(action='answer', text='previous answer', lines=[1, 3])
+            yield dict(action='find', needle='Birch')
+            yield dict(action='answer', text='Birch', lines=[3])
+            yield dict(action='find', needle='Birch')
+            yield dict(action='answer', text='not observed this turn', lines=[1])
+
+        with model_server(actions(), requests=requests) as port:
+            cmd = self.cli + ['chat', '--model', 'fixture', '--port', str(port), '--json',
+                              '--file', self.source, '--file', notes]
+            result = subprocess.run(cmd, input='first-marker?\r\nWho owns it?\nAnother?\n',
+                                    text=True, capture_output=True, timeout=15)
+        self.assertTrue(result.returncode)
+        self.assertIn('not observed', result.stderr)
+        first, second = map(json.loads, result.stdout.splitlines())
+        self.assertEqual([e['file'] for e in first['evidence']], [1, 2])
+        self.assertEqual(second['evidence'], [dict(file=2, line=2, excerpt='owner = Birch', source_sha256=digest)])
+        self.assertEqual(first['evidence'][1], second['evidence'][0])
+        self.assertEqual(len(requests), 6)
+        for marker in ('first-marker', 'previous answer', 'private_filename', 'later version'):
+            self.assertNotIn(marker, json.dumps(requests[2:]))
+        status = self.status()
+        self.assertEqual([r['state'] for r in status['runs']], ['succeeded', 'succeeded', 'failed'])
+        for receipt, run in zip([first, second], status['runs']):
+            self.assertEqual((receipt['run_id'], receipt['usage']), (run['id'], run['usage']))
+        self.assertNotIn(b'first-marker', self.cli[-1].read_bytes())
+        self.assertEqual(notes.read_text(), 'later version')
+
+    def test_document_chat_rejects_aliases_mixed_scopes_and_commands(self):
+        notes = self.repo/'zones.py'
+        before = notes.read_bytes()
+        cmd = self.cli + ['chat', '--model', 'fixture', '--port', '1', '--file', self.source]
+        pair = cmd + ['--file', notes]
+        for args in (cmd, pair + ['--repo', self.repo], pair + ['--file', notes]*3,
+                     pair + ['--changes-since', self.base, '--expect-head', self.base]):
+            self.assertTrue(subprocess.run(args, input=b'', capture_output=True, timeout=6).returncode)
+        alias = [self.cli[0], '--db', notes, *pair[3:]]
+        self.assertTrue(subprocess.run(alias, input=b'', capture_output=True, timeout=6).returncode)
+        with notes.open('ab') as sink:
+            for streams in (dict(stdout=sink, stderr=subprocess.PIPE), dict(stderr=sink, stdout=subprocess.PIPE)):
+                self.assertTrue(subprocess.run(pair, input=b'', timeout=6, **streams).returncode)
+            self.assertTrue(subprocess.run(pair+['--bad'], stderr=sink, timeout=6).returncode)
+        self.assertEqual(notes.read_bytes(), before)
+        for command in ['/follow why?', '/lookup X', '/diff', '/trace x']:
+            self.assertTrue(subprocess.run(pair, input=command.encode(), capture_output=True, timeout=6).returncode)
+        self.assertFalse(self.status()['runs'])
+
     def test_independent_questions_and_usage(self):
         requests = []
         with model_server(response('37') + response('12'), requests=requests) as port:

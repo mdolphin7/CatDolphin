@@ -21,6 +21,29 @@ The command always prints a JSON receipt. Each evidence entry includes a one-bas
 
 Each file must be nonempty UTF-8 of at most 256 KiB. Snapshots are read sequentially. They represent the captured bytes and may differ from the current files. A citation shows which excerpt was seen. It cannot establish that every source was consulted or every inference was correct. Use --verbatim for literal matching. Use --compare separately for two isolated model sessions. Memory and proposed edits are unavailable with --across.
 
+## Ask several questions about the same files
+
+Start one read-only session with two to four trusted synthetic documents.
+Keep your ledger and redirected output separate from the inputs.
+
+~~~bash
+catd chat --file timeline.txt --file releases.txt --file runbook.txt --model candidate --port 18153
+~~~
+
+Ask a complete question on each line. For example, ask which service has
+an active alert, then ask which team owns the build named in the active
+alert. Type /quit to exit. Each question gets a new run, up to six calls,
+1,024 completion tokens and 45 seconds. The session accepts up to 32 lines.
+A failed question ends the session. Repository commands are unavailable.
+
+The CLI captures each file once at startup. Restart to see edits. Keep the
+paths available for output checks. A question can share excerpts from all
+selected files with the trusted local model. It never forwards previous
+questions, answers or file paths. Terminal output quotes each cited excerpt
+with its file number and local line. Use --json for one receipt per answer
+with snapshot digests and per-run usage. Check the evidence before relying
+on an answer, especially when a conclusion spans multiple documents.
+
 ## Offline verification
 
 Run from the repository root with the release CLI and the same local server.

@@ -134,7 +134,7 @@ pub(super) fn check_path(path: &Path) -> Result<()> {
     check_outputs(&identity::path(path)?)
 }
 
-pub(super) fn check_ledger(path: &Path, db: &Path) -> Result<()> {
+pub(crate) fn check_ledger(path: &Path, db: &Path) -> Result<()> {
     let source = identity::path(path)?;
     // SQLite can place sidecars beside either the supplied name or its target.
     let resolved = match db.canonicalize() {
