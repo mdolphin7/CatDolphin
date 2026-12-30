@@ -527,3 +527,65 @@ fn chat_diff_is_pinned_and_local_without_a_model() {
             .is_empty()
     );
 }
+
+#[test]
+fn reviewed_tasks_list_and_locate_only_the_pinned_public_link() {
+    use serde_json::json;
+    use std::{io::Write, process::Stdio};
+    let dir = repo();
+    let root = dir.path();
+    fs::write(root.join("units.py"), "def fee(n):\n    return n+1\n").unwrap();
+    let suite = "from units import fee\nassert fee(2) == 4\n";
+    fs::write(root.join("test_units.py"), suite).unwrap();
+    let base = commit(root);
+    let task = json!({"name":"shipping", "symbol":"fee", "goal":"hidden goal",
+        "file":"units.py", "test":"test_units.py", "holdout":"hidden.py"});
+    let mut plan = json!({"base":base,"root":root.canonicalize().unwrap(),"tasks":[task]});
+    let run = |plan: &Value, args: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
+            .current_dir(root)
+            .env("CATD_DB", root.join("unused"))
+            .args(["list-tasks", "--repo", "."])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(plan.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(!root.join("unused").exists());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("hidden"));
+        if out.status.success() {
+            Some(serde_json::from_slice::<Value>(&out.stdout).unwrap())
+        } else {
+            assert!(out.stdout.is_empty());
+            None
+        }
+    };
+    let locate = &["--locate", "shipping"];
+    assert_eq!(
+        run(&plan, &[]).unwrap(),
+        json!({"base":base,"integration":null,"tasks":[{"name":"shipping","symbol":"fee"}]})
+    );
+    fs::write(root.join("units.py"), "dirty").unwrap();
+    assert_eq!(
+        run(&plan, locate).unwrap(),
+        json!({"base":base,"name":"shipping","symbol":"fee","integration":null,
+        "candidate":{"file":"units.py","definition_line":1,"test":"test_units.py","import_line":1,"assertion_line":2}})
+    );
+    assert!(run(&plan, &["--locate", "fee"]).is_none());
+    fs::write(root.join("units.py"), "def fee(n):\n    return n+1\n").unwrap();
+    fs::write(root.join("test_extra.py"), suite).unwrap();
+    let next = commit(root);
+    assert!(run(&plan, &[]).is_none());
+    plan["base"] = json!(next);
+    assert!(run(&plan, locate).is_none());
+    plan["tasks"][0]["holdout"] = json!("units.py");
+    assert!(run(&plan, &[]).is_none());
+}

@@ -24,6 +24,20 @@ Replace the placeholders with the canonical absolute path and full lowercase com
 }
 ~~~
 
+### Choose and confirm in one terminal
+
+From the CatDolphin root on macOS or Linux, build the release CLI and start a trusted local model. Use Python 3.9+ and a terminal. Keep the plan, ledger and any redirected output outside the synthetic checkout.
+
+~~~bash
+python3 -I ui/repair.py --repo /absolute/path/to/fixture --model candidate --port 18153 < reviewed.json
+~~~
+
+Type a listed task name such as rollover. Check the commit, definition and public assertion locations, then type the exact confirmation shown to start isolated repair. Any other response cancels. Add --verify-pair to select two names in order and confirm both. A cross-file integration plan requires this option and automatically checks integration inputs before inference.
+
+The picker uses the same bounded plan bytes for preview and repair. Prompts use the controlling terminal. Standard output carries the repair JSON. Each task gets two attempts and 45 seconds. The CLI repeats its own checks and never applies the patch to your checkout. Use CATD_DB to select a ledger. Review the plan separately before starting, including goals and private suites omitted from the preview.
+
+### Inspect one step at a time
+
 Preview the task names before choosing one.
 
 ~~~bash
