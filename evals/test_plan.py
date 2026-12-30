@@ -181,6 +181,33 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(status['runs'][-1]['state'], 'failed')
         self.assertFalse(git(self.root, 'status', '--porcelain'))
 
+    def test_unavailable_summary_preserves_verified_receipt_and_exit(self):
+        from contextlib import closing
+
+        # Inject an inconsistent final snapshot only in this disposable fixture.
+        # Each test gets a fresh ledger so the trigger cannot affect another run.
+        def actions(change):
+            yield dict(line=2, replacement='return 0')
+            with closing(sqlite3.connect(self.cli[2])) as db, db:
+                db.execute(f"""CREATE TRIGGER fixture AFTER UPDATE OF state ON runs
+                               WHEN NEW.state='succeeded' BEGIN {change}; END""")
+            yield dict(line=2, replacement='return (x + 1) % 24')
+
+        for scenario, change in [('count', "DELETE FROM events WHERE call_id='1'"),
+                                 ('state', "UPDATE runs SET state='failed' WHERE id=NEW.id")]:
+            with self.subTest(scenario=scenario), model_server(actions(change)) as port:
+                self.cli[2] = str(self.root.parent/scenario)
+                out = self.invoke(self.plan, port=port)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stderr.strip(), 'Run 1 | final status or usage unavailable')
+                with closing(sqlite3.connect(self.cli[2])) as db:
+                    snapshot = db.execute('SELECT state, (SELECT count(call_id) FROM events) FROM runs').fetchone()
+                self.assertEqual(snapshot, ('succeeded', 1) if scenario == 'count' else ('failed', 2))
+                receipt = json.loads(out.stdout)
+                self.assertEqual(receipt['attempts'], 2)
+                self.assertEqual(receipt['holdout_tests'], 1)
+                self.assertIn('+    return (x + 1) % 24', receipt['patch'])
+
     def test_failed_reviewed_repair_reports_only_attempt_codes_and_usage(self):
         actions = [dict(line=2, replacement='return 0'), dict(line=2, replacement='return 0')]
         with model_server(actions) as port:
