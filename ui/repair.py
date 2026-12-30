@@ -53,9 +53,9 @@ def main():
             name = task['name']
             if pair and name not in pair:
                 continue
-            key = str(len(choices) + 1) if args.batch else name
+            key = str(len(choices) + 1)
             choices[key] = name
-            print(f'{key}. {name}' if args.batch else name, task['symbol'], file=display)
+            print(f'{key}. {name}', task['symbol'], file=display)
         if args.batch:
             if len(choices) < 2:
                 raise SystemExit('A batch requires at least two listed tasks')
@@ -63,14 +63,18 @@ def main():
             keys = ask('Task numbers: ').split()
             valid_count = 2 <= len(keys) <= 8
         else:
+            print('Enter listed names or numbers. Use one format throughout.', file=display)
             keys = ask('Two task names: ' if args.verify_pair else 'Task name: ').split()
             valid_count = len(keys) == (2 if args.verify_pair else 1)
+        # Reviewed identifiers never start with a digit. Keep each selection in one format.
+        if not args.batch and all(k in choices.values() for k in keys):
+            choices = {name: name for name in choices.values()}
         if not valid_count or len(set(keys)) != len(keys) or not all(k in choices for k in keys):
             raise SystemExit('Expected distinct listed tasks')
         selected = [choices[k] for k in keys]
         for key, name in zip(keys, selected):
             link = preview('--locate', name)['candidate']
-            label = f'{key}. {name}' if args.batch else name
+            label = name if key == name else f'{key}. {name}'
             print(f"{label}  {link['file']}:{link['definition_line']}  {link['test']}:{link['assertion_line']}", file=display)
         action = ('batch ' if args.batch else 'repair ') + ' '.join(keys)
         print(f'Run isolated tests and send public inputs to {ascii(args.model)} on loopback port {args.port}.', file=display)
