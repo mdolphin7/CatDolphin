@@ -47,3 +47,26 @@ retry with a literal in backticks. With piped input or JSON mode, restart
 with the corrected question. EOF, /quit and Ctrl+C end the session. A changed
 HEAD, other lookup error, invalid response or oversized input stops processing. Check
 the exit code before consuming output. Start a new session to change commits.
+
+## Review changes across files
+
+Preview the changes locally first. Review all displayed source and removed
+lines before sharing the eligible diff with a trusted offline model. Use the
+full lowercase base and head commit IDs from the [preview](phase-37.md).
+
+~~~bash
+catd changes --repo ./fixture --base FULL_BASE_ID
+catd chat --repo ./fixture --model candidate --port 18153 --changes-since FULL_BASE_ID --expect-head FULL_HEAD_ID
+~~~
+
+Ask independent questions such as “Do the producer and consumer still agree?
+Cite both versions of each file.” The session stays on that diff. Only /quit
+is available as a command. Each question rebuilds the bounded evidence and
+uses the [same citation checks as a single change question](phase-38.md).
+A failure ends the session and withholds the affected answer. Check the
+ledger for usage on failed attempts.
+
+The terminal labels each cited location before or after and shows the
+preview omission count. Filters can exclude files entirely. Neither a zero
+omission count nor a valid citation guarantees a complete review. JSON mode
+returns each change receipt with its own usage object.

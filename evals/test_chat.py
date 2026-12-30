@@ -89,6 +89,50 @@ class ChatTest(unittest.TestCase):
             self.assertEqual(len(requests), 2)
             self.assertEqual(json.loads(result.stdout)['text'], '37')
 
+    def test_review_session_is_limited_to_two_explicit_commits(self):
+        self.source.write_text('limit = 40\n')
+        (self.repo/'zones.py').write_text('zone = 15\n')
+        (self.repo/'test_private.py').write_text('private_marker = 44\n')
+        head = self.commit()
+        self.source.write_text('dirty checkout')
+        flags = ['--changes-since', self.base, '--expect-head', head]
+        requests = []
+        actions = [dict(action='read', start=1), dict(action='answer', text='compared', lines=list(range(1, 7)))]
+        with model_server(actions * 3, requests=requests) as port:
+            cmd = self.command(port) + flags
+            out = subprocess.check_output(cmd + ['--json'], input='first-marker?\nSecond?\n', text=True, timeout=12)
+            human = subprocess.check_output(cmd, input='What changed?\n', text=True, timeout=8)
+        self.assertEqual(len(requests), 6)
+        self.assertNotIn('first-marker', json.dumps(requests[2:]))
+        for marker in ('private_marker', 'dirty checkout'):
+            self.assertNotIn(marker, out + human + json.dumps(requests))
+        self.assertIn('before pages.py:1', human)
+        self.assertIn('after zones.py:1', human)
+        self.assertIn('Omitted files: 1', human)
+        first, second = map(json.loads, out.splitlines())
+        for row in (first, second):
+            self.assertEqual((row['base'], row['head'], row['usage']['calls']), (self.base, head, 2))
+            self.assertEqual({e['revision'] for e in row['evidence']}, {self.base, head})
+            self.assertEqual({e['path'] for e in row['evidence']}, {'pages.py', 'zones.py'})
+        self.assertEqual(self.status()['totals']['calls'], 6)
+
+    def test_review_rejects_stale_or_partial_scope_and_incomplete_citations(self):
+        head = self.commit()
+        flags = ['--changes-since', self.base, '--expect-head', head]
+        requests = []
+        with model_server(response('one side'), requests=requests) as port:
+            for opts, q in [(flags[:2], 'question'), (flags[2:], 'question'), (flags, '/follow why?'),
+                            (flags[:-1] + [self.base], 'question'), (flags, '/clear')]:
+                proc = subprocess.run(self.command(port) + opts, input=q, text=True, capture_output=True, timeout=6)
+                self.assertTrue(proc.returncode and not proc.stdout)
+            self.assertFalse(requests)
+            proc = subprocess.run(self.command(port) + flags, input='Compare?\nNext?\n', text=True,
+                                  capture_output=True, timeout=8)
+        self.assertTrue(proc.returncode and not proc.stdout)
+        self.assertIn('each available side', proc.stderr)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(self.status()['active'], 0)
+
     def test_display_and_missing_usage(self):
         with model_server(response('37\x1b[2J\rtest'), report_usage=False) as port:
             result = subprocess.check_output(self.command(port), input='page_limit?\n', text=True, timeout=10)

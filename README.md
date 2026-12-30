@@ -36,6 +36,8 @@ term, /clear to forget it, or /quit to exit.
 catd chat --repo ./fixture --model candidate --port 18153
 ~~~
 
+For multi-file review, [pin both revisions in chat](docs/phase-87.md#review-changes-across-files) after previewing the diff.
+
 ## Try a live repair
 
 With an existing trusted offline model and a working [sandbox](docs/repair.md), replace the alias and port below. The [trial](docs/phase-54.md) creates a disposable project, repairs two functions and checks them together.

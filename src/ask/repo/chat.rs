@@ -13,6 +13,12 @@ pub(crate) struct Chat {
     /// Trusted synthetic Git root. Only committed source is searched.
     #[arg(long)]
     repo: PathBuf,
+    /// Review only changes from this full base commit. Preview both IDs with catd changes first.
+    #[arg(long, requires = "expect_head")]
+    changes_since: Option<String>,
+    /// Require the exact reviewed HEAD for change questions.
+    #[arg(long, requires = "changes_since")]
+    expect_head: Option<String>,
     /// Trusted local OpenAI-compatible model.
     #[arg(long)]
     model: String,
@@ -74,6 +80,24 @@ fn turn<'a>(question: &'a str, previous: Option<&'a str>) -> Result<(Focus<'a>, 
 }
 
 impl Chat {
+    fn query(&self, question: String) -> Result<Query> {
+        let query = Query {
+            question,
+            model: self.model.clone(),
+            port: self.port,
+            compare: false,
+            verbatim: false,
+            propose: false,
+            check_json: false,
+            stream: false,
+            max_steps: 6,
+            max_output_tokens: Some(1024),
+            timeout_secs: 45,
+        };
+        query.validate()?;
+        Ok(query)
+    }
+
     pub(crate) fn execute(self, ledger: &mut Ledger, json: bool) -> Result<()> {
         if !crate::model::valid_name(&self.model) {
             return Err("invalid model name".into());
@@ -84,11 +108,30 @@ impl Chat {
             .build()?;
         let limit = Duration::from_secs(10);
         let base = rt.block_on(async { timeout(limit, head(&root)).await })??;
+        let review = match (&self.changes_since, &self.expect_head) {
+            (None, None) => None,
+            (Some(from), Some(to)) if *to == base => {
+                let mut budget = super::SEARCH_BYTES;
+                rt.block_on(async {
+                    timeout(
+                        limit,
+                        super::changes::validate_base(&root, from, to, &mut budget),
+                    )
+                    .await
+                })??;
+                Some((from, to))
+            }
+            _ => return Err("expected both reviewed commits and a matching HEAD".into()),
+        };
         let interactive = !json && io::stdin().is_terminal();
         if interactive {
-            crate::output::warn(format!(
-                "Read-only at {base}. 32 lines. /follow QUESTION reuses the last search term. /clear forgets it. /quit exits.\n"
-            ));
+            let scope = match review {
+                Some((from, to)) => format!("Changes only: {from} to {to}. Independent questions."),
+                None => format!(
+                    "Read-only at {base}. /follow QUESTION reuses the last search term. /clear forgets it."
+                ),
+            };
+            crate::output::warn(format!("{scope} 32 lines. /quit exits.\n"));
         }
         let options = LookupOptions {
             lookup_head: Some(base),
@@ -113,6 +156,21 @@ impl Chat {
             if question.trim().is_empty() {
                 continue;
             }
+            let publish = |receipt, ledger: &Ledger, id| display(receipt, ledger, id, json);
+            if let Some((from, to)) = review {
+                if question.trim_start().starts_with('/') {
+                    return Err("change review accepts independent questions or /quit".into());
+                }
+                super::ask_changes(
+                    &root,
+                    from,
+                    to,
+                    self.query(question.into())?,
+                    ledger,
+                    publish,
+                )?;
+                continue;
+            }
             let previous = topic.take();
             if question.trim() == "/clear" {
                 continue;
@@ -124,20 +182,7 @@ impl Chat {
                 }
                 other => other?,
             };
-            let query = Query {
-                question: prompt,
-                model: self.model.clone(),
-                port: self.port,
-                compare: false,
-                verbatim: false,
-                propose: false,
-                check_json: false,
-                stream: false,
-                max_steps: 6,
-                max_output_tokens: Some(1024),
-                timeout_secs: 45,
-            };
-            query.validate()?;
+            let query = self.query(prompt)?;
             let result = rt.block_on(async {
                 tokio::select! {
                     biased;
@@ -162,15 +207,7 @@ impl Chat {
                 Focus::Literal(term) => Some(term.to_owned()),
                 Focus::Question(..) => result.inferred_focus.clone(),
             };
-            answer(
-                &root,
-                &options,
-                false,
-                query,
-                ledger,
-                result,
-                |receipt, ledger, id| display(receipt, ledger, id, json),
-            )?;
+            answer(&root, &options, false, query, ledger, result, publish)?;
             topic = next;
         }
         Ok(())
@@ -190,10 +227,23 @@ fn display(mut receipt: serde_json::Value, ledger: &Ledger, id: i64, json: bool)
             .ok_or("missing answer")?
             .escape_debug()
     );
-    for row in receipt["retrieved"].as_array().ok_or("missing evidence")? {
-        if row["cited"] == true {
+    if let Some(rows) = receipt["evidence"].as_array() {
+        for row in rows {
             let path = row["path"].as_str().ok_or("missing path")?;
-            text.push_str(&format!("  {}:{}\n", path.escape_debug(), row["line"]));
+            let side = row["side"].as_str().ok_or("missing side")?;
+            text.push_str(&format!(
+                "  {side} {}:{}\n",
+                path.escape_debug(),
+                row["line"]
+            ));
+        }
+        text.push_str(&format!("Omitted files: {}\n", receipt["omitted"]));
+    } else {
+        for row in receipt["retrieved"].as_array().ok_or("missing evidence")? {
+            if row["cited"] == true {
+                let path = row["path"].as_str().ok_or("missing path")?;
+                text.push_str(&format!("  {}:{}\n", path.escape_debug(), row["line"]));
+            }
         }
     }
     text.push_str(&format!(
