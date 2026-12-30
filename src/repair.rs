@@ -241,6 +241,7 @@ impl Repair {
                             "selection" => "reviewed snapshot stale or unavailable",
                             "pair" => "check for a unique approved source/test match",
                             "contract" => "unsupported subtraction contract",
+                            "verification" => "local verification did not complete",
                             "visible" => "local candidate failed visible checks",
                             "hidden" => "local candidate failed independent checks",
                             "revision" => "HEAD changed or unavailable during verification",
@@ -323,14 +324,15 @@ impl Repair {
         }
         if let Some(edit) = local_edit {
             let (suite, original) = holdout.as_mut().ok_or("missing independent suite")?;
-            progress.reason = "visible";
+            progress.reason = "verification";
             let (patch, expected, line) = project.proposal(edit)?;
             let candidate = (patch.as_str(), expected.as_str(), line);
             if !project.accepts(&baseline, candidate).await? {
+                progress.reason = "visible";
                 return Err("local candidate failed".into());
             }
-            progress.reason = "hidden";
             if !suite.accepts(original, candidate).await? {
+                progress.reason = "hidden";
                 return Err("local candidate failed".into());
             }
             progress.reason = "revision";

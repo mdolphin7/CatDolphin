@@ -1,7 +1,9 @@
 """Probe a verified subtraction rule on new tasks in one disposable project."""
 import argparse
+import difflib
 import json
 import re
+import subprocess
 from pathlib import Path
 import tempfile
 import time
@@ -51,6 +53,63 @@ def matches(task):
     return expression == f'x - {unit}' and goal == f'Subtract {unit} from x with a minimum result of 0.'
 
 
+def local_probe(tmp, frozen, held):
+    """Run each fixed match in isolation and reconcile its exit, patch and ledger."""
+    start = time.monotonic()
+    plan = json.loads(frozen)
+    repo = Path(plan['root'])
+    tasks = {t['name']: t for t in plan['tasks']}
+    rule = 'subtract-floor-zero'
+    cli = [retry.CLI, '--json', '--db', tmp/'local']
+    passed, states = set(), []
+    for index, case in enumerate(held, 1):
+        name = case[0]
+        task = tasks[name]
+        result = subprocess.run(cli + ['repair', name, '--plan-stdin', '--repo', repo,
+                                       '--local-rule', rule, '--timeout-secs', '45'],
+                                input=frozen, capture_output=True, text=True, timeout=55)
+        if result.returncode:
+            if (result.returncode != 1 or result.stdout or result.stderr.strip() not in
+                    ('catd: local candidate failed visible checks', 'catd: local candidate failed independent checks')):
+                raise ValueError('local verification did not finish cleanly')
+            states.append('failed')
+            continue
+        r = json.loads(result.stdout)
+        if (r['base'] != plan['base'] or r['run_id'] != index or r['local_rule'] != rule
+                or any(r[k] != task[k] for k in ('file', 'test'))
+                or any(r[k] != 1 for k in ('attempts', 'candidate_checks', 'holdout_checks',
+                                           'baseline_failures', 'tests', 'holdout_tests'))):
+            raise ValueError('invalid local receipt')
+        path = task['file']
+        source = (repo/path).read_text(encoding='utf-8')
+        unit = case[2].split()[0]
+        expected = source.replace(f'return x - {unit}', f'return x - {unit} if x > {unit} else 0')
+        patch = difflib.unified_diff(source.splitlines(True), expected.splitlines(True), 'a/' + path, 'b/' + path)
+        if source == expected or r['patch'] != ''.join(patch):
+            raise ValueError('unexpected local patch')
+        replay = tmp/str(index)
+        file = replay/path
+        file.parent.mkdir(parents=True)
+        file.write_bytes(source.encode())
+        retry.git(replay, 'init', '-q', '--template=')
+        (replay/'change.diff').write_bytes(r['patch'].encode())
+        retry.git(replay, 'apply', 'change.diff')
+        if file.read_bytes() != expected.encode():
+            raise ValueError('local replay mismatch')
+        passed.add(name)
+        states.append('succeeded')
+    status = json.loads(subprocess.check_output(cli + ['status'], timeout=5))
+    events = json.loads(subprocess.check_output(cli + ['events'], timeout=5))
+    if (status['active'] or any(status['totals'].values())
+            or [(r['id'], r['label'], r['state']) for r in status['runs']] !=
+            [(i, 'local_repair', state) for i, state in enumerate(states, 1)]
+            or [(e['run_id'], e['kind'], e.get('outcome')) for e in events] !=
+            [event for i, state in enumerate(states, 1) for event in ((i, 'started', None), (i, 'finished', state))]):
+        raise ValueError('inconsistent local accounting')
+    return passed, dict(attempts=len(states), seconds=round(time.monotonic() - start, 3),
+                        verified=len(passed), expected=len(passed) == len(held), false_matches=0, model_calls=0)
+
+
 def comparison(seed, control, fallback, elapsed, baseline, *, local, targets):
     result = dict(control_seconds=round(baseline, 3), trial_seconds=round(elapsed, 3),
                   control_calls=control['calls'], trial_calls=seed['calls'] + fallback['calls'] + fallback['unreported'],
@@ -76,7 +135,14 @@ def run(args, *, fallback=False, exact=False):
         repo.mkdir()
         held = HELD + EXTRA if exact else HELD
         targets = held + NEGATIVE
-        frozen = json.dumps(retry.fixture(repo, SEEDS + targets))
+        plan = retry.fixture(repo, SEEDS + targets)
+        if exact:
+            if (len(held) != 4 or len(NEGATIVE) != 2 or not all(map(matches, SEEDS + held))
+                    or any(map(matches, NEGATIVE))):
+                raise ValueError('unexpected fixture contract split')
+            for task in plan['tasks']:
+                task['goal'] += ' Input x is a plain integer.'
+        frozen = json.dumps(plan)
 
         def batch(tag, cases, model, port, cap, evidence=None, seconds=45):
             return retry.measure([retry.CLI, '--json', '--db', tmp/tag], frozen, [c[0] for c in cases], cap,
@@ -97,32 +163,26 @@ def run(args, *, fallback=False, exact=False):
         complete = seed['complete'] and control['complete']
         probe = None
         if eligible and complete:
-            # Construct fresh proposals from fixed public fixture identifiers only.
-            selected = [c for c in targets if matches(c)] if exact else targets
-            direct = [c for c in targets if not matches(c)] if exact else NEGATIVE
-            if exact and (not all(map(matches, SEEDS)) or len(selected) != 4 or len(direct) != 2):
-                raise ValueError('unexpected fixture contract split')
-            actions = []
-            for target in selected:
-                unit = target[2].split()[0]
-                actions.append(dict(line=3, replacement=f'return x - {unit} if x > {unit} else 0'))
-            # The fixture transports one proposal per task through the normal CLI sandbox.
-            # Its synthetic usage is isolated from all real model totals.
-            with model_server(actions) as port:
-                checked = batch('probe', selected, 'fixture', port, 1, evidence, seconds=10 if fallback else 45)
-            complete = checked['complete']
-            outcomes = [evidence[c[0]][0] for c in selected]
-            expected = [['verified']] * len(held)
-            if not exact:
-                expected += [['visible_failed'], ['independent_failed']]
-            passed = set(checked['passed'])
-            probe = dict(attempts=checked['calls'], seconds=checked['seconds'],
-                         verified=sum(c[0] in checked['passed'] for c in held),
-                         false_matches=sum(c[0] in checked['passed'] for c in NEGATIVE),
-                         expected=complete and outcomes == expected and passed == {c[0] for c in held})
-            if (fallback and probe['expected']) or (exact and complete):
+            if exact:
+                passed, probe = local_probe(tmp, frozen, held)
+            else:
+                actions = []
+                for target in targets:
+                    unit = target[2].split()[0]
+                    actions.append(dict(line=3, replacement=f'return x - {unit} if x > {unit} else 0'))
+                with model_server(actions) as port:
+                    checked = batch('probe', targets, 'fixture', port, 1, evidence, seconds=10 if fallback else 45)
+                complete = checked['complete']
+                outcomes = [evidence[c[0]][0] for c in targets]
+                expected = [['verified']] * len(held) + [['visible_failed'], ['independent_failed']]
+                passed = set(checked['passed'])
+                probe = dict(attempts=checked['calls'], seconds=checked['seconds'],
+                             verified=sum(c[0] in passed for c in held),
+                             false_matches=sum(c[0] in passed for c in NEGATIVE),
+                             expected=complete and outcomes == expected and passed == {c[0] for c in held})
+            if exact or (fallback and probe['expected']):
                 cap, seconds = (4, 45) if exact else (3, 35)
-                retried = batch(mode, direct, args.model, args.port, cap, seconds=seconds)
+                retried = batch(mode, NEGATIVE, args.model, args.port, cap, seconds=seconds)
                 real.append(retried)
                 complete = retried['complete']
                 elapsed = time.monotonic() - trial_start - baseline
