@@ -3,10 +3,10 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
-import time
 
 from evals.experience import arguments
 from evals.project import CLI, git
+from evals.paired_chat import paired, rejection as rejection
 
 
 QUESTION = ('Does producer.emit still supply the key adapter.convert reads, and does its result supply '
@@ -46,16 +46,6 @@ def fixture(repo, case):
     return pins, expected
 
 
-def rejection(stderr):
-    # Retain host categories only. Never echo diagnostics from the provider.
-    for marker, reason in [('each available side', 'missing_side'), ('not observed', 'unseen'),
-                           ('expected 1 to 8 citations', 'citation_count'), ('invalid model action', 'protocol'),
-                           ('budget exhausted', 'budget'), ('line outside the file', 'range')]:
-        if marker in stderr:
-            return reason
-    return 'other'
-
-
 def score(receipt, case, expected):
     correct = receipt['text'].strip().lower() == case
     complete = all(row in receipt['evidence'] for row in expected.values())
@@ -66,36 +56,14 @@ def trial(args, case, binary=CLI):
     with tempfile.TemporaryDirectory() as folder:
         repo = Path(folder).resolve()/'repo'
         (base, head), expected = fixture(repo, case)
-        results = {}
-        for mode in ('full', 'selected'):
-            cli = [binary, '--json', '--db', repo.parent/mode]
-            command = cli + ['chat', '--repo', repo, '--changes-since', base, '--expect-head', head,
-                             '--model=' + args.model, '--port', str(args.port)]
-            prefix = '/rows ' + ','.join(map(str, sorted(expected))) + ' ' if mode == 'selected' else ''
-            start = time.monotonic()
-            out = subprocess.run(command, input=prefix+QUESTION+'\n', text=True, capture_output=True, timeout=60)
-            elapsed = round(time.monotonic()-start, 3)
-            status = json.loads(subprocess.check_output(cli+['status'], stderr=subprocess.DEVNULL, timeout=6))
-            usage = status['totals']
-            calls = usage['calls'] + usage['unreported_calls']
-            if status['active'] or len(status['runs']) != 1 or not calls:
-                raise ValueError('incomplete review run')
-            result = dict(seconds=elapsed, calls=calls, missing=usage['unreported_calls'],
-                          tokens=None if usage['unreported_calls'] else usage['input']+usage['output'],
-                          published=out.returncode == 0, correct=False, complete=False, supported=False)
-            run = status['runs'][0]
-            if out.returncode:
-                if out.stdout or run['state'] != 'failed':
-                    raise ValueError('unexpected failure state')
-                result['rejection'] = rejection(out.stderr)
-            else:
-                receipt = json.loads(out.stdout)
-                if (run['state'] != 'succeeded' or run['id'] != receipt['run_id']
-                        or receipt['base'] != base or receipt['head'] != head or receipt['usage'] != usage
-                        or receipt.get('selected_rows') != (sorted(expected) if prefix else None)):
-                    raise ValueError('mismatched review receipt')
-                result.update(score(receipt, case, expected))
-            results[mode] = result
+        options = ['--repo', repo, '--changes-since', base, '--expect-head', head]
+
+        def assess(receipt):
+            if receipt['base'] != base or receipt['head'] != head:
+                raise ValueError('mismatched review revisions')
+            return score(receipt, case, expected)
+
+        results = paired(args, binary, repo.parent, options, QUESTION, sorted(expected), assess)
         if git(repo, 'rev-parse', 'HEAD') != head or (repo/'producer.py').read_text() != '# dirty marker\n':
             raise ValueError('fixture changed')
         return results
