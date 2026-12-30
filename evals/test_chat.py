@@ -81,6 +81,47 @@ class ChatTest(unittest.TestCase):
         self.assertNotIn(b'first-marker', self.cli[-1].read_bytes())
         self.assertEqual(notes.read_text(), 'later version')
 
+    def test_find_is_local_and_document_selection_expires_after_one_turn(self):
+        self.source.write_bytes(b'other\r\nActive Birch')
+        notes = self.repo/'notes.txt'
+        notes.write_text('unselected_marker\nBirch owner Transit\n')
+        requests = []
+        read = dict(action='read', start=1)
+        answer = dict(action='answer', text='Transit', lines=[4])
+        actions = [dict(action='find', needle='unselected'), read, answer, read, answer,
+                   read, dict(answer, lines=[2]), read, answer]
+        with model_server(actions, requests=requests) as port:
+            cmd = self.cli + ['chat', '--model', 'fixture', '--port', str(port), '--file', self.source, '--file', notes]
+            data = '/find Birch\n/find missing\n/rows 2,4 Who owns it?\nAll files?\n'
+            out = subprocess.check_output(cmd + ['--json'], input=data, text=True, timeout=14)
+            found, empty, scoped, full = map(json.loads, out.splitlines())
+            self.assertEqual([(m['index'], m['file'], m['line']) for m in found['matches']], [(2, 1, 2), (4, 2, 2)])
+            self.assertEqual(empty, {'matches': []})
+            self.assertEqual(scoped['selected_rows'], [2, 4])
+            self.assertEqual(scoped['uncited_rows'], [2])
+            self.assertEqual(scoped['evidence'], [found['matches'][1]])
+            self.assertNotIn('selected_rows', full)
+            self.assertNotIn('index', full['evidence'][0])
+            self.assertNotIn('unselected_marker', json.dumps(requests[:3]))
+            self.assertIn('unselected_marker', json.dumps(requests[3:]))
+            self.assertNotIn('/find', json.dumps(requests))
+            self.assertEqual(len(self.status()['runs']), 2)
+            rejected = subprocess.run(cmd, input='/find Active\n/rows 4 Owner?\n', capture_output=True, text=True, timeout=10)
+            self.assertTrue(rejected.returncode and 'not observed' in rejected.stderr)
+            text = subprocess.check_output(cmd, input='/rows 2,4 Owner?\n', text=True, timeout=10)
+            self.assertIn('Selected rows not cited: [2]', text)
+        self.assertEqual(len(requests), 9)
+
+    def test_document_search_and_selection_limits_fail_before_inference(self):
+        self.source.write_text('\n' + 'L'*513 + '\n' + 'many\n'*33)
+        cmd = self.cli + ['chat', '--model', 'fixture', '--port', '1', '--file', self.source,
+                          '--file', self.repo/'zones.py']
+        for bad in ['/find many', '/find L', '/find ' + 'x'*257, '/rows 1 blank', '/rows 2 long',
+                    '/rows 0 zero', '/rows 3,3 twice', '/rows 3 /find x', '/rows 38 outside']:
+            out = subprocess.run(cmd, input=bad+'\n', text=True, capture_output=True, timeout=8)
+            self.assertTrue(out.returncode and not out.stdout, bad)
+        self.assertFalse(self.status()['runs'])
+
     def test_document_chat_rejects_aliases_mixed_scopes_and_commands(self):
         notes = self.repo/'zones.py'
         before = notes.read_bytes()

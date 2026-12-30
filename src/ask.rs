@@ -148,6 +148,7 @@ struct Documents<'a> {
     paths: &'a [PathBuf],
     files: Vec<Snapshot>,
     hashes: Vec<String>,
+    total: usize,
 }
 
 impl<'a> Documents<'a> {
@@ -157,10 +158,12 @@ impl<'a> Documents<'a> {
             .map(|p| Snapshot::open(p, false))
             .collect::<Result<Vec<_>>>()?;
         let hashes = files.iter().map(Snapshot::digest).collect();
+        let total = files.iter().map(|file| file.data.lines().count()).sum();
         Ok(Self {
             paths,
             files,
             hashes,
+            total,
         })
     }
 
@@ -168,14 +171,57 @@ impl<'a> Documents<'a> {
         self.paths.iter().try_for_each(|p| snapshot::check_path(p))
     }
 
+    fn find(&self, needle: &str, json: bool) -> Result<()> {
+        if needle.is_empty() || needle.len() > 256 {
+            return Err("expected a literal of 1-256 bytes".into());
+        }
+        let mut hits = Vec::new();
+        let mut index = 0;
+        for (file, snapshot) in self.files.iter().enumerate() {
+            for (line, excerpt) in snapshot.data.lines().enumerate() {
+                index += 1;
+                if excerpt.contains(needle) {
+                    if hits.len() == 32 || excerpt.chars().count() > source::EXCERPT_CHARS {
+                        return Err("too many matches or matching line too long".into());
+                    }
+                    hits.push((index, file + 1, line + 1, excerpt));
+                }
+            }
+        }
+        let bytes = if json {
+            let matches: Vec<_> = hits.iter().map(|&(index,file,line,excerpt)| json!({
+                "index":index, "file":file, "line":line, "excerpt":excerpt, "source_sha256":self.hashes[file-1]
+            })).collect();
+            let mut data = serde_json::to_vec(&json!({"matches": matches}))?;
+            data.push(b'\n');
+            data
+        } else {
+            let mut text = format!(
+                "Local matches: {}. Ordinary questions use all files.\n",
+                hits.len()
+            );
+            for (index, file, line, excerpt) in hits {
+                text.push_str(&format!("[{index}] File {file}:{line} | {excerpt:?}\n"));
+            }
+            text.into_bytes()
+        };
+        if bytes.len() > 65536 {
+            return Err("local matches too large".into());
+        }
+        self.check_outputs()?;
+        crate::output::publish(bytes, ())?;
+        Ok(())
+    }
+
     fn ask(
         &self,
         mut query: Query,
+        selection: Option<&[usize]>,
         ledger: &mut Ledger,
         publish: impl FnOnce(&Answer, &Ledger) -> Result<()>,
     ) -> Result<()> {
         // Split each snapshot independently, including final lines without a newline.
-        let mut source = Source::new("", false);
+        let mut source = Source::review("", selection);
         let mut starts = Vec::new();
         let mut ranges = String::new();
         for (i, file) in self.files.iter().enumerate() {
@@ -188,6 +234,9 @@ impl<'a> Documents<'a> {
                 source.line_count()
             ));
         }
+        if selection.is_some_and(|indices| indices.iter().any(|&i| !source.selectable(i))) {
+            return Err("choose nonblank document rows of at most 512 characters".into());
+        }
         query.question = format!("{ranges}Use global line numbers.\n{}", query.question);
         let id = ledger.start("across", None)?;
         let result = query.solve(ledger, id, source, 512).and_then(|answer| {
@@ -196,8 +245,10 @@ impl<'a> Documents<'a> {
             };
             for item in &mut answer.evidence {
                 let file = starts.partition_point(|start| *start <= item.line);
+                let index = selection.map(|_| item.line);
                 item.line -= starts[file - 1] - 1;
                 item.origin = Some(source::Origin {
+                    index,
                     file,
                     source_sha256: self.hashes[file - 1].clone(),
                 });
@@ -286,8 +337,9 @@ impl Ask {
             );
         }
         if self.across {
-            return Documents::open(&self.file)?
-                .ask(self.query, ledger, |answer, _| crate::publish_json(answer));
+            return Documents::open(&self.file)?.ask(self.query, None, ledger, |answer, _| {
+                crate::publish_json(answer)
+            });
         }
         if self.query.compare {
             return self.compare(ledger);

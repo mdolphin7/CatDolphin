@@ -44,6 +44,30 @@ with its file number and local line. Use --json for one receipt per answer
 with snapshot digests and per-run usage. Check the evidence before relying
 on an answer, especially when a conclusion spans multiple documents.
 
+### Find and select evidence
+
+Type /find Birch to search the snapshots locally for that exact, case-sensitive
+substring. Each hit shows a global row number in brackets, its file number,
+local line and quoted text. This command makes no model request, creates no
+run and does not change future questions. Use a literal of up to 256 bytes.
+More than 32 hits, a matching line over 512 characters or output over 64 KiB
+stops the session without partial search results.
+
+Use the bracketed numbers to narrow one question after inspecting the hits.
+
+~~~text
+/find Birch
+/rows 2,4 Which team owns the active build? Cite both supporting lines.
+~~~
+
+Select one to eight distinct nonblank rows of up to 512 characters each.
+The model receives the question, file line ranges and only the selected
+excerpts when it reads or searches. The next ordinary question can read all
+files again. A local search never counts as a model observation. The terminal
+lists selected rows missing from the citations. JSON adds selected_rows,
+uncited_rows and a global index per cited excerpt. Citation coverage does
+not establish that an answer is correct.
+
 ## Offline verification
 
 Run from the repository root with the release CLI and the same local server.
