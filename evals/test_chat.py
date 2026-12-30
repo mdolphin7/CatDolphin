@@ -285,14 +285,8 @@ class ChatTest(unittest.TestCase):
         _, _, _, endpoints = self.trace_fixture()
         self.check_recovery([], endpoints, trace=True)
 
-    def check_recovery(self, extra, endpoints, trace=False):
+    def terminal(self):
         import pty
-        requests = []
-        partial = [[i] for i in endpoints]
-        actions = []
-        for lines in partial + [endpoints]:
-            text = 'complete-answer' if lines == endpoints else 'partial-answer'
-            actions.extend([dict(action='read', start=1), dict(action='answer', text=text, lines=lines)])
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
@@ -305,6 +299,16 @@ class ChatTest(unittest.TestCase):
                 data += os.read(master, 4096)
             return data
 
+        return master, slave, prompt
+
+    def check_recovery(self, extra, endpoints, trace=False):
+        requests = []
+        partial = [[i] for i in endpoints]
+        actions = []
+        for lines in partial + [endpoints]:
+            text = 'complete-answer' if lines == endpoints else 'partial-answer'
+            actions.extend([dict(action='read', start=1), dict(action='answer', text=text, lines=lines)])
+        master, slave, prompt = self.terminal()
         with model_server(actions, requests=requests) as port:
             cmd = self.command(port) + extra
             with subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave) as child:
@@ -335,6 +339,53 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(len(requests), 2 * (len(partial) + 1))
         self.assertNotIn('first-marker', json.dumps(requests[2:]))
         self.assertEqual([r['state'] for r in self.status()['runs']], ['failed'] * len(partial) + ['succeeded'])
+
+    def document_command(self, port):
+        return self.cli + ['chat', '--file', self.source, '--file', self.repo/'zones.py',
+                           '--model', 'fixture', '--port', str(port)]
+
+    @unittest.skipUnless(os.name == 'posix', 'requires a pseudo-terminal')
+    def test_document_protocol_failure_does_not_retry_or_replay_history(self):
+        master, slave, prompt = self.terminal()
+        requests = []
+        with model_server([dict(action='bad', text='private-response')] + response('recovered'),
+                          requests=requests) as port:
+            with subprocess.Popen(self.document_command(port), stdin=slave, stdout=slave, stderr=slave) as child:
+                try:
+                    prompt()
+                    os.write(master, b'/rows 1 first-marker?\n')
+                    failed = prompt()
+                    self.assertIn(b'invalid model action', failed)
+                    self.assertIn(b'10 reported tokens', failed)
+                    self.assertNotIn(b'private-response', failed)
+                    self.assertEqual(len(requests), 1)
+                    self.assertEqual(self.status()['runs'][0]['state'], 'failed')
+                    os.write(master, b'/rows 2 What is the function?\n')
+                    self.assertIn(b'recovered', prompt())
+                    os.write(master, b'/quit\n')
+                    self.assertEqual(child.wait(timeout=5), 0)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        self.assertEqual(len(requests), 3)
+        for marker in ('private-response', 'first-marker', 'dirty checkout'):
+            self.assertNotIn(marker, json.dumps(requests[1:]))
+        self.assertEqual([r['state'] for r in self.status()['runs']], ['failed', 'succeeded'])
+
+    def test_document_failure_reports_usage_then_stops_redirected_input(self):
+        for opts, actions, measured, expected in [
+            ([], [dict(action='bad', text='private-response')], False, '1 missing usage reports'),
+            (['--json'], [dict(action='read', start=1)] * 6, True, '60 reported tokens'),
+        ]:
+            requests = []
+            with model_server(actions, requests=requests, report_usage=measured) as port:
+                out = subprocess.run(self.document_command(port) + opts, input='First?\nIgnored?\n',
+                                     text=True, capture_output=True, timeout=12)
+            self.assertTrue(out.returncode and not out.stdout)
+            self.assertIn(expected, out.stderr)
+            self.assertNotIn('private-response', out.stderr)
+            self.assertEqual(len(requests), len(actions))
+        self.assertEqual([r['state'] for r in self.status()['runs']], ['failed', 'failed'])
 
     def test_diff_preview_is_local_pinned_and_separate_from_answer_usage(self):
         self.source.write_text('def page_limit():\n    return 42\n')

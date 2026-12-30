@@ -34,7 +34,15 @@ Ask a complete question on each line. For example, ask which service has
 an active alert, then ask which team owns the build named in the active
 alert. Type /quit to exit. Each question gets a new run, up to six calls,
 1,024 completion tokens and 45 seconds. The session accepts up to 32 lines.
-A failed question ends the session. Repository commands are unavailable.
+Repository commands are unavailable.
+
+If the model returns an invalid action, stops with an incomplete choice or
+uses all six calls without an answer, the CLI reports the failed run and its
+usage. With terminal input and output, you can ask a new question or inspect
+the snapshots locally. There is no automatic retry. Repeat /rows for each
+restricted question. A plain question can use all selected files. JSON and
+redirected sessions exit unsuccessfully on these failures. Other errors,
+including invalid citations, still end the session.
 
 The CLI captures each file once at startup. Restart to see edits. Keep the
 paths available for output checks. A question can share excerpts from all
