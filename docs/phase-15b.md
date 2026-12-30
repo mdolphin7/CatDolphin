@@ -53,6 +53,18 @@ run and does not change future questions. Use a literal of up to 256 bytes.
 More than 32 hits, a matching line over 512 characters or output over 64 KiB
 stops the session without partial search results.
 
+To inspect a possible connection locally, type /links 21,82,137 with two
+to eight distinct global row numbers from the same session. The command
+quotes those rows in your chosen order and lists the words shared by each
+neighboring pair. It compares case-sensitive runs of Unicode letters,
+numbers and underscores without normalization. Repeated words appear once.
+An empty list means no shared words. Common words can match by coincidence.
+This comparison cannot establish ownership or another factual relationship.
+
+JSON returns rows with snapshot digests and links with from, to and shared.
+The command does not call the model, create a run, count as a citation or
+restrict subsequent questions. Each command counts toward the session limit.
+
 Use the bracketed numbers to narrow one question after inspecting the hits.
 
 ~~~text

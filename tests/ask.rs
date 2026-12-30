@@ -3186,7 +3186,7 @@ fn document_chat_keeps_snapshot_and_reports_each_turn_separately() {
             .stdin
             .take()
             .unwrap()
-            .write_all(b"marker?\r\n\n/find Birch\n/rows 1,3 Owner?\n/quit\nignored\n")
+            .write_all(b"marker?\r\n\n/find Birch\n/links 3,1\n/rows 1,3 Owner?\n/quit\nignored\n")
             .unwrap();
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success());
@@ -3202,15 +3202,18 @@ fn document_chat_keeps_snapshot_and_reports_each_turn_separately() {
                 .lines()
                 .map(|s| serde_json::from_str(s).unwrap())
                 .collect();
-            assert_eq!(rows.len(), 3);
+            assert_eq!(rows.len(), 4);
             assert_eq!(rows[1]["matches"][0]["index"], 3);
-            assert_eq!(rows[2]["observed_rows"], json!([1, 3]));
-            assert_eq!(rows[2]["uncited_rows"], json!([1]));
-            assert_eq!(rows[2]["evidence"][0]["file"], 2);
-            assert_eq!(rows[2]["evidence"][0]["line"], 2);
-            assert_eq!(rows[2]["usage"]["calls"], 2);
+            assert_eq!(rows[2]["rows"][0], rows[1]["matches"][0]);
+            assert_eq!(rows[2]["links"], json!([{"from":3,"to":1,"shared":[]}]));
+            assert_eq!(rows[3]["observed_rows"], json!([1, 3]));
+            assert_eq!(rows[3]["uncited_rows"], json!([1]));
+            assert_eq!(rows[3]["evidence"][0]["file"], 2);
+            assert_eq!(rows[3]["evidence"][0]["line"], 2);
+            assert_eq!(rows[3]["usage"]["calls"], 2);
         } else {
             assert!(text.contains("[3] File 2:2"));
+            assert!(text.contains("[3] -> [1] shared: []"));
             assert!(text.contains("Observed rows: [1, 3] of [1, 3] selected"));
             assert!(text.contains("Selected rows not cited: [1]"));
             assert!(text.contains("File 2:2 | \"Birch"));

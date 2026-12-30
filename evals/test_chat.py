@@ -139,12 +139,32 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(len(requests), 4)
         self.assertEqual(self.status()['totals']['unreported_calls'], 4)
 
+    def test_document_links_show_ordered_literal_overlap_only(self):
+        self.source.write_text('North Birch Birch\nnot_selected')
+        notes = self.repo/'release.txt'
+        notes.write_text('Birch, North 猫\r\n猫 owner\nbirch')
+        requests = []
+        with model_server(response('answer'), requests=requests) as port:
+            cmd = self.cli + ['chat', '--model', 'fixture', '--port', str(port), '--json',
+                              '--file', self.source, '--file', notes]
+            out = subprocess.check_output(cmd, input='/links 1,3,4,5\n/rows 2 Question?\n', text=True, timeout=10)
+        local, answer = map(json.loads, out.splitlines())
+        self.assertEqual([row['index'] for row in local['rows']], [1, 3, 4, 5])
+        self.assertEqual([link['shared'] for link in local['links']], [['Birch', 'North'], ['猫'], []])
+        self.assertNotIn('not_selected', json.dumps(local))
+        self.assertEqual(answer['observed_rows'], [2])
+        self.assertEqual(self.status()['totals']['calls'], 2)
+        self.assertEqual(len(self.status()['runs']), 1)
+        for marker in ('/links', 'North', 'Birch'):
+            self.assertNotIn(marker, json.dumps(requests))
+
     def test_document_search_and_selection_limits_fail_before_inference(self):
         self.source.write_text('\n' + 'L'*513 + '\n' + 'many\n'*33)
         cmd = self.cli + ['chat', '--model', 'fixture', '--port', '1', '--file', self.source,
                           '--file', self.repo/'zones.py']
         for bad in ['/find many', '/find L', '/find ' + 'x'*257, '/rows 1 blank', '/rows 2 long',
-                    '/rows 0 zero', '/rows 3,3 twice', '/rows 3 /find x', '/rows 38 outside']:
+                    '/rows 0 zero', '/rows 3,3 twice', '/rows 3 /find x', '/rows 38 outside',
+                    '/links 1,3', '/links 2,3', '/links 3', '/links 3,3', '/links 3,38']:
             out = subprocess.run(cmd, input=bad+'\n', text=True, capture_output=True, timeout=8)
             self.assertTrue(out.returncode and not out.stdout, bad)
         self.assertFalse(self.status()['runs'])

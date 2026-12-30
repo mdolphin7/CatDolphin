@@ -1,4 +1,5 @@
 //! Bounded local Q&A. The model sees numbered excerpts and cannot choose paths.
+mod document_preview;
 mod repo;
 pub(crate) use repo::{
     Chat, IntegerMode, LookupOptions, Rule, changes, check_constants, confirm_pair, identifier,
@@ -171,48 +172,6 @@ impl<'a> Documents<'a> {
 
     fn check_outputs(&self) -> Result<()> {
         self.paths.iter().try_for_each(|p| snapshot::check_path(p))
-    }
-
-    fn find(&self, needle: &str, json: bool) -> Result<()> {
-        if needle.is_empty() || needle.len() > 256 {
-            return Err("expected a literal of 1-256 bytes".into());
-        }
-        let mut hits = Vec::new();
-        let mut index = 0;
-        for (file, snapshot) in self.files.iter().enumerate() {
-            for (line, excerpt) in snapshot.data.lines().enumerate() {
-                index += 1;
-                if excerpt.contains(needle) {
-                    if hits.len() == 32 || excerpt.chars().count() > source::EXCERPT_CHARS {
-                        return Err("too many matches or matching line too long".into());
-                    }
-                    hits.push((index, file + 1, line + 1, excerpt));
-                }
-            }
-        }
-        let bytes = if json {
-            let matches: Vec<_> = hits.iter().map(|&(index,file,line,excerpt)| json!({
-                "index":index, "file":file, "line":line, "excerpt":excerpt, "source_sha256":self.hashes[file-1]
-            })).collect();
-            let mut data = serde_json::to_vec(&json!({"matches": matches}))?;
-            data.push(b'\n');
-            data
-        } else {
-            let mut text = format!(
-                "Local matches: {}. Ordinary questions use all files.\n",
-                hits.len()
-            );
-            for (index, file, line, excerpt) in hits {
-                text.push_str(&format!("[{index}] File {file}:{line} | {excerpt:?}\n"));
-            }
-            text.into_bytes()
-        };
-        if bytes.len() > 65536 {
-            return Err("local matches too large".into());
-        }
-        self.check_outputs()?;
-        crate::output::publish(bytes, ())?;
-        Ok(())
     }
 
     fn ask(

@@ -232,13 +232,17 @@ impl Chat {
             let docs = Documents::open(&self.file)?;
             if interactive {
                 crate::output::warn(format!(
-                    "{} file snapshots in argument order. Local /find TEXT. Focus one question with /rows 1,2 QUESTION. 32 lines. /quit exits.\n",
+                    "{} file snapshots in argument order. Local /find TEXT or /links 1,2. Focus one question with /rows 1,2 QUESTION. 32 lines. /quit exits.\n",
                     self.file.len()
                 ));
             }
             for question in questions(&rt, interactive) {
                 let question = question?;
                 docs.check_outputs()?;
+                if let Some(numbers) = question.trim().strip_prefix("/links ") {
+                    docs.links(numbers.trim_start(), json)?;
+                    continue;
+                }
                 if let Some(needle) = question.trim().strip_prefix("/find ") {
                     docs.find(needle.trim_start(), json)?;
                     continue;
@@ -252,7 +256,9 @@ impl Chat {
                         )
                     }
                     None if question.trim_start().starts_with('/') => {
-                        return Err("use /find TEXT, /rows 1,2 QUESTION or /quit".into());
+                        return Err(
+                            "use /find TEXT, /links 1,2, /rows 1,2 QUESTION or /quit".into()
+                        );
                     }
                     None => (None, question.as_str()),
                 };
