@@ -38,6 +38,8 @@ For [independent repairs](phase-24.md), add --batch. Enter two to eight distinct
 
 The picker uses the same bounded plan bytes for preview and repair. Prompts use the controlling terminal. Standard output carries the repair JSON. Each task gets two attempts and 45 seconds. The CLI repeats its own checks and never applies the patch to your checkout. Use CATD_DB to select a ledger. Review the plan separately before starting, including goals and private suites omitted from the preview.
 
+After a successful run the picker shows changed lines on the terminal. Redirect stdout to a file outside the checkout to keep the complete JSON for review. The preview omits unchanged context, escapes special characters and skips diffs whose preview exceeds 2 KiB. Independent repairs stay separate even if their edits overlap. A jointly verified pair shows only the combined diff. Failed or cancelled runs have no preview. Nothing is applied. For the same preview with the CLI, use catd --json repair with --review-patch for a reviewed model repair with terminal stderr.
+
 For a single reviewed model repair, check stderr for the run state, attempt outcomes in order, reported tokens, calls and missing usage reports. For example, independent_failed followed by repeated means a candidate failed independent checks and the model proposed the same patch again. Missing reports leave the token total incomplete. If the summary is unavailable, inspect the ledger. Only use a patch after a successful exit. Paired runs include per-task outcomes and usage in their JSON report.
 
 ### Inspect one step at a time

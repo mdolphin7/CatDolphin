@@ -140,11 +140,39 @@ class PlanTest(unittest.TestCase):
                 for marker in markers:
                     self.assertIn(marker, display)
                 self.assertNotIn(b'private_', display)
+                if child.returncode:
+                    self.assertNotIn(b'changed lines only', display)
+                elif '--verify-pair' in options:
+                    self.assertIn(b'Jointly verified pair', display)
+                    self.assertNotIn(b'Independent repair', display)
+                    self.assertIn(b'+    return x + 2', display)
                 report.seek(0)
                 return child.returncode, report.read()
             finally:
                 if child.poll() is None:
                     child.kill()
+
+    @unittest.skipUnless(os.name == 'posix', 'requires a controlling terminal')
+    def test_terminal_single_review_keeps_json(self):
+        requests = []
+        with model_server([dict(line=2, replacement='return (x + 1) % 24')], requests=requests) as port:
+            code, output = self.terminal_picker(port, requests, [],
+                [(b'Task name: ', b'hour'), (b'Type repair hour: ', b'repair hour')],
+                [b'Single repair', b'changed lines only', b'-    return x + 1', b'+    return (x + 1) % 24'])
+        self.assertEqual(code, 0)
+        self.assertIn('+    return (x + 1) % 24', json.loads(output)['patch'])
+        self.assertFalse(git(self.root, 'status', '--porcelain'))
+
+    @unittest.skipUnless(os.name == 'posix', 'requires a controlling terminal')
+    def test_terminal_review_separates_independent_edits(self):
+        requests = []
+        edits = [dict(line=2, replacement='return (x + 1) % 24'), dict(line=2, replacement='return x + 2')]
+        with model_server(edits, requests=requests) as port:
+            code, output = self.terminal_picker(port, requests, ['--batch'],
+                [(b'Task numbers: ', b'1 2'), (b'Type batch 1 2: ', b'batch 1 2')],
+                [b'Independent repair hour', b'Independent repair step', b'+    return x + 2'])
+        self.assertEqual(code, 0)
+        self.assertNotIn('combined_patch', json.loads(output))
 
     @unittest.skipUnless(os.name == 'posix', 'requires a controlling terminal')
     def test_terminal_picker_requires_explicit_pair_confirmation(self):

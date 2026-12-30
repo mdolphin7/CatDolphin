@@ -668,6 +668,7 @@ mod tests {
         let mut spec = Repair {
             goal: "fix".into(),
             plan_stdin: false,
+            review_patch: false,
             also: Vec::new(),
             compact_repeats: false,
             record_experience: false,
