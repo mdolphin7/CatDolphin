@@ -150,6 +150,13 @@ struct Answer {
     verification: Option<&'static str>,
 }
 
+fn literal_match(text: &str, evidence: &[Evidence]) -> Result<&'static str> {
+    if !evidence.iter().any(|item| item.excerpt.contains(text)) {
+        return Err("answer is absent from the cited excerpts".into());
+    }
+    Ok("literal_match")
+}
+
 struct Documents<'a> {
     paths: &'a [PathBuf],
     files: Vec<Snapshot>,
@@ -181,9 +188,13 @@ impl<'a> Documents<'a> {
         &self,
         mut query: Query,
         selection: Option<&[usize]>,
+        extract: bool,
         ledger: &mut Ledger,
         publish: impl FnOnce(&Answer, &Ledger) -> Result<()>,
     ) -> Result<()> {
+        if extract && !matches!(selection, Some([_])) {
+            return Err("--extract requires /rows NUMBER QUESTION with one document row".into());
+        }
         // Split each snapshot independently, including final lines without a newline.
         let mut source = Source::review("", selection);
         let mut starts = Vec::new();
@@ -207,6 +218,10 @@ impl<'a> Documents<'a> {
             let Some(mut answer) = answer else {
                 return Ok(None);
             };
+            // The selected source already restricts observation and citation to one row.
+            if extract {
+                answer.verification = Some(literal_match(&answer.text, &answer.evidence)?);
+            }
             for item in &mut answer.evidence {
                 let file = starts.partition_point(|start| *start <= item.line);
                 let index = selection.map(|_| item.line);
@@ -301,9 +316,13 @@ impl Ask {
             );
         }
         if self.across {
-            return Documents::open(&self.file)?.ask(self.query, None, ledger, |answer, _| {
-                crate::publish_json(answer)
-            });
+            return Documents::open(&self.file)?.ask(
+                self.query,
+                None,
+                false,
+                ledger,
+                |answer, _| crate::publish_json(answer),
+            );
         }
         if self.query.compare {
             return self.compare(ledger);
@@ -539,10 +558,7 @@ impl Query {
                         }
                         Some("exact_line")
                     } else if self.verbatim {
-                        if !evidence.iter().any(|item| item.excerpt.contains(&text)) {
-                            return Err("answer is absent from the cited excerpts".into());
-                        }
-                        Some("literal_match")
+                        Some(literal_match(&text, &evidence)?)
                     } else {
                         self.check_json.then_some("json_syntax")
                     };
