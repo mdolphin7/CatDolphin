@@ -1,4 +1,5 @@
 //! Read raw object IDs and compare pinned blobs. No path from the tree becomes an argument.
+mod keys;
 use super::{Command, Duration, Path, Result, SEARCH_BYTES, SOURCE_PATHS, Stdio, head, json};
 use super::{Ledger, Query, Source, finish_run};
 use crate::process::capture_bytes;
@@ -371,6 +372,26 @@ pub(super) fn show_lookup(root: &Path, expected: &str, symbol: &str, json: bool)
     Ok(())
 }
 
+fn reviewed(root: &Path, base: &str, expected: &str) -> Result<(Preview, Vec<u8>)> {
+    let (preview, data) = load(root, base)?;
+    if preview.head != expected {
+        return Err("HEAD differs from the reviewed commit".into());
+    }
+    Ok((preview, data))
+}
+
+pub(super) fn show_keys(
+    root: &Path,
+    base: &str,
+    expected: &str,
+    numbers: &str,
+    json: bool,
+) -> Result<()> {
+    let (preview, _) = reviewed(root, base, expected)?;
+    let bytes = keys::render(&preview, numbers, json)?;
+    publish_preview(root, expected, bytes)
+}
+
 pub(super) fn show_diff(
     root: &Path,
     base: &str,
@@ -381,10 +402,7 @@ pub(super) fn show_diff(
     if symbol.is_some_and(|s| s.len() > 256 || !super::identifier(s)) {
         return Err("expected one ASCII identifier after /diff".into());
     }
-    let (preview, data) = load(root, base)?;
-    if preview.head != expected {
-        return Err("HEAD differs from the reviewed commit".into());
-    }
+    let (preview, data) = reviewed(root, base, expected)?;
     let bytes = match (json, symbol) {
         (true, None) => data,
         (true, Some(name)) => {
@@ -409,6 +427,10 @@ pub(super) fn show_diff(
             text.into_bytes()
         }
     };
+    publish_preview(root, expected, bytes)
+}
+
+fn publish_preview(root: &Path, expected: &str, bytes: Vec<u8>) -> Result<()> {
     if bytes.len() > SEARCH_BYTES {
         return Err("change preview too large".into());
     }
@@ -506,10 +528,7 @@ pub(in crate::ask) fn ask_changes(
     ledger: &mut Ledger,
     publish: impl FnOnce(serde_json::Value, &Ledger, i64, &str) -> Result<()>,
 ) -> Result<()> {
-    let (preview, _) = load(root, base)?;
-    if preview.head != expected {
-        return Err("HEAD differs from the reviewed commit".into());
-    }
+    let (preview, _) = reviewed(root, base, expected)?;
     let (text, rows) = preview.context(false, None)?;
     if rows.is_empty() {
         return Err("no eligible changed lines".into());

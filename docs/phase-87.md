@@ -118,6 +118,37 @@ matched. Use /lookup for unchanged code.
 **The filter does not restrict the next question.** Review the full diff
 before sharing it, or explicitly choose rows for one question as below.
 
+### Compare field names across files locally
+
+Use /diff to find the changed rows for each stage of a data flow. Supply
+one before,after pair per file in flow order. For example, if a producer
+uses rows 14 and 16, an adapter uses 2 and 4, and a consumer uses 6 and 8,
+type this command in the pinned review session.
+
+~~~text
+/keys 14,16,2,4,6,8
+~~~
+
+The terminal compares each written key to the next read key, separately
+before and after. A mismatch such as after [16] topic != [4] category
+points to the two rows to inspect. JSON includes both commits, the omission
+count, the selected evidence and a list of links. A mismatch is a reported
+result. Invalid selections and unsupported shapes stop without a report.
+
+Choose two to four distinct files. The first stage writes a single key,
+the last reads one, and each intermediate stage maps one key to another.
+Supported lines include Python returns like return {"label": event["topic"]}
+and single-parameter JavaScript or TypeScript export const arrow functions
+with a direct bracket read or a parenthesized object expression. Keys must
+be quoted ASCII identifiers. Dynamic keys and extra fields are unsupported.
+
+This local text comparison creates no run, sends no model input and executes
+no code. You specify the connections. The check cannot establish whether
+these lines execute, whether the files are connected, or whether the values
+have compatible types. The next question keeps its normal scope.
+
+### Ask about selected rows
+
 For one focused question, choose up to eight distinct bracketed numbers
 from /diff. Include at least one changed row from each side that has changes.
 For example, after checking the preview you could type
