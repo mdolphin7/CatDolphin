@@ -36,7 +36,7 @@ term, /clear to forget it, or /quit to exit.
 catd chat --repo ./fixture --model candidate --port 18153
 ~~~
 
-For multi-file review, [pin both revisions in chat](docs/phase-87.md#review-changes-across-files) after previewing the diff.
+Use /trace SYMBOL to inspect a Python caller chain locally. For multi-file review, [pin both revisions in chat](docs/phase-87.md#review-changes-across-files) after previewing the diff.
 
 ## Try a live repair
 
