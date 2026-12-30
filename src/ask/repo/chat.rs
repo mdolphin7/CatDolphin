@@ -126,7 +126,9 @@ impl Chat {
         let interactive = !json && io::stdin().is_terminal();
         if interactive {
             let scope = match review {
-                Some((from, to)) => format!("Changes only: {from} to {to}. Independent questions."),
+                Some((from, to)) => {
+                    format!("Changes only: {from} to {to}. /diff shows local evidence.")
+                }
                 None => format!(
                     "Read-only at {base}. /follow QUESTION reuses the last search term. /clear forgets it."
                 ),
@@ -158,8 +160,12 @@ impl Chat {
             }
             let publish = |receipt, ledger: &Ledger, id| display(receipt, ledger, id, json);
             if let Some((from, to)) = review {
+                if question.trim() == "/diff" {
+                    super::changes::show_diff(&root, from, to, json)?;
+                    continue;
+                }
                 if question.trim_start().starts_with('/') {
-                    return Err("change review accepts independent questions or /quit".into());
+                    return Err("change review accepts questions, /diff or /quit".into());
                 }
                 super::ask_changes(
                     &root,

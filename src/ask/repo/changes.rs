@@ -312,6 +312,32 @@ impl Preview {
     }
 }
 
+pub(super) fn show_diff(root: &Path, base: &str, expected: &str, json: bool) -> Result<()> {
+    let (preview, data) = load(root, base)?;
+    if preview.head != expected {
+        return Err("HEAD differs from the reviewed commit".into());
+    }
+    // context quotes source text and accepts only filtered ASCII paths.
+    let (context, _) = preview.context()?;
+    let bytes = if json {
+        data
+    } else {
+        let text = format!(
+            "{} -> {} | Omitted files: {}\n{context}",
+            preview.base, preview.head, preview.omitted
+        );
+        if text.len() > SEARCH_BYTES {
+            return Err("change preview too large".into());
+        }
+        text.into_bytes()
+    };
+    if !super::still_current(root, expected)? {
+        return Err("interrupted".into());
+    }
+    crate::output::publish(bytes, ())?;
+    Ok(())
+}
+
 pub(in crate::ask) fn ask_changes(
     root: &Path,
     base: &str,
