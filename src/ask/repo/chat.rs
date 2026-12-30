@@ -1,5 +1,7 @@
 //! A bounded terminal session. Only explicit follow-ups reuse a search term.
-use super::{Focus, Language, Ledger, LookupOptions, Query, Result, answer, focus, head, search};
+use super::{
+    Focus, Language, Ledger, Lookup, LookupOptions, Query, Result, answer, focus, head, search,
+};
 use std::{
     io::{self, BufRead, IsTerminal, Read},
     num::NonZeroU16,
@@ -64,18 +66,29 @@ fn select(question: &str) -> Result<Focus<'_>> {
     }
 }
 
-fn turn<'a>(question: &'a str, previous: Option<&'a str>) -> Result<(Focus<'a>, String)> {
+fn turn<'a>(
+    question: &'a str,
+    previous: Option<&'a (String, bool)>,
+) -> Result<(Focus<'a>, Option<String>, bool)> {
     let trimmed = question.trim();
     if !trimmed.starts_with('/') {
-        return Ok((select(question)?, question.to_owned()));
+        return Ok((select(question)?, Some(question.to_owned()), false));
+    }
+    if let Some(name) = trimmed.strip_prefix("/trace ") {
+        let name = name.trim_start();
+        if name.len() > 256 || !super::identifier(name) {
+            return Err("expected one Python identifier after /trace".into());
+        }
+        return Ok((Focus::Literal(name), None, true));
     }
     let rest = trimmed
         .strip_prefix("/follow ")
-        .ok_or("use /follow QUESTION, /clear or /quit")?;
-    let term = previous.ok_or("ask a question before using /follow")?;
+        .ok_or("use /trace SYMBOL, /follow QUESTION, /clear or /quit")?;
+    let (term, strict) = previous.ok_or("ask a question before using /follow")?;
     Ok((
         Focus::Literal(term),
-        format!("{term} {}", rest.trim_start()),
+        Some(format!("{term} {}", rest.trim_start())),
+        *strict,
     ))
 }
 
@@ -130,16 +143,16 @@ impl Chat {
                     format!("Changes only: {from} to {to}. /diff shows local evidence.")
                 }
                 None => format!(
-                    "Read-only at {base}. /follow QUESTION reuses the last search term. /clear forgets it."
+                    "Read-only at {base}. /trace SYMBOL shows Python callers. /follow QUESTION reuses the last search term. /clear forgets it."
                 ),
             };
             crate::output::warn(format!("{scope} 32 lines. /quit exits.\n"));
         }
-        let options = LookupOptions {
+        let mut options = LookupOptions {
             lookup_head: Some(base),
             ..Default::default()
         };
-        let mut topic: Option<String> = None;
+        let mut topic = None;
         for _ in 0..32 {
             if interactive {
                 crate::output::warn("catd> ".into());
@@ -181,14 +194,15 @@ impl Chat {
             if question.trim() == "/clear" {
                 continue;
             }
-            let (selection, prompt) = match turn(question, previous.as_deref()) {
+            let (selection, prompt, strict) = match turn(question, previous.as_ref()) {
                 Err(error) if interactive => {
                     crate::output::warn(format!("{error}\n"));
                     continue;
                 }
                 other => other?,
             };
-            let query = self.query(prompt)?;
+            options.callers = strict;
+            let query = prompt.map(|q| self.query(q)).transpose()?;
             let result = rt.block_on(async {
                 tokio::select! {
                     biased;
@@ -213,11 +227,47 @@ impl Chat {
                 Focus::Literal(term) => Some(term.to_owned()),
                 Focus::Question(..) => result.inferred_focus.clone(),
             };
-            answer(&root, &options, false, query, ledger, result, publish)?;
-            topic = next;
+            if let Some(query) = query {
+                answer(&root, &options, strict, query, ledger, result, publish)?;
+            } else {
+                show_trace(&root, &result, json)?;
+            }
+            topic = next.map(|name| (name, strict));
         }
         Ok(())
     }
+}
+
+fn show_trace(root: &std::path::Path, result: &Lookup, json: bool) -> Result<()> {
+    use std::fmt::Write;
+    let [start, end] = result.chain()?;
+    let source = &result.retrieved[start];
+    let test = &result.retrieved[end];
+    if !super::still_current(root, &result.base)? {
+        return Err("interrupted".into());
+    }
+    if json {
+        return crate::publish_json(result);
+    }
+    let mut text = format!(
+        "Visible Python chain at {}\n{}:{} | {}\n",
+        result.base,
+        source.path.escape_debug(),
+        source.line,
+        source.excerpt.trim().escape_debug()
+    );
+    for (caller, file, line) in result.caller_trace.as_ref().ok_or("missing trace")?.links() {
+        writeln!(text, "  -> {caller} at {}:{line}", file.escape_debug())?;
+    }
+    writeln!(
+        text,
+        "  -> {}:{} | {}",
+        test.path.escape_debug(),
+        test.line,
+        test.excerpt.trim().escape_debug()
+    )?;
+    crate::output::publish(text.into_bytes(), ())?;
+    Ok(())
 }
 
 fn display(mut receipt: serde_json::Value, ledger: &Ledger, id: i64, json: bool) -> Result<()> {

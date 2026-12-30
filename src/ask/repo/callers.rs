@@ -73,6 +73,12 @@ fn simple_line(text: &str) -> bool {
 }
 
 impl Trace {
+    pub(super) fn links(&self) -> impl Iterator<Item = (&str, &str, usize)> {
+        self.edges
+            .iter()
+            .map(|e| (e.caller.as_str(), e.caller_file.as_str(), e.call_line))
+    }
+
     // Zero-based evidence rows. This checks visible lexical links only.
     pub(super) fn endpoints(&self, rows: &[Row]) -> Option<[usize; 2]> {
         let [test] = self.tests.as_slice() else {

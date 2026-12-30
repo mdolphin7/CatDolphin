@@ -48,6 +48,29 @@ with the corrected question. EOF, /quit and Ctrl+C end the session. A changed
 HEAD, other lookup error, invalid response or oversized input stops processing. Check
 the exit code before consuming output. Start a new session to change commits.
 
+## Trace a Python function to its downstream test
+
+In an ordinary repository session, try the following with a function that
+has a single visible chain of return wrappers to a downstream assertion.
+
+~~~text
+/trace used_blocks
+/follow Which calculation does the downstream test exercise? Cite both the original return and the final assertion.
+/clear
+~~~
+
+The trace uses the [strict caller checks](phase-57.md) on the pinned commit.
+It prints the source return, intermediate callers and final test location
+without a model request or ledger run. JSON mode returns the same lookup as
+catd locate with --callers. The links are lexical hints. No code runs.
+A missing or ambiguous chain stops the session without a trace.
+
+Only an explicit /follow sends a new question about this trace to the model.
+Each such turn retrieves the chain again and requires citations to both ends.
+A missing citation withholds the answer and ends the session. Earlier trace
+output remains available. A regular question or /clear resets trace mode.
+Change review sessions do not accept /trace.
+
 ## Review changes across files
 
 Preview the changes locally first. Review all displayed source and removed

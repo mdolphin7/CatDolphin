@@ -581,6 +581,16 @@ pub(super) fn ask(
     )
 }
 
+impl Lookup {
+    fn chain(&self) -> Result<[usize; 2]> {
+        self.caller_trace
+            .as_ref()
+            .filter(|_| !self.candidates_truncated)
+            .and_then(|trace| trace.endpoints(&self.retrieved))
+            .ok_or_else(|| "expected one complete visible caller chain to a test assertion".into())
+    }
+}
+
 fn answer(
     root: &Path,
     options: &LookupOptions,
@@ -590,18 +600,9 @@ fn answer(
     mut result: Lookup,
     publish: impl FnOnce(serde_json::Value, &Ledger, i64) -> Result<()>,
 ) -> Result<()> {
-    let required = if require_chain_citations {
-        Some(
-            result
-                .caller_trace
-                .as_ref()
-                .filter(|_| !result.candidates_truncated)
-                .and_then(|trace| trace.endpoints(&result.retrieved))
-                .ok_or("expected one complete visible caller chain to a test assertion")?,
-        )
-    } else {
-        None
-    };
+    let required = require_chain_citations
+        .then(|| result.chain())
+        .transpose()?;
     let context = result
         .retrieved
         .iter()

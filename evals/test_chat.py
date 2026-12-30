@@ -89,6 +89,44 @@ class ChatTest(unittest.TestCase):
             self.assertEqual(len(requests), 2)
             self.assertEqual(json.loads(result.stdout)['text'], '37')
 
+    def test_trace_is_local_and_follow_requires_both_endpoints(self):
+        self.source.write_text('def page_limit(x):\n    return x + 1\n')
+        (self.repo/'service.py').write_text('from pages import page_limit as calc\ndef total(n):\n    return calc(n) * 2\n')
+        test = self.repo/'test_service.py'
+        test.write_text('from service import total\nassert total(6) == 14\n')
+        base = self.commit()
+        trace = '/trace page_limit\n'
+        preview = json.loads(subprocess.check_output(self.cli + ['locate', 'page_limit', '--callers',
+                                                                 '--repo', self.repo], timeout=6))
+        endpoints = [i for i, row in enumerate(preview['retrieved'], 1)
+                     if row['line'] == 2 and row['path'] in ('pages.py', 'test_service.py')]
+        self.assertEqual(len(endpoints), 2)
+        actions = [dict(action='read', start=1), dict(action='answer', text='ok', lines=endpoints)]
+        requests = []
+        with model_server(actions + response('partial') + response('12'), requests=requests) as port:
+            cmd = self.command(port)
+            text = subprocess.check_output(cmd, input=trace, text=True, timeout=8)
+            for marker in (base, 'pages.py:2', 'total at service.py:3', 'test_service.py:2'):
+                self.assertIn(marker, text)
+            self.assertFalse(self.status()['runs'] or requests)
+            data = trace + '/follow Which assertion?\n'
+            out = subprocess.check_output(cmd + ['--json'], input=data, text=True, timeout=12)
+            local, answer = map(json.loads, out.splitlines())
+            self.assertEqual(local, preview)
+            self.assertEqual(answer['usage']['calls'], 2)
+            partial = subprocess.run(cmd + ['--json'], input=data, text=True, capture_output=True, timeout=12)
+            self.assertTrue(partial.returncode)
+            self.assertEqual(json.loads(partial.stdout), preview)
+            out = subprocess.check_output(cmd + ['--json'], input=trace+'zone_size?', text=True, timeout=12)
+            self.assertNotIn('caller_trace', json.loads(out.splitlines()[1]))
+            (self.repo/'test_more.py').write_text(test.read_text())
+            self.commit()
+            for invalid in [trace, '/trace page_limit other', '/trace zone_size', '/trace']:
+                r = subprocess.run(cmd, input=invalid, text=True, capture_output=True, timeout=8)
+                self.assertTrue(r.returncode and not r.stdout)
+        self.assertEqual(len(requests), 6)
+        self.assertNotIn('/trace', json.dumps(requests))
+
     def test_diff_preview_is_local_pinned_and_separate_from_answer_usage(self):
         self.source.write_text('def page_limit():\n    return 42\n')
         (self.repo/'noise.py').write_text('# \x1b[2J\n')
