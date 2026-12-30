@@ -101,6 +101,20 @@ modes. It never retries automatically. Each new question has its own budget.
 JSON and redirected sessions still stop on a missing citation. Other errors
 such as a changed commit stop the session. Check the ledger for failed runs.
 
+To inspect a related setting outside the diff, type /lookup MAX_WAIT in
+change review. This explicitly searches eligible committed source at the
+pinned HEAD, including unchanged files. Use it only if matching source
+lines are safe to display locally. The command shows up to 32 matching
+lines without adjacent context. A larger result fails without partial output.
+It accepts one ASCII identifier of up to 256 bytes and uses the repository
+search's ASCII token boundaries and [review path filters](phase-37.md).
+The filters are heuristic. Zero matches cannot establish absence.
+
+A lookup counts toward the session line limit. It creates no run and sends
+nothing to the model. The next question still sees only the reviewed diff.
+JSON mode returns head, symbol and matches. These are local text matches,
+not verified bindings or model citations.
+
 The terminal labels each cited location before or after. It counts distinct
 changed lines cited out of all changed lines in the preview. Uncited counts
 are grouped by file and side. Context lines do not count. A replacement

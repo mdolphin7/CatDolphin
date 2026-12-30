@@ -268,6 +268,36 @@ class ChatTest(unittest.TestCase):
             self.assertEqual({e['path'] for e in row['evidence']}, {'pages.py', 'zones.py'})
         self.assertEqual(self.status()['totals']['calls'], 6)
 
+    def test_review_lookup_never_forwards_unchanged_matches(self):
+        (self.repo/'client.py').write_text('MAX_WAIT = 30\n# adjacent_marker\n')
+        (self.repo/'secret.py').write_text('MAX_WAIT = 999\n')
+        base = self.commit()
+        self.source.write_text('timeout = 75\n')
+        head = self.commit()
+        requests = []
+        actions = [dict(action='read', start=1), dict(action='answer', text='ok', lines=[1, 2])]
+        with model_server(actions, requests=requests) as port:
+            cmd = self.command(port) + ['--changes-since', base, '--expect-head', head, '--json']
+            data = '/lookup MAX_WAIT\n/lookup MISSING\nWhat changed?\n'
+            result = subprocess.check_output(cmd, input=data, text=True, timeout=15)
+        lookup, missing, answer = map(json.loads, result.splitlines())
+        self.assertEqual((lookup['head'], lookup['symbol']), (head, 'MAX_WAIT'))
+        self.assertEqual([m['excerpt'] for m in lookup['matches']], ['MAX_WAIT = 30'])
+        self.assertFalse(missing['matches'])
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(len(self.status()['runs']), 1)
+        for marker in ('MAX_WAIT', '/lookup', 'client.py', 'MISSING', 'adjacent_marker'):
+            self.assertNotIn(marker, json.dumps([requests, answer]))
+
+    def test_review_lookup_rejects_excess_matches_without_partial_output(self):
+        (self.repo/'limits.py').write_text('MAX_WAIT = 1\n' * 33)
+        head = self.commit()
+        cmd = self.command(1) + ['--changes-since', self.base, '--expect-head', head]
+        result = subprocess.run(cmd, input='/lookup MAX_WAIT\n', text=True, capture_output=True, timeout=12)
+        self.assertTrue(result.returncode and not result.stdout)
+        self.assertIn('too many local matches', result.stderr)
+        self.assertFalse(self.status()['runs'])
+
     def test_review_counts_only_changed_citations_and_names_visible_gaps(self):
         self.source.write_text('def page_limit():\n    return 40\n')
         (self.repo/'zones.py').unlink()

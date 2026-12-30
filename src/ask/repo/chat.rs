@@ -140,7 +140,9 @@ impl Chat {
         if interactive {
             let scope = match review {
                 Some((from, to)) => {
-                    format!("Changes only: {from} to {to}. /diff shows local evidence.")
+                    format!(
+                        "Model scope: changes from {from} to {to}. Local only: /diff or /lookup SYMBOL at HEAD."
+                    )
                 }
                 None => format!(
                     "Read-only at {base}. /trace SYMBOL shows Python callers. /follow QUESTION reuses the last search term. /clear forgets it."
@@ -192,8 +194,14 @@ impl Chat {
                     super::changes::show_diff(&root, from, to, json)?;
                     continue;
                 }
+                if let Some(symbol) = question.trim().strip_prefix("/lookup ") {
+                    super::changes::show_lookup(&root, to, symbol.trim_start(), json)?;
+                    continue;
+                }
                 if question.trim_start().starts_with('/') {
-                    return Err("change review accepts questions, /diff or /quit".into());
+                    return Err(
+                        "change review accepts questions, /diff, /lookup SYMBOL or /quit".into(),
+                    );
                 }
                 super::ask_changes(
                     &root,
