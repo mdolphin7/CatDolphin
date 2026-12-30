@@ -151,6 +151,27 @@ no code. You specify the connections. The check cannot establish whether
 these lines execute, whether the files are connected, or whether the values
 have compatible types. The next question keeps its normal scope.
 
+### Compare integer settings locally
+
+In a pinned change review, use /diff to find the bracketed row numbers.
+Enter /rows with **no question** to compare one to four before,after pairs.
+For example, if rows 1 and 2 change a server limit and rows 3 and 4 change
+its client counterpart, enter the following.
+
+~~~text
+/rows 1,2,3,4
+~~~
+
+Each pair must contain two changed lines with the same file and identifier.
+Use each file and identifier combination once. Supported lines include
+Python LIMIT = 40 and JavaScript or TypeScript export const limit = 40;
+with canonical unsigned decimals below 2^53. The local report gives each
+literal and its signed change (after minus before). JSON includes values,
+selected evidence, both commits and the omission count. An invalid pair
+rejects the whole request. This checks selected text only. It cannot prove
+runtime values or compatible units. No code runs and no model is contacted.
+Adding a question after the numbers still requests a model answer.
+
 ### Ask about selected rows
 
 For one focused question, choose up to eight distinct bracketed numbers

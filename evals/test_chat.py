@@ -551,6 +551,38 @@ class ChatTest(unittest.TestCase):
         for marker in ('/diff', 'OTHER', 'LIMIT = 999', 'LIMIT = 1000'):
             self.assertNotIn(marker, json.dumps(requests))
 
+    def test_review_row_pairs_compare_local_literals_without_model_access(self):
+        self.source.write_text('LIMIT = 40\nWAIT = 3\n')
+        client = self.repo/'client.ts'
+        client.write_text('export const limit = 32;\n')
+        base = self.commit()
+        self.source.write_text('LIMIT = 12\nWAIT = 5\n')
+        client.write_text('export const limit = 44;\n')
+        (self.repo/'test_hidden.py').write_text('LIMIT = 999\n')
+        head = self.commit()
+        self.source.write_text('LIMIT = 666\n')
+        cmd = self.command(1) + ['--changes-since', base, '--expect-head', head]
+        selection = '/rows  3,5,1,2,4,6\n'
+        output = subprocess.check_output(cmd + ['--json'], input='/diff LIMIT\n'+selection, text=True, timeout=10)
+        filtered, report = map(json.loads, output.splitlines())
+        self.assertEqual((report['base'], report['head'], report['omitted']), (base, head, 1))
+        self.assertEqual(report['evidence'][:2], filtered['matches'])
+        self.assertEqual([r['index'] for r in report['evidence']], [3, 5, 1, 2, 4, 6])
+        self.assertEqual(report['values'], [
+            dict(path='pages.py', name='LIMIT', before=40, after=12, delta=-28),
+            dict(path='client.ts', name='limit', before=32, after=44, delta=12),
+            dict(path='pages.py', name='WAIT', before=3, after=5, delta=2)])
+        text = subprocess.check_output(cmd, input=selection, text=True, timeout=10)
+        self.assertIn('[3] before pages.py:1 = 40 -> [5] after pages.py:1 = 12 | delta -28', text)
+        self.assertIn('delta +12', text)
+        for invalid in ['1,2,3', '1,5', '3,6', '2,1', '1,2,1,2', '1,2,3,6']:
+            out = subprocess.run(cmd, input=f'/rows {invalid}\n', capture_output=True, text=True, timeout=8)
+            self.assertTrue(out.returncode and not out.stdout)
+        self.commit()
+        stale = subprocess.run(cmd, input=selection, capture_output=True, text=True, timeout=8)
+        self.assertTrue(stale.returncode and not stale.stdout)
+        self.assertFalse(self.status()['runs'])
+
     def test_selected_literal_order_is_an_advisory_check_without_rewriting(self):
         self.source.write_text('LIMIT = 18\n')
         base = self.commit()

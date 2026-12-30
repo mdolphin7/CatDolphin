@@ -508,6 +508,72 @@ fn select_rows(numbers: &str, rows: &[Citation<'_>]) -> Result<Vec<usize>> {
     Ok(selected)
 }
 
+fn assignment(row: &Citation<'_>) -> Option<(String, u64)> {
+    let bindings = super::integers::bindings(&row.row.text, row.path)?;
+    if !row.row.changed || bindings.len() != 1 {
+        return None;
+    }
+    let (name, (_, value)) = bindings.into_iter().next()?;
+    Some((name, value))
+}
+
+pub(super) fn show_values(
+    root: &Path,
+    base: &str,
+    expected: &str,
+    numbers: &str,
+    json: bool,
+) -> Result<()> {
+    let (preview, _) = reviewed(root, base, expected)?;
+    let (_, rows) = preview.context(false, None)?;
+    let selected = select_rows(numbers, &rows)?;
+    let evidence: Vec<_> = selected.iter().map(|i| &rows[i - 1]).collect();
+    let (pairs, remainder) = evidence.as_chunks::<2>();
+    let invalid = "expected changed before,after integer assignments with matching paths and names";
+    if !remainder.is_empty() {
+        return Err(invalid.into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut values = Vec::new();
+    let mut text = format!(
+        "Selected integer literals | {base} -> {expected} | Omitted files: {}\n",
+        preview.omitted
+    );
+    for &[a, b] in pairs {
+        let (name, before) = assignment(a).ok_or(invalid)?;
+        let (other, after) = assignment(b).ok_or(invalid)?;
+        if a.side != "before"
+            || b.side != "after"
+            || a.path != b.path
+            || name != other
+            || !seen.insert((a.path, name.clone()))
+        {
+            return Err(invalid.into());
+        }
+        // Both canonical decimals are below 2^53.
+        let delta = after as i64 - before as i64;
+        if json {
+            values.push(
+                json!({"path":a.path, "name":name, "before":before, "after":after, "delta":delta}),
+            );
+        } else {
+            text.push_str(&format!("{name} | [{}] before {}:{} = {before} -> [{}] after {}:{} = {after} | delta {delta:+}\n",
+                a.index, a.path, a.row.line, b.index, b.path, b.row.line));
+        }
+    }
+    let bytes = if json {
+        let mut data = serde_json::to_vec(
+            &json!({"base":base,"head":expected,"omitted":preview.omitted,
+            "values":values,"evidence":evidence}),
+        )?;
+        data.push(b'\n');
+        data
+    } else {
+        text.into_bytes()
+    };
+    publish_preview(root, expected, bytes)
+}
+
 // Compare the literal text in operator-selected order, never inferred runtime values.
 fn literal_order(
     answer: &str,
@@ -523,13 +589,9 @@ fn literal_order(
         let citation = evidence
             .iter()
             .find(|c| c.index == *index && c.row.changed)?;
-        let assignments = super::integers::bindings(&citation.row.text, citation.path)?;
-        if assignments.len() != 1 {
-            return None;
-        }
-        let (_, expected) = assignments.values().next()?;
+        let (_, expected) = assignment(citation)?;
         let value = super::integers::decimal(parts.next()?.trim_ascii())?;
-        matches &= value == *expected;
+        matches &= value == expected;
     }
     if parts.next().is_some() {
         return None;
