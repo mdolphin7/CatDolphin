@@ -275,7 +275,7 @@ struct Citation<'a> {
 }
 
 impl Preview {
-    fn context(&self) -> Result<(String, Vec<Citation<'_>>)> {
+    fn context(&self, numbered: bool) -> Result<(String, Vec<Citation<'_>>)> {
         let mut text = String::new();
         let mut rows = Vec::new();
         for file in &self.files {
@@ -286,6 +286,10 @@ impl Preview {
                 for row in lines {
                     // Quoting keeps every physical source line in one tool row, including CRLF.
                     let kind = if row.changed { "changed" } else { "context" };
+                    let index = rows.len() + 1;
+                    if numbered {
+                        text.push_str(&format!("[{index}] "));
+                    }
                     let entry =
                         format!("{side} {kind} {}:{} | {:?}", file.path, row.line, row.text);
                     if text.len() + entry.len() + 1 > SEARCH_BYTES {
@@ -294,7 +298,7 @@ impl Preview {
                     text.push_str(&entry);
                     text.push('\n');
                     rows.push(Citation {
-                        index: rows.len() + 1,
+                        index,
                         side,
                         revision,
                         path: &file.path,
@@ -369,7 +373,7 @@ pub(super) fn show_diff(root: &Path, base: &str, expected: &str, json: bool) -> 
         data
     } else {
         // A local preview can still show omissions without any citable lines.
-        let (context, _) = preview.context()?;
+        let (context, _) = preview.context(true)?;
         let text = format!(
             "{} -> {} | Omitted files: {}\n{context}",
             preview.base, preview.head, preview.omitted
@@ -420,7 +424,7 @@ pub(in crate::ask) fn ask_changes(
     if preview.head != expected {
         return Err("HEAD differs from the reviewed commit".into());
     }
-    let (text, rows) = preview.context()?;
+    let (text, rows) = preview.context(false)?;
     if rows.is_empty() {
         return Err("no eligible changed lines".into());
     }
@@ -448,16 +452,24 @@ pub(in crate::ask) fn ask_changes(
                 }
                 evidence.push(&rows[index]);
             }
-            for side in ["before", "after"] {
-                if rows.iter().any(|c| c.side == side && c.row.changed)
+            let missing = |side: &str| {
+                rows.iter().any(|c| c.side == side && c.row.changed)
                     && !evidence.iter().any(|c| c.side == side && c.row.changed)
-                {
-                    return Err(super::MissingCitation {
-                        id,
-                        reason: "cite a changed row from each available side",
-                    }
-                    .into());
+            };
+            let reason = match (missing("before"), missing("after")) {
+                (true, true) => {
+                    Some("cite a changed row from each available side (missing before and after)")
                 }
+                (true, false) => {
+                    Some("cite a changed row from each available side (missing before)")
+                }
+                (false, true) => {
+                    Some("cite a changed row from each available side (missing after)")
+                }
+                (false, false) => None,
+            };
+            if let Some(reason) = reason {
+                return Err(super::MissingCitation { id, reason }.into());
             }
             let summary = citation_summary(&rows, &evidence);
             let receipt = json!({

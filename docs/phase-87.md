@@ -87,14 +87,20 @@ Ask independent questions such as “Do the producer and consumer still agree?
 Cite both versions of each file.” The session stays on that diff. Use /diff to
 inspect the local evidence without a model request or a new
 ledger run. It shows quoted lines with before/after and changed/context
-labels. In JSON mode this command emits a preview object like catd changes,
+labels. The bracketed number is the evidence row for this diff. The number
+after the file name is the source line. For example, [4] after changed
+service.py:2 means evidence row 4 is line 2 of the new service.py. Use these
+row numbers to check the answer or ask a more specific question. A local
+preview does not count as a model observation.
+
+In JSON mode this command emits a preview object like catd changes,
 with files instead of an answer and usage. It counts toward the 32-line
 limit. A preview can show only omissions or lines too long for model
 citations. In either case, questions fail before inference. Use /quit to
 exit. Each question rebuilds the bounded evidence and
 uses the [same citation checks as a single change question](phase-38.md).
-If the model omits a required side, the terminal reports the failed run and
-usage without showing the answer. Ask another question or inspect /diff.
+If the model omits a required side, the terminal identifies the missing side
+and reports the failed run and usage without showing the answer. Ask another question or inspect /diff.
 
 This recovery requires terminal input and output in both trace and review
 modes. It never retries automatically. Each new question has its own budget.

@@ -144,7 +144,7 @@ class ChatTest(unittest.TestCase):
     def check_recovery(self, extra, endpoints, trace=False):
         import pty
         requests = []
-        partial = [[i] for i in endpoints] if trace else [[1]]
+        partial = [[i] for i in endpoints]
         actions = []
         for lines in partial + [endpoints]:
             text = 'complete-answer' if lines == endpoints else 'partial-answer'
@@ -178,6 +178,8 @@ class ChatTest(unittest.TestCase):
                         self.assertNotIn(b'partial-answer', withheld)
                         self.assertIn(b'Answer withheld', withheld)
                         self.assertIn(b'20 reported tokens', withheld)
+                        if not trace:
+                            self.assertIn(b'missing after' if i == 0 else b'missing before', withheld)
                         self.assertEqual(len(requests), 2 * (i + 1))
                     os.write(master, prefix + b'Show both locations.\n')
                     self.assertIn(b'complete-answer', prompt())
@@ -202,8 +204,8 @@ class ChatTest(unittest.TestCase):
         with model_server(actions, requests=requests) as port:
             cmd = self.command(port) + flags
             text = subprocess.check_output(cmd, input='/diff\n/quit\n', text=True, timeout=8)
-            self.assertIn('before changed pages.py:2', text)
-            self.assertIn('after context pages.py:1', text)
+            self.assertIn('[2] before changed pages.py:2', text)
+            self.assertIn('[3] after context pages.py:1', text)
             self.assertIn('Omitted files: 2', text)
             for marker in ('private_marker', 'dirty checkout', '\x1b'):
                 self.assertNotIn(marker, text)
@@ -216,6 +218,18 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(len(requests), 2)
         self.assertNotIn('/diff', json.dumps(requests))
         self.assertEqual(self.source.read_text(), 'dirty checkout')
+
+    def test_context_only_review_identifies_both_missing_sides(self):
+        self.source.write_text('def page_limit():\n    return 42\n')
+        head = self.commit()
+        actions = [dict(action='read', start=1), dict(action='answer', text='unsupported', lines=[1, 3])]
+        with model_server(actions) as port:
+            cmd = self.command(port) + ['--changes-since', self.base, '--expect-head', head]
+            out = subprocess.run(cmd, input='Compare?\n', capture_output=True, text=True, timeout=10)
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertIn('missing before and after', out.stderr)
+        self.assertNotIn('unsupported', out.stderr)
+        self.assertEqual(self.status()['runs'][0]['state'], 'failed')
 
     def test_local_diff_does_not_require_model_eligible_evidence(self):
         git(self.repo, 'restore', 'pages.py')
@@ -256,8 +270,8 @@ class ChatTest(unittest.TestCase):
         self.assertNotIn('first-marker', json.dumps(requests[2:]))
         for marker in ('private_marker', 'dirty checkout'):
             self.assertNotIn(marker, out + human + json.dumps(requests))
-        self.assertIn('before pages.py:1', human)
-        self.assertIn('after zones.py:1', human)
+        self.assertIn('[1] before pages.py:1', human)
+        self.assertIn('[6] after zones.py:1', human)
         self.assertIn('Changed lines cited: 6/6 in preview', human)
         self.assertNotIn('Uncited:', human)
         self.assertIn('Omitted files: 1', human)
