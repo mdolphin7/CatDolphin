@@ -150,6 +150,71 @@ struct Answer {
     verification: Option<&'static str>,
 }
 
+// Reject a cut inside a digit run, after a sign or on either side of
+// punctuation between digits. A sentence-ending period is still a boundary.
+fn cuts_number(left: &str, right: &str) -> bool {
+    let digit = |c: char| c.is_ascii_digit();
+    let separators = ['.', ',', ':', '/', '-', '_'];
+    let sign = ['+', '-', '−'];
+    if right.starts_with(digit) {
+        return left.ends_with(digit)
+            || left.ends_with(sign)
+            || left.ends_with('.')
+            || left
+                .strip_suffix(separators)
+                .is_some_and(|s| s.ends_with(digit));
+    }
+    if left.ends_with(sign)
+        && right
+            .strip_prefix('.')
+            .is_some_and(|s| s.starts_with(digit))
+    {
+        return true;
+    }
+    left.ends_with(digit)
+        && right
+            .strip_prefix(separators)
+            .is_some_and(|s| s.starts_with(digit))
+}
+
+fn extracted_literal(line: &str, text: &str) -> bool {
+    // Check overlapping occurrences too. A later standalone match is enough.
+    line.char_indices().any(|(start, _)| {
+        let (prefix, rest) = line.split_at(start);
+        rest.strip_prefix(text).is_some_and(|suffix| {
+            !cuts_number(prefix, rest) && !cuts_number(&line[..start + text.len()], suffix)
+        })
+    })
+}
+
+#[test]
+fn extraction_preserves_numeric_boundaries() {
+    for (source, part) in [
+        ("at 09:20 UTC", "09"),
+        ("at 09:20 UTC", "20"),
+        ("+8.25", "8.25"),
+        ("-.5", ".5"),
+        (".5", "5"),
+        ("−350", "350"),
+        ("-12", "12"),
+        ("1,250", "250"),
+        ("00123", "123"),
+        ("13.75", "13."),
+        ("limit 12.5", "limit 12"),
+        ("2026-12-05", "12-05"),
+        ("1_000", "1"),
+        ("5/10", "10"),
+        ("09:20:30", "09:20"),
+    ] {
+        assert!(!extracted_literal(source, part), "{source} / {part}");
+        assert!(extracted_literal(source, source));
+    }
+    assert!(extracted_literal("原值 150, now 15.", "15"));
+    assert!(extracted_literal("deadline:09:20 UTC", "09:20"));
+    assert!(extracted_literal("ready", "ready"));
+    assert!(!extracted_literal("ready", "closed"));
+}
+
 fn literal_match(text: &str, evidence: &[Evidence]) -> Result<&'static str> {
     if !evidence.iter().any(|item| item.excerpt.contains(text)) {
         return Err("answer is absent from the cited excerpts".into());
@@ -221,6 +286,14 @@ impl<'a> Documents<'a> {
             // The selected source already restricts observation and citation to one row.
             if extract {
                 answer.verification = Some(literal_match(&answer.text, &answer.evidence)?);
+                if answer.text.bytes().any(|b| b.is_ascii_digit())
+                    && !answer
+                        .evidence
+                        .iter()
+                        .any(|item| extracted_literal(&item.excerpt, &answer.text))
+                {
+                    return Err("extracted answer splits a number in the cited row".into());
+                }
             }
             for item in &mut answer.evidence {
                 let file = starts.partition_point(|start| *start <= item.line);
