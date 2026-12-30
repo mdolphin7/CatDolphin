@@ -2,7 +2,7 @@
 mod repo;
 pub(crate) use repo::{
     Chat, IntegerMode, LookupOptions, Rule, changes, check_constants, confirm_pair, identifier,
-    locate, module_paths, still_current,
+    locate, module_paths, preview_pair, still_current,
 };
 mod snapshot;
 mod source;

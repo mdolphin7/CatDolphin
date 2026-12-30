@@ -345,11 +345,11 @@ async fn grep_at(
 }
 
 #[derive(Serialize)]
-struct Candidate {
+pub(crate) struct Candidate {
     file: String,
     definition_line: usize,
     test: String,
-    import_line: usize,
+    pub(crate) import_line: usize,
     assertion_line: usize,
     #[serde(skip)]
     ambiguous_module: bool,
@@ -463,14 +463,35 @@ pub(crate) async fn confirm_pair(
     symbol: &str,
     file: &str,
     test: &str,
-) -> Result<usize> {
+) -> Result<Candidate> {
     let mut remaining = SEARCH_BYTES;
     let rows = search_at(root, symbol, base, &mut remaining).await?;
-    let (links, truncated) = candidates(&rows, symbol);
+    let (mut links, truncated) = candidates(&rows, symbol);
     if !truncated && matches!(links.as_slice(), [pair] if pair.file == file && pair.test == test) {
-        return Ok(links[0].import_line);
+        return Ok(links.remove(0));
     }
     Err("expected one candidate matching the approved paths".into())
+}
+
+pub(crate) fn preview_pair(
+    root: &Path,
+    base: &str,
+    symbol: &str,
+    file: &str,
+    test: &str,
+) -> Result<Candidate> {
+    let lookup = async {
+        check_reviewed(root, base).await?;
+        let candidate = confirm_pair(root, base, symbol, file, test).await?;
+        check_reviewed(root, base).await?;
+        Ok(candidate)
+    };
+    interruptible(async {
+        tokio::time::timeout(Duration::from_secs(10), lookup)
+            .await
+            .map_err(|_| "task lookup timed out")?
+    })?
+    .ok_or_else(|| "task lookup interrupted".into())
 }
 
 fn lookup(
@@ -534,14 +555,18 @@ async fn check_reviewed(root: &Path, expected: &str) -> Result<()> {
 }
 
 pub(crate) fn still_current(root: &Path, expected: &str) -> Result<bool> {
+    Ok(interruptible(check_reviewed(root, expected))?.is_some())
+}
+
+fn interruptible<T>(check: impl Future<Output = Result<T>>) -> Result<Option<T>> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     rt.block_on(async {
         tokio::select! {
             biased;
-            signal = tokio::signal::ctrl_c() => signal.map(|_| false).map_err(Into::into),
-            checked = check_reviewed(root, expected) => checked.map(|_| true),
+            signal = tokio::signal::ctrl_c() => signal.map(|_| None).map_err(Into::into),
+            checked = check => checked.map(Some),
         }
     })
 }
