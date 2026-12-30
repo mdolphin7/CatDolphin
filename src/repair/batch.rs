@@ -183,7 +183,7 @@ async fn run(
                 signal??;
                 return Ok(Outcome::Cancelled);
             }
-            result = timeout(Duration::from_secs(first.timeout_secs), workspace::preflight(first)) => {
+            result = timeout(Duration::from_secs(first.timeout_secs), workspace::preflight(tasks)) => {
                 result.map_err(|_| "integration preflight timed out")?
                     .map_err(|_| "integration inputs unavailable at reviewed HEAD")?;
             }

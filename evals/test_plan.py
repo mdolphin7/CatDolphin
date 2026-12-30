@@ -254,6 +254,43 @@ class PlanTest(unittest.TestCase):
         for marker in ['combined.py', 'dirty checkout', 'test_hidden_sum']:
             self.assertNotIn(marker, json.dumps(requests) + out.stdout + out.stderr)
 
+    def test_preflight_checks_both_pinned_links_before_starting_children(self):
+        edits = self.cross_file_fixture()
+        flags = ['--also', 'step', '--verify-pair']
+        requests = []
+        with model_server(edits, requests=requests) as port:
+            def reject(plan):
+                out = self.invoke(plan, port=port, extra=[*flags, '--preflight-integration'])
+                self.assertTrue(out.returncode and not out.stdout)
+                self.assertIn('integration inputs unavailable', out.stderr)
+                self.assertNotIn('.py', out.stderr)
+
+            first, second = self.plan['tasks']
+            reject(dict(self.plan, tasks=[dict(first, symbol='other_hour'), second]))
+            wrong = dict(self.plan, tasks=[first, dict(second, test='test_other.py')])
+            reject(wrong)
+            test = self.root/second['test']
+            original = test.read_text()
+            test.unlink()
+            self.plan['base'] = self.commit()
+            test.write_text(original)
+            reject(self.plan)
+            other = self.root/'step_test.py'
+            other.write_text(original)
+            self.plan['base'] = self.commit()
+            other.unlink()
+            reject(self.plan)
+            self.assertFalse(requests)
+            status = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+            self.assertFalse(status['active'] or any(status['totals'].values()))
+            self.assertEqual([(r['label'], r['state']) for r in status['runs']], [('repair_batch', 'failed')] * 4)
+
+            # Without preflight the first task still runs before the ambiguous second task fails.
+            out = self.invoke(self.plan, port=port, extra=flags)
+            self.assertNotEqual(out.returncode, 0)
+            self.assertEqual(json.loads(out.stdout)['succeeded'], 1)
+            self.assertEqual(len(requests), 1)
+
     def test_reviewed_batch_restores_only_retries_and_keeps_patches_separate(self):
         bare = dict(line=2, replacement='0 if x == 23 else x + 1')
         second = dict(line=2, replacement='return x + 2')

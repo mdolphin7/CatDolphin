@@ -82,7 +82,8 @@ pub(super) async fn check_head(root: &Path, base: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn preflight(spec: &Repair) -> Result<()> {
+pub(super) async fn preflight(tasks: &[(String, Repair)]) -> Result<()> {
+    let spec = &tasks[0].1;
     let pair = spec
         .integration
         .as_ref()
@@ -97,6 +98,9 @@ pub(super) async fn preflight(spec: &Repair) -> Result<()> {
         .chain(&pair.private_modules)
     {
         read_blob(&spec.repo, base, path).await?;
+    }
+    for (_, task) in tasks {
+        task.confirm_pair(base).await?;
     }
     check_head(&spec.repo, base).await
 }

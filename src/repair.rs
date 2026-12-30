@@ -30,7 +30,7 @@ pub struct Repair {
     /// Test two selected repairs together. Different files require a reviewed integration suite.
     #[arg(long, requires = "also", conflicts_with = "record_experience")]
     verify_pair: bool,
-    /// Check committed integration inputs before starting either cross-file repair.
+    /// Check both source/test links and committed integration inputs before either repair.
     #[arg(long, requires = "verify_pair")]
     preflight_integration: bool,
     #[arg(skip)]
@@ -283,6 +283,17 @@ impl Repair {
         publication.map(|_| ())
     }
 
+    async fn confirm_pair(&self, base: &str) -> Result<usize> {
+        crate::ask::confirm_pair(
+            &self.repo,
+            base,
+            self.symbol.as_deref().ok_or("missing task symbol")?,
+            self.file.as_deref().ok_or("missing task file")?,
+            self.test.as_deref().ok_or("missing task test")?,
+        )
+        .await
+    }
+
     async fn solve(
         &self,
         ledger: &mut Ledger,
@@ -293,18 +304,13 @@ impl Repair {
         progress.reason = "selection";
         let mut project = Project::load(self).await?;
         let mut local_edit = None;
-        if let Some(symbol) = &self.symbol {
+        // Preflight already checked both immutable plan entries at this exact commit.
+        // Project::load still checks HEAD and loads the pinned inputs for every child.
+        if self.symbol.is_some() && !(reviewed_batch && self.preflight_integration) {
             if self.local_rule.is_some() {
                 progress.reason = "pair";
             }
-            let import_line = crate::ask::confirm_pair(
-                &self.repo,
-                &project.base,
-                symbol,
-                &project.file,
-                &project.test,
-            )
-            .await?;
+            let import_line = self.confirm_pair(&project.base).await?;
             if self.local_rule.is_some() {
                 progress.reason = "contract";
                 local_edit = Some(project.subtraction(import_line).await?);

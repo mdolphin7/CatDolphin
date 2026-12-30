@@ -13,11 +13,14 @@ catd --json repair packing --also shipping --plan-stdin --verify-pair \
 Before starting either child, CatDolphin checks the integration test and its
 shared and private modules at the exact reviewed HEAD. Each must be a regular
 non-executable text blob within 16 KiB. Working copies cannot satisfy the check.
+Both selected symbols must also have a unique [source and test link](phase-17b.md)
+matching the reviewed paths. A missing, ambiguous or mismatched link stops the
+pair before either task starts. Each child still checks the pinned commit.
 The check uses the first task's time budget and executes no Python. If an input
 is unavailable, the parent fails with a generic error on stderr, no JSON report
 and zero model calls. Without the flag the existing behavior is unchanged.
 
-This checks availability only. Individual tests and downstream integration still
+These checks do not establish correctness. Individual tests and downstream integration still
 run under the original sandbox and verification rules. Only a passing pair with
 successful patch replay can deliver a combined patch.
 
