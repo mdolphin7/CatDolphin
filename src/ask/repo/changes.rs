@@ -319,8 +319,22 @@ impl Preview {
     }
 }
 
+// Keep only locations displayed for the pinned HEAD, never source text.
+pub(super) struct ShownLine {
+    path: String,
+    line: usize,
+    index: usize,
+    changed: bool,
+}
+
 // This local view never enters the diff or the model's citation index.
-pub(super) fn show_lookup(root: &Path, expected: &str, symbol: &str, json: bool) -> Result<()> {
+pub(super) fn show_lookup(
+    root: &Path,
+    expected: &str,
+    symbol: &str,
+    json: bool,
+    shown: &[ShownLine],
+) -> Result<()> {
     if symbol.len() > 256 || !super::identifier(symbol) {
         return Err("expected one ASCII identifier after /lookup".into());
     }
@@ -355,10 +369,15 @@ pub(super) fn show_lookup(root: &Path, expected: &str, symbol: &str, json: bool)
             matches.len()
         );
         for row in matches {
-            text.push_str(&format!(
-                "  {}:{} | {:?}\n",
-                row.path, row.line, row.excerpt
-            ));
+            text.push_str("  ");
+            if let Some(hit) = shown
+                .iter()
+                .find(|hit| hit.path == row.path && hit.line == row.line)
+            {
+                let kind = if hit.changed { "changed" } else { "context" };
+                text.push_str(&format!("[{}] after {kind} ", hit.index));
+            }
+            text.push_str(&format!("{}:{} | {:?}\n", row.path, row.line, row.excerpt));
         }
         text.into_bytes()
     };
@@ -398,7 +417,8 @@ pub(super) fn show_diff(
     expected: &str,
     symbol: Option<&str>,
     json: bool,
-) -> Result<()> {
+) -> Result<Vec<ShownLine>> {
+    let mut shown = Vec::new();
     if symbol.is_some_and(|s| s.len() > 256 || !super::identifier(s)) {
         return Err("expected one ASCII identifier after /diff".into());
     }
@@ -423,11 +443,22 @@ pub(super) fn show_diff(
                 text.push_str(&format!("Changed lines matching {name}: {}\n", rows.len()));
                 text.push_str("Local filter only. Ordinary questions use the full diff.\n");
             }
+            shown.extend(
+                rows.iter()
+                    .filter(|r| r.side == "after")
+                    .map(|r| ShownLine {
+                        path: r.path.to_owned(),
+                        line: r.row.line,
+                        index: r.index,
+                        changed: r.row.changed,
+                    }),
+            );
             text.push_str(&context);
             text.into_bytes()
         }
     };
-    publish_preview(root, expected, bytes)
+    publish_preview(root, expected, bytes)?;
+    Ok(shown)
 }
 
 fn publish_preview(root: &Path, expected: &str, bytes: Vec<u8>) -> Result<()> {

@@ -398,6 +398,7 @@ impl Chat {
             crate::output::publish(message.into_bytes(), ())?;
             Ok(())
         };
+        let mut shown = Vec::new();
         let mut topic = None;
         for line in questions(&rt, interactive) {
             let line = line?;
@@ -410,11 +411,11 @@ impl Chat {
                 }
                 let filter = question.trim().strip_prefix("/diff ").map(str::trim_start);
                 if question.trim() == "/diff" || filter.is_some() {
-                    super::changes::show_diff(&root, from, to, filter, json)?;
+                    shown = super::changes::show_diff(&root, from, to, filter, json)?;
                     continue;
                 }
                 if let Some(symbol) = question.trim().strip_prefix("/lookup ") {
-                    super::changes::show_lookup(&root, to, symbol.trim_start(), json)?;
+                    super::changes::show_lookup(&root, to, symbol.trim_start(), json, &shown)?;
                     continue;
                 }
                 let (selection, question) = match question.trim().strip_prefix("/rows ") {
