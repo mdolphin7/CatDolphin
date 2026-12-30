@@ -60,11 +60,14 @@ catd chat --repo ./fixture --model candidate --port 18153 --changes-since FULL_B
 ~~~
 
 Ask independent questions such as “Do the producer and consumer still agree?
-Cite both versions of each file.” The session stays on that diff. Use /diff to inspect the local evidence without a model request or a new
+Cite both versions of each file.” The session stays on that diff. Use /diff to
+inspect the local evidence without a model request or a new
 ledger run. It shows quoted lines with before/after and changed/context
 labels. In JSON mode this command emits a preview object like catd changes,
 with files instead of an answer and usage. It counts toward the 32-line
-limit. Use /quit to exit. Each question rebuilds the bounded evidence and
+limit. A preview can show only omissions or lines too long for model
+citations. In either case, questions fail before inference. Use /quit to
+exit. Each question rebuilds the bounded evidence and
 uses the [same citation checks as a single change question](phase-38.md).
 A failure ends the session and withholds the affected answer. Check the
 ledger for usage on failed attempts.
