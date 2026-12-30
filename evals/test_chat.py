@@ -291,10 +291,10 @@ class ChatTest(unittest.TestCase):
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
 
-        def prompt():
+        def prompt(marker=b'catd> '):
             data = b''
             deadline = time.monotonic() + 8
-            while b'catd> ' not in data:
+            while marker not in data:
                 self.assertTrue(select.select([master], [], [], max(0, deadline - time.monotonic()))[0])
                 data += os.read(master, 4096)
             return data
@@ -364,6 +364,7 @@ class ChatTest(unittest.TestCase):
                     self.assertIn(b'recovered', prompt())
                     os.write(master, b'/quit\n')
                     self.assertEqual(child.wait(timeout=5), 0)
+                    self.assertIn(b'1/2 answered | 30 reported tokens | 3 calls', prompt(b'File 2 cited lines'))
                 finally:
                     if child.poll() is None:
                         child.kill()
@@ -371,6 +372,19 @@ class ChatTest(unittest.TestCase):
         for marker in ('private-response', 'first-marker', 'dirty checkout'):
             self.assertNotIn(marker, json.dumps(requests[1:]))
         self.assertEqual([r['state'] for r in self.status()['runs']], ['failed', 'succeeded'])
+
+    def test_document_summary_counts_only_session_questions_and_real_citations(self):
+        with model_server(response('prior')) as port:
+            prior = subprocess.check_output(self.document_command(port), input='Prior?\n', text=True, timeout=8)
+            self.assertNotIn('Document session', prior)
+        actions = [dict(action='read', start=1), dict(action='answer', text='answer', lines=[1, 1])]
+        with model_server(actions * 2, report_usage=False) as port:
+            data = '/find zone_size\n/rows 1,2 First?\n/links 2,1\nSecond?\n/quit\n'
+            out = subprocess.check_output(self.document_command(port), input=data, text=True, timeout=12)
+        self.assertIn('Document session | 2/2 answered | 0 reported tokens | 4 calls | 4 missing usage reports', out)
+        self.assertIn('File 1 cited lines: [1]', out)
+        self.assertIn('File 2 cited lines: []', out)
+        self.assertEqual(len(self.status()['runs']), 3)
 
     def test_document_failure_reports_usage_then_stops_redirected_input(self):
         for opts, actions, measured, expected in [

@@ -52,6 +52,20 @@ with its file number and local line. Use --json for one receipt per answer
 with snapshot digests and per-run usage. Check the evidence before relying
 on an answer, especially when a conclusion spans multiple documents.
 
+### Check the total cost of several questions
+
+When you split a question into smaller steps, ask each one independently.
+For example, check the active build, its owner and the owner's runbook entry.
+Review each answer before using it in a later question. Each step has a
+separate budget, so a longer sequence can cost more than a single question.
+
+After two or more questions, a normal text-mode exit shows session totals
+and the distinct cited line numbers in each file. The totals include failed
+turns that returned to the prompt. Local inspection commands and unrelated
+ledger runs do not count. Missing usage makes the reported token total
+incomplete. The line list includes only actual citations. It cannot verify
+that separate answers form a correct chain. JSON output remains per turn.
+
 ### Find and select evidence
 
 Type /find Birch to search the snapshots locally for that exact, case-sensitive
