@@ -468,6 +468,35 @@ fn select_rows(numbers: &str, rows: &[Citation<'_>]) -> Result<Vec<usize>> {
     Ok(selected)
 }
 
+// Compare the literal text in operator-selected order, never inferred runtime values.
+fn literal_order(
+    answer: &str,
+    selected: &[usize],
+    evidence: &[&Citation<'_>],
+) -> Option<&'static str> {
+    if selected.len() != evidence.len() {
+        return None;
+    }
+    let mut parts = answer.split(',');
+    let mut matches = true;
+    for index in selected {
+        let citation = evidence
+            .iter()
+            .find(|c| c.index == *index && c.row.changed)?;
+        let assignments = super::integers::bindings(&citation.row.text, citation.path)?;
+        if assignments.len() != 1 {
+            return None;
+        }
+        let (_, expected) = assignments.values().next()?;
+        let value = super::integers::decimal(parts.next()?.trim_ascii())?;
+        matches &= value == *expected;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(if matches { "matches" } else { "differs" })
+}
+
 pub(in crate::ask) fn ask_changes(
     root: &Path,
     base: &str,
@@ -540,6 +569,9 @@ pub(in crate::ask) fn ask_changes(
                 "text":answer.text, "evidence":evidence,
             });
             if let Some(indices) = selected {
+                if let Some(order) = literal_order(&answer.text, &indices, &evidence) {
+                    receipt["selected_literal_order"] = json!(order);
+                }
                 receipt["selected_rows"] = json!(indices);
             }
             if !super::still_current(root, expected)? {
@@ -554,6 +586,56 @@ pub(in crate::ask) fn ask_changes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn literal_comparison_requires_exact_values_and_complete_changed_evidence() {
+        let line = |text: &str, changed| Line {
+            line: 1,
+            changed,
+            text: text.into(),
+        };
+        let old = line("COUNT = 12\r\n", true);
+        let new = line("export const COUNT = 24;\n", true);
+        let a = Citation {
+            index: 2,
+            side: "before",
+            revision: "base",
+            path: "a.py",
+            row: &old,
+        };
+        let b = Citation {
+            index: 9,
+            side: "after",
+            revision: "head",
+            path: "b.ts",
+            row: &new,
+        };
+        assert_eq!(literal_order("12, 24", &[2, 9], &[&b, &a]), Some("matches"));
+        assert_eq!(literal_order("12, 24", &[9, 2], &[&a, &b]), Some("differs"));
+        assert_eq!(literal_order("12, 12", &[2, 9], &[&a, &b]), Some("differs"));
+        assert_eq!(literal_order("12, 24", &[2, 9], &[&a, &a]), None);
+        assert_eq!(literal_order("12, 24", &[2, 9], &[&a]), None);
+        for invalid in [
+            "12",
+            "12,24,",
+            "12,24,36",
+            "012,24",
+            "12,24.0",
+            "12, -24",
+            "12,24 units",
+            "12,9007199254740992",
+        ] {
+            assert_eq!(literal_order(invalid, &[2, 9], &[&a, &b]), None);
+        }
+        for row in [
+            line("COUNT = 12", false),
+            line("COUNT = 12 + 1", true),
+            line("COUNT = 9007199254740992", true),
+        ] {
+            let invalid = Citation { row: &row, ..a };
+            assert_eq!(literal_order("12,24", &[2, 9], &[&invalid, &b]), None);
+        }
+    }
 
     #[test]
     fn count_unique_changed_rows_and_group_gaps_by_file_and_side() {

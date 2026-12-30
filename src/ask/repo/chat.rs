@@ -341,6 +341,11 @@ fn display(
             }
             text.push('\n');
         }
+        match receipt["selected_literal_order"].as_str() {
+            Some("differs") => text.push_str("Warning: answer numbers differ from the selected assignment literals in /rows order.\n"),
+            Some("matches") => text.push_str("Answer numbers match the selected assignment literals in /rows order.\n"),
+            _ => {}
+        }
         text.push_str(summary);
         text.push_str(&format!("Omitted files: {}\n", receipt["omitted"]));
     } else {

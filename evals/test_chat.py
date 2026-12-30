@@ -308,6 +308,34 @@ class ChatTest(unittest.TestCase):
         for marker in ('/diff', 'OTHER', 'LIMIT = 999', 'LIMIT = 1000'):
             self.assertNotIn(marker, json.dumps(requests))
 
+    def test_selected_literal_order_is_an_advisory_check_without_rewriting(self):
+        self.source.write_text('LIMIT = 18\n')
+        base = self.commit()
+        self.source.write_text('LIMIT = 27\n')
+        head = self.commit()
+        self.source.write_text('LIMIT = 99\n')
+        requests = []
+        actions = []
+        for text in ['27, 18', '27, 18', '27, 18', '27, 18', 'before 18, after 27']:
+            actions.extend([dict(action='read', start=1), dict(action='answer', text=text, lines=[2, 1])])
+        with model_server(actions, requests=requests) as port:
+            cmd = self.command(port) + ['--changes-since', base, '--expect-head', head]
+            question = '/rows 1,2 Values?\n'
+            human = subprocess.check_output(cmd, input=question, text=True, timeout=10)
+            self.assertTrue(human.startswith('27, 18\n'))
+            self.assertIn('Warning: answer numbers differ', human)
+            data = subprocess.check_output(cmd + ['--json'], input=question+'/rows 2,1 Values?\nValues?\n'+question,
+                                           text=True, timeout=18)
+        mismatch, match, ordinary, prose = map(json.loads, data.splitlines())
+        self.assertEqual(mismatch['text'], '27, 18')
+        self.assertEqual(mismatch['selected_literal_order'], 'differs')
+        self.assertEqual(match['selected_literal_order'], 'matches')
+        self.assertNotIn('selected_literal_order', ordinary)
+        self.assertNotIn('selected_literal_order', prose)
+        self.assertEqual(len(requests), 10)
+        self.assertNotIn('LIMIT = 99', json.dumps(requests))
+        self.assertEqual(self.status()['totals']['calls'], 10)
+
     def test_review_row_selection_is_scoped_to_one_question(self):
         self.source.write_text('def page_limit():\n    return 42\n')
         (self.repo/'zones.py').write_text('def zone_size():\n    return 99\n')

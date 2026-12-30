@@ -43,7 +43,7 @@ fn allowed(name: &str, python: bool) -> bool {
     super::identifier(name) && !forbidden.split_ascii_whitespace().any(|word| word == name)
 }
 
-fn decimal(digits: &str) -> Option<u64> {
+pub(super) fn decimal(digits: &str) -> Option<u64> {
     let value = digits.parse::<u64>().ok()?;
     (digits == value.to_string() && value < (1 << 53)).then_some(value)
 }
