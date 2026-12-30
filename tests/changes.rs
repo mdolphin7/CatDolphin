@@ -477,11 +477,18 @@ fn chat_diff_is_pinned_and_local_without_a_model() {
     let ledger = tempfile::tempdir().unwrap();
     let db = ledger.path().join("ledger");
     fs::write(root.join("old.py"), "before = 1\n").unwrap();
+    fs::write(root.join("client.py"), "MAX_WAIT = 30\nMAX_WAIT_MS = 100\n").unwrap();
+    fs::write(
+        root.join("test_client.py"),
+        format!("MAX_WAIT = 999\nMAX_WAIT = {}", "9".repeat(600)),
+    )
+    .unwrap();
     let base = commit(root);
     fs::remove_file(root.join("old.py")).unwrap();
     fs::write(root.join("new.py"), "after = 2\n").unwrap();
     let head = commit(root);
-    let invoke = |json: bool| {
+    fs::write(root.join("client.py"), "MAX_WAIT = 7\n").unwrap();
+    let invoke = |json: bool, input: &[u8]| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_catd"));
         cmd.env("CATD_DB", &db).current_dir(root).args([
             "chat",
@@ -503,21 +510,28 @@ fn chat_diff_is_pinned_and_local_without_a_model() {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = cmd.spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(b"/diff\n/quit\n")
-            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
         child.wait_with_output().unwrap()
     };
-    let out = invoke(false);
+    let out = invoke(false, b"/diff\n/quit\n");
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("before changed old.py:1") && text.contains("after changed new.py:1"));
-    let out = invoke(true);
+    let out = invoke(true, b"/diff\n/quit\n");
     assert!(out.status.success());
     assert_eq!(out.stdout, changes(root, &base).stdout);
+    let out = invoke(false, b"/lookup MAX_WAIT\n");
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("Local matches for MAX_WAIT at {head}: 1\n  client.py:1 | \"MAX_WAIT = 30\"\n")
+    );
+    let out = invoke(true, b"/lookup MAX_WAIT\n");
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["matches"].as_array().unwrap().len(), 1);
+    assert_eq!(result["matches"][0]["cited"], false);
+    let invalid = invoke(false, b"/lookup MAX_WAIT other\n");
+    assert!(!invalid.status.success() && invalid.stdout.is_empty());
     assert!(
         catdolphin::Ledger::open(db)
             .unwrap()

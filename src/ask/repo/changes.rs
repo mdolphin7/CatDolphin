@@ -307,6 +307,59 @@ impl Preview {
     }
 }
 
+// This local view never enters the diff or the model's citation index.
+pub(super) fn show_lookup(root: &Path, expected: &str, symbol: &str, json: bool) -> Result<()> {
+    if symbol.len() > 256 || !super::identifier(symbol) {
+        return Err("expected one ASCII identifier after /lookup".into());
+    }
+    let lookup = async {
+        super::check_reviewed(root, expected).await?;
+        let mut remaining = SEARCH_BYTES;
+        super::grep_filtered(
+            root,
+            super::Pattern::Rules(&[symbol]),
+            expected,
+            &mut remaining,
+            eligible,
+        )
+        .await
+    };
+    let mut matches = super::interruptible(async {
+        tokio::time::timeout(Duration::from_secs(10), lookup).await?
+    })?
+    .ok_or("interrupted")?;
+    matches.retain(|row| row.matched && !row.excerpt.chars().any(|c| c.is_control() && c != '\t'));
+    if matches.len() > 32 {
+        return Err("too many local matches, narrow the symbol".into());
+    }
+    let bytes = if json {
+        let mut bytes =
+            serde_json::to_vec(&json!({"head":expected, "symbol":symbol, "matches":matches}))?;
+        bytes.push(b'\n');
+        bytes
+    } else {
+        let mut text = format!(
+            "Local matches for {symbol} at {expected}: {}\n",
+            matches.len()
+        );
+        for row in matches {
+            text.push_str(&format!(
+                "  {}:{} | {:?}\n",
+                row.path, row.line, row.excerpt
+            ));
+        }
+        text.into_bytes()
+    };
+    if bytes.len() > SEARCH_BYTES {
+        return Err("local lookup too large".into());
+    }
+    if !super::still_current(root, expected)? {
+        return Err("interrupted".into());
+    }
+    crate::output::publish(bytes, ())?;
+    Ok(())
+}
+
 pub(super) fn show_diff(root: &Path, base: &str, expected: &str, json: bool) -> Result<()> {
     let (preview, data) = load(root, base)?;
     if preview.head != expected {
