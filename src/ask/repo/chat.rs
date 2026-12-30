@@ -162,7 +162,7 @@ impl Chat {
             let usage = ledger.status_for_runs(&[missing.id])?.totals;
             let message = format!(
                 "Answer withheld. Required: {missing}.\n{}",
-                usage_line(missing.id, &usage)
+                crate::output::usage_line(missing.id, &usage)
             );
             crate::output::publish(message.into_bytes(), ())?;
             Ok(())
@@ -319,16 +319,7 @@ fn display(mut receipt: serde_json::Value, ledger: &Ledger, id: i64, json: bool)
             }
         }
     }
-    text.push_str(&usage_line(id, &usage));
+    text.push_str(&crate::output::usage_line(id, &usage));
     crate::output::publish(text.into_bytes(), ())?;
     Ok(())
-}
-
-fn usage_line(id: i64, usage: &catdolphin::Totals) -> String {
-    format!(
-        "Run {id} | {} reported tokens | {} calls | {} missing usage reports\n",
-        usage.input + usage.output,
-        usage.calls + usage.unreported_calls,
-        usage.unreported_calls
-    )
 }

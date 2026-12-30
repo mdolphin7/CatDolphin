@@ -164,6 +164,8 @@ class PlanTest(unittest.TestCase):
             result = json.loads(out.stdout)
             self.assertEqual(result['base'], self.plan['base'])
             self.assertEqual(result['file'], name+'.py')
+            self.assertIn('Repair succeeded | attempts: verified', out.stderr)
+            self.assertIn(f"Run {result['run_id']} | 10 reported tokens | 1 calls | 0 missing usage reports", out.stderr)
             self.assertNotIn('changed_line', result)
             self.assertEqual(result['holdout_tests'], 1)
             self.assertIn('+    return '+change, result['patch'])
@@ -171,11 +173,50 @@ class PlanTest(unittest.TestCase):
             out = self.invoke(self.plan, 'step', port)
         self.assertNotEqual(out.returncode, 0)
         self.assertIn('complete usage', out.stderr)
+        self.assertIn('Repair failed | attempts: missing_usage', out.stderr)
+        self.assertIn('0 reported tokens | 1 calls | 1 missing usage reports', out.stderr)
         self.assertFalse(out.stdout)
         status = json.loads(subprocess.check_output(self.cli+['status'], timeout=5))
         self.assertEqual(status['totals']['unreported_calls'], 1)
         self.assertEqual(status['runs'][-1]['state'], 'failed')
         self.assertFalse(git(self.root, 'status', '--porcelain'))
+
+    def test_unavailable_summary_preserves_verified_receipt_and_exit(self):
+        from contextlib import closing
+
+        # Inject an inconsistent final snapshot only in this disposable fixture.
+        # Each test gets a fresh ledger so the trigger cannot affect another run.
+        def actions(change):
+            yield dict(line=2, replacement='return 0')
+            with closing(sqlite3.connect(self.cli[2])) as db, db:
+                db.execute(f"""CREATE TRIGGER fixture AFTER UPDATE OF state ON runs
+                               WHEN NEW.state='succeeded' BEGIN {change}; END""")
+            yield dict(line=2, replacement='return (x + 1) % 24')
+
+        for scenario, change in [('count', "DELETE FROM events WHERE call_id='1'"),
+                                 ('state', "UPDATE runs SET state='failed' WHERE id=NEW.id")]:
+            with self.subTest(scenario=scenario), model_server(actions(change)) as port:
+                self.cli[2] = str(self.root.parent/scenario)
+                out = self.invoke(self.plan, port=port)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stderr.strip(), 'Run 1 | final status or usage unavailable')
+                with closing(sqlite3.connect(self.cli[2])) as db:
+                    snapshot = db.execute('SELECT state, (SELECT count(call_id) FROM events) FROM runs').fetchone()
+                self.assertEqual(snapshot, ('succeeded', 1) if scenario == 'count' else ('failed', 2))
+                receipt = json.loads(out.stdout)
+                self.assertEqual(receipt['attempts'], 2)
+                self.assertEqual(receipt['holdout_tests'], 1)
+                self.assertIn('+    return (x + 1) % 24', receipt['patch'])
+
+    def test_failed_reviewed_repair_reports_only_attempt_codes_and_usage(self):
+        actions = [dict(line=2, replacement='return 0'), dict(line=2, replacement='return 0')]
+        with model_server(actions) as port:
+            out = self.invoke(self.plan, port=port)
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertIn('Repair failed | attempts: independent_failed, repeated', out.stderr)
+        self.assertIn('20 reported tokens | 2 calls | 0 missing usage reports', out.stderr)
+        for marker in ('private_', 'hour.py', 'fix hour', 'return 0'):
+            self.assertNotIn(marker, out.stderr)
 
     def test_equivalent_edit_in_an_unapproved_helper_is_rejected(self):
         for program, line in [

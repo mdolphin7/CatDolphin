@@ -18,6 +18,15 @@ pub fn publish(bytes: Vec<u8>, guard: impl Send + 'static) -> io::Result<()> {
     send(io::stdout(), bytes, budget, guard)
 }
 
+pub(crate) fn usage_line(id: i64, usage: &catdolphin::Totals) -> String {
+    format!(
+        "Run {id} | {} reported tokens | {} calls | {} missing usage reports\n",
+        usage.input + usage.output,
+        usage.calls + usage.unreported_calls,
+        usage.unreported_calls
+    )
+}
+
 pub fn warn(message: String) {
     let _ = send(
         io::stderr(),

@@ -162,6 +162,38 @@ struct Progress {
     reason: &'static str,
 }
 
+impl Progress {
+    // A failed summary must not change the original delivery or finalization result.
+    fn report(&self, ledger: &Ledger, id: i64, result: &Result<Option<()>>) {
+        let expected = match result {
+            Ok(Some(())) => "succeeded",
+            Ok(None) => "cancelled",
+            Err(_) => "failed",
+        };
+        let run = ledger
+            .status_for_runs(&[id])
+            .ok()
+            .and_then(|mut s| s.runs.pop());
+        let Some(run) = run.filter(|r| {
+            r.state == expected
+                && r.usage.calls + r.usage.unreported_calls == self.outcomes.len() as u64
+        }) else {
+            crate::output::warn(format!("Run {id} | final status or usage unavailable\n"));
+            return;
+        };
+        let outcomes = if self.outcomes.is_empty() {
+            "none".into()
+        } else {
+            self.outcomes.join(", ")
+        };
+        crate::output::warn(format!(
+            "Repair {} | attempts: {outcomes}\n{}",
+            run.state,
+            crate::output::usage_line(id, &run.usage)
+        ));
+    }
+}
+
 // The current-thread runtime cannot poll ctrl_c during a blocking write or commit.
 #[cfg(unix)]
 struct LocalInterrupt(signal_hook_registry::SigId);
@@ -260,7 +292,11 @@ impl Repair {
         }
         .and_then(|receipt| receipt.map(|r| r.publish(as_json)).transpose());
         if !local {
-            return finish_run(ledger, id, publication)?.ok_or_else(|| "repair interrupted".into());
+            let result = finish_run(ledger, id, publication);
+            if self.plan_stdin {
+                progress.report(ledger, id, &result);
+            }
+            return result?.ok_or_else(|| "repair interrupted".into());
         }
         let requested = match publication {
             Ok(Some(())) => Outcome::Succeeded,
