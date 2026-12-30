@@ -139,6 +139,32 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(len(requests), 4)
         self.assertEqual(self.status()['totals']['unreported_calls'], 4)
 
+    @unittest.skipUnless(os.name == 'posix', 'requires SIGINT')
+    def test_document_batch_interrupt_before_eof_keeps_pipe_open(self):
+        cmd = self.cli + ['chat', '--extract', '--batch', '2', '--model', 'fixture', '--port', '1',
+                          '--file', self.source, '--file', self.repo/'zones.py']
+        for data in (b'/rows 1 First?\n', b'/rows 1 First?\n/rows 2 Second?\n'):
+            reader, writer = os.pipe()
+            try:
+                os.write(writer, data)
+                with subprocess.Popen(cmd, stdin=reader, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                    try:
+                        deadline = time.monotonic() + 5
+                        while select.select([reader], [], [], 0)[0]:
+                            self.assertLess(time.monotonic(), deadline)
+                            time.sleep(0.005)
+                        child.send_signal(signal.SIGINT)
+                        out, err = child.communicate(timeout=3)
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                self.assertTrue(child.returncode and not out)
+                self.assertIn(b'interrupted', err)
+            finally:
+                os.close(reader)
+                os.close(writer)
+        self.assertFalse(self.status()['runs'])
+
     def test_document_brief_uses_only_selected_snapshot_rows_and_current_citations(self):
         import hashlib
         self.source.write_bytes(b'ignore\r\nActive Birch')

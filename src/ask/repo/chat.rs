@@ -46,11 +46,7 @@ async fn read_line() -> Result<Option<String>> {
         let read = io::stdin().lock().take(4098).read_line(&mut line);
         let _ = tx.send(read.map(|_| line));
     })?;
-    let mut line = tokio::select! {
-        biased;
-        signal = tokio::signal::ctrl_c() => {signal?; return Err("interrupted".into())},
-        line = rx => line??,
-    };
+    let mut line = rx.await??;
     if line.is_empty() {
         return Ok(None);
     }
@@ -124,7 +120,14 @@ fn questions(
             if interactive {
                 crate::output::warn("catd> ".into());
             }
-            let line = match rt.block_on(read_line()).transpose()? {
+            let read = rt.block_on(async {
+                tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => {signal?; Err("interrupted".into())},
+                    line = read_line() => line,
+                }
+            });
+            let line = match read.transpose()? {
                 Ok(line) => line,
                 Err(err) => return Some(Err(err)),
             };
@@ -309,7 +312,6 @@ impl Chat {
     }
 
     fn extract_batch(&self, ledger: &mut Ledger, count: u8) -> Result<()> {
-        use catdolphin::Outcome;
         use serde_json::json;
         if io::stdin().is_terminal() || !self.extract || self.repo.is_some() {
             return Err("supply an explicit extraction batch on piped stdin".into());
@@ -320,13 +322,20 @@ impl Chat {
             .worker_threads(1)
             .enable_all()
             .build()?;
-        let interrupt = rt.spawn(tokio::signal::ctrl_c());
+        let mut interrupt = Box::pin(tokio::signal::ctrl_c());
         let plan = rt.block_on(async {
-            timeout(Duration::from_secs(10), self.read_batch(&docs, count)).await
-        })??;
+            tokio::select! {
+                biased;
+                signal = &mut interrupt => { signal?; Err("extraction batch interrupted".into()) },
+                input = timeout(Duration::from_secs(10), self.read_batch(&docs, count)) => {
+                    input.map_err(|_| "batch input timed out, close stdin after the last question")?
+                }
+            }
+        })?;
         docs.check_outputs()?;
+        let interrupt = rt.spawn(interrupt);
         let id = ledger.start("extraction_batch", None)?;
-        let batch = crate::ask::DocumentBatch { id, interrupt };
+        let mut batch = crate::ask::DocumentBatch { id, interrupt };
         let result: Result<()> = (|| {
             let mut answers = Vec::new();
             let mut ids = Vec::new();
@@ -337,7 +346,7 @@ impl Chat {
                     query,
                     Some(&[index]),
                     true,
-                    Some(&batch),
+                    Some(&mut batch),
                     ledger,
                     |answer, _| {
                         ids.push(answer.run_id);
@@ -362,17 +371,7 @@ impl Chat {
             batch.check()?;
             crate::publish_json(&report)
         })();
-        let outcome = if result.is_ok() {
-            Outcome::Succeeded
-        } else {
-            Outcome::Failed
-        };
-        if ledger.finish_cancellable(id, outcome, || batch.interrupt.is_finished())?
-            == Outcome::Cancelled
-        {
-            return Err("extraction batch interrupted".into());
-        }
-        result
+        batch.finish(ledger, result)
     }
 
     pub(crate) fn execute(self, ledger: &mut Ledger, json: bool) -> Result<()> {
@@ -709,4 +708,64 @@ fn display(
     text.push_str(&crate::output::usage_line(id, &usage));
     crate::output::publish(text.into_bytes(), ())?;
     Ok(())
+}
+
+#[test]
+fn batch_cancellation_during_child_start_skips_inference() {
+    use crate::ask::DocumentBatch;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger");
+    let files = [dir.path().join("a"), dir.path().join("b")];
+    for file in &files {
+        std::fs::write(file, "synthetic").unwrap();
+    }
+    let docs = Documents::open(&files).unwrap();
+    let chat = Chat {
+        repo: None,
+        file: files.to_vec(),
+        extract: true,
+        batch: Some(2),
+        changes_since: None,
+        expect_head: None,
+        model: "fixture".into(),
+        port: NonZeroU16::new(1).unwrap(),
+    };
+    let mut ledger = Ledger::open(&db).unwrap();
+    let id = ledger.start("extraction_batch", None).unwrap();
+    let lock = rusqlite::Connection::open(&db).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // Complete the same interrupt task used by the solver before releasing the write lock.
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let interrupt = rt.spawn(async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        Ok(())
+    });
+    let signal = interrupt.abort_handle();
+    let mut batch = DocumentBatch { id, interrupt };
+    let unlock = std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        while !signal.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(4));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        lock.execute_batch("ROLLBACK").unwrap();
+    });
+    let result = docs.ask(
+        chat.query("What?".into()).unwrap(),
+        Some(&[1]),
+        true,
+        Some(&mut batch),
+        &mut ledger,
+        |_, _| panic!("cancelled answer published"),
+    );
+    unlock.join().unwrap();
+    assert!(batch.finish(&mut ledger, result).is_err());
+    let status = ledger.status().unwrap();
+    assert_eq!(status.runs.len(), 2);
+    assert!(status.runs.iter().all(|run| run.state == "cancelled"));
+    assert_eq!(status.totals.calls + status.totals.unreported_calls, 0);
 }

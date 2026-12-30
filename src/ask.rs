@@ -234,6 +234,20 @@ impl DocumentBatch {
         }
         Ok(())
     }
+
+    fn finish(self, ledger: &mut Ledger, result: Result<()>) -> Result<()> {
+        let outcome = if result.is_ok() {
+            Outcome::Succeeded
+        } else {
+            Outcome::Failed
+        };
+        if ledger.finish_cancellable(self.id, outcome, || self.interrupt.is_finished())?
+            == Outcome::Cancelled
+        {
+            return Err("extraction batch interrupted".into());
+        }
+        result
+    }
 }
 
 struct Documents<'a> {
@@ -268,7 +282,7 @@ impl<'a> Documents<'a> {
         mut query: Query,
         selection: Option<&[usize]>,
         extract: bool,
-        batch: Option<&DocumentBatch>,
+        batch: Option<&mut DocumentBatch>,
         ledger: &mut Ledger,
         publish: impl FnOnce(&Answer, &Ledger) -> Result<()>,
     ) -> Result<()> {
@@ -293,13 +307,14 @@ impl<'a> Documents<'a> {
             return Err("choose nonblank document rows of at most 512 characters".into());
         }
         query.question = format!("{ranges}Use global line numbers.\n{}", query.question);
-        let id = ledger.start("across", batch.map(|b| b.id))?;
-        let solved = query.solve_checked(ledger, id, source, 512, async || {
-            if let Some(batch) = batch {
-                batch.check()?;
-            }
-            Ok(())
-        });
+        let id = ledger.start("across", batch.as_ref().map(|b| b.id))?;
+        // The batch listener stays armed while SQLite waits to create this child.
+        let solved = match batch {
+            Some(batch) => query.solve_until(ledger, id, source, 512, async || Ok(()), async {
+                (&mut batch.interrupt).await?
+            }),
+            None => query.solve(ledger, id, source, 512),
+        };
         let result = solved.and_then(|answer| {
             let Some(mut answer) = answer else {
                 return Ok(None);
@@ -547,12 +562,30 @@ impl Query {
         &self,
         ledger: &mut Ledger,
         id: i64,
-        mut source: Source<'_>,
+        source: Source<'_>,
         request_cap: u32,
         before_request: impl AsyncFn() -> Result<()>,
     ) -> Result<Option<Answer>> {
+        self.solve_until(
+            ledger,
+            id,
+            source,
+            request_cap,
+            before_request,
+            tokio::signal::ctrl_c(),
+        )
+    }
+
+    fn solve_until(
+        &self,
+        ledger: &mut Ledger,
+        id: i64,
+        mut source: Source<'_>,
+        request_cap: u32,
+        before_request: impl AsyncFn() -> Result<()>,
+        interrupt: impl Future<Output = std::io::Result<()>>,
+    ) -> Result<Option<Answer>> {
         let rt = Builder::new_current_thread().enable_all().build()?;
-        let interrupt = tokio::signal::ctrl_c();
         tokio::pin!(interrupt);
         let mut session = Session::new(
             self.port,
