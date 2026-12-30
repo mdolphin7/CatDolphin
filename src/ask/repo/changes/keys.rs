@@ -65,11 +65,12 @@ pub(super) fn render(preview: &super::Preview, numbers: &str, json: bool) -> Res
     let selected = super::select_rows(numbers, &rows)?;
     let evidence: Vec<_> = selected.iter().map(|i| &rows[i - 1]).collect();
     let invalid = "expected 2-4 distinct files with changed before,after pairs in flow order";
-    if evidence.len() < 4 || evidence.len() % 2 != 0 {
+    let (pairs, remainder) = evidence.as_chunks::<2>();
+    if pairs.len() < 2 || !remainder.is_empty() {
         return Err(invalid.into());
     }
     let mut paths = std::collections::HashSet::new();
-    for pair in evidence.chunks_exact(2) {
+    for pair in pairs {
         if pair[0].side != "before"
             || pair[1].side != "after"
             || pair[0].path != pair[1].path
@@ -82,10 +83,11 @@ pub(super) fn render(preview: &super::Preview, numbers: &str, json: bool) -> Res
     let mut links = Vec::new();
     for offset in 0..2 {
         let mut previous: Option<(&Citation<'_>, &str)> = None;
-        for (stage, row) in evidence.iter().skip(offset).step_by(2).enumerate() {
+        for (stage, pair) in pairs.iter().enumerate() {
+            let row = pair[offset];
             let unsupported = "unsupported literal field expression or stage order";
             let (read, write) = fields(row.path, &row.row.text).ok_or(unsupported)?;
-            if read.is_some() != (stage > 0) || write.is_some() != (stage + 1 < paths.len()) {
+            if read.is_some() != (stage > 0) || write.is_some() != (stage + 1 < pairs.len()) {
                 return Err(unsupported.into());
             }
             if let Some((source, written)) = previous {
@@ -99,7 +101,7 @@ pub(super) fn render(preview: &super::Preview, numbers: &str, json: bool) -> Res
                     equal: written == read,
                 });
             }
-            previous = write.map(|name| (*row, name));
+            previous = write.map(|name| (row, name));
         }
     }
     if json {
@@ -114,8 +116,8 @@ pub(super) fn render(preview: &super::Preview, numbers: &str, json: bool) -> Res
     );
     for row in evidence {
         text.push_str(&format!(
-            "[{}] {} {}:{}\n",
-            row.index, row.side, row.path, row.row.line
+            "[{}] {} {}:{} | {:?}\n",
+            row.index, row.side, row.path, row.row.line, row.row.text
         ));
     }
     for link in links {

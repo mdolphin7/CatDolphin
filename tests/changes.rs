@@ -670,6 +670,17 @@ fn selected_key_links_are_local_and_revision_bound() {
         [true, true, false, false]
     );
     let text = String::from_utf8(invoke(selection, false).stdout).unwrap();
+    for (index, side, path, expression) in [
+        (2, "before", "a.py", "{'alpha': x}"),
+        (4, "after", "a.py", "{'route': x}"),
+        (6, "before", "b.py", "{'beta': x['alpha']}"),
+        (8, "after", "b.py", "{'label': x['region']}"),
+        (10, "before", "c.py", "x['beta']"),
+        (12, "after", "c.py", "x['name']"),
+    ] {
+        let line = format!("[{index}] {side} {path}:2 | \"    return {expression}\\n\"");
+        assert!(text.lines().any(|row| row == line), "missing {line}");
+    }
     assert!(text.contains("after [4] route != [8] region"));
     assert!(text.contains("after [8] label != [12] name"));
     for invalid in [
