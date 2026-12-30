@@ -15,12 +15,21 @@ in a checkout that defines page_limit and zone_size.
 
 ~~~text
 What number does page_limit return?
+/follow Where is it used?
+/clear
 What is the zone size?
 /quit
 ~~~
 
-Each question starts a separate [repository lookup](phase-17.md). Earlier
-questions and answers are not sent to the model or saved in the ledger.
+Each question starts a fresh [repository lookup](phase-17.md). Ordinary
+questions are independent. Type /follow followed by a space and a question
+to reuse only the last successful search term, including an inferred Python
+name. CatDolphin prefixes the new question with that term and retrieves
+fresh evidence at the pinned commit. The expanded question must fit within
+4,096 bytes. A new topic replaces the previous term. Use /clear to forget it.
+A rejected question also clears the term. Slash commands count toward the
+32-line limit. No transcript or previous model answer is forwarded or saved
+in the ledger.
 The terminal and model server may retain their own logs. CatDolphin reads
 committed source without executing it. It never edits the checkout. A valid
 citation identifies observed evidence and does not guarantee a correct answer.
