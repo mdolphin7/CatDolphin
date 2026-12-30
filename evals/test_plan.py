@@ -104,6 +104,57 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(ambiguous.returncode and not ambiguous.stdout)
         self.assertFalse((self.root.parent/'ledger').exists())
 
+    @unittest.skipUnless(os.name == 'posix', 'requires a controlling terminal')
+    def test_terminal_picker_requires_explicit_pair_confirmation(self):
+        import pty
+        import sys
+        edits = self.cross_file_fixture()
+        requests = []
+        bootstrap = ('import fcntl,termios,sys; fcntl.ioctl(2,termios.TIOCSCTTY,0); '
+                     'sys.path.insert(0,sys.argv.pop(1)); from ui import repair; '
+                     'repair.CLI=sys.argv.pop(1); sys.exit(repair.main())')
+
+        def choose(port, confirmation):
+            master, slave = pty.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, slave)
+            cmd = [sys.executable, '-I', '-c', bootstrap, Path(__file__).resolve().parents[1], self.cli[0],
+                   '--repo', self.root, '--model', 'fixture', '--port', str(port), '--verify-pair']
+            with tempfile.TemporaryFile() as report, subprocess.Popen(
+                    cmd, start_new_session=True, stdin=subprocess.PIPE, stderr=slave, stdout=report,
+                    env=dict(os.environ, CATD_DB=self.cli[2])) as child:
+                try:
+                    child.stdin.write(json.dumps(self.plan).encode())
+                    child.stdin.close()
+                    display = b''
+                    deadline = time.monotonic() + 30
+                    prompts = [(b'Two task names: ', b'hour step'), (b'Type repair hour step: ', confirmation)]
+                    while child.poll() is None:
+                        self.assertLess(time.monotonic(), deadline)
+                        if select.select([master], [], [], 0.05)[0]:
+                            display += os.read(master, 4096)
+                        if prompts and prompts[0][0] in display:
+                            self.assertFalse(requests or (self.root.parent/'ledger').exists())
+                            os.write(master, prompts.pop(0)[1] + b'\n')
+                    self.assertFalse(prompts, display)
+                    for marker in (self.plan['base'].encode(), b'hour.py:1', b'test_step.py:5'):
+                        self.assertIn(marker, display)
+                    self.assertNotIn(b'private_', display)
+                    report.seek(0)
+                    return child.returncode, report.read()
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+
+        with model_server(edits, requests=requests) as port:
+            code, output = choose(port, b'repair step hour')
+            self.assertTrue(code and not output and not requests)
+            code, output = choose(port, b'repair hour step')
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output)['integration'], 'passed')
+        self.assertEqual(len(requests), 2)
+        self.assertFalse(git(self.root, 'status', '--porcelain'))
+
     def test_multiple_tasks_and_missing_usage(self):
         for name, change in [('hour', '(x + 1) % 24'), ('step', 'x + 2')]:
             action = dict(line=2, replacement='return '+change)
