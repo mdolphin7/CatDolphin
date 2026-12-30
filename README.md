@@ -29,7 +29,8 @@ export PATH="$PWD/target/release:$PATH"
 
 Select a trusted synthetic Git checkout and a trusted offline model once.
 The [read-only session](docs/phase-87.md) pins HEAD, shows cited locations
-and usage for each question, and keeps turns independent. Type /quit to exit.
+and usage for each question. Type /follow QUESTION to reuse the last search
+term, /clear to forget it, or /quit to exit.
 
 ~~~bash
 catd chat --repo ./fixture --model candidate --port 18153

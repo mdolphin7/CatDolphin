@@ -1,4 +1,4 @@
-//! A bounded terminal session. Only the checkout, revision and endpoint persist between turns.
+//! A bounded terminal session. Only explicit follow-ups reuse a search term.
 use super::{Focus, Language, Ledger, LookupOptions, Query, Result, answer, focus, head, search};
 use std::{
     io::{self, BufRead, IsTerminal, Read},
@@ -58,6 +58,21 @@ fn select(question: &str) -> Result<Focus<'_>> {
     }
 }
 
+fn turn<'a>(question: &'a str, previous: Option<&'a str>) -> Result<(Focus<'a>, String)> {
+    let trimmed = question.trim();
+    if !trimmed.starts_with('/') {
+        return Ok((select(question)?, question.to_owned()));
+    }
+    let rest = trimmed
+        .strip_prefix("/follow ")
+        .ok_or("use /follow QUESTION, /clear or /quit")?;
+    let term = previous.ok_or("ask a question before using /follow")?;
+    Ok((
+        Focus::Literal(term),
+        format!("{term} {}", rest.trim_start()),
+    ))
+}
+
 impl Chat {
     pub(crate) fn execute(self, ledger: &mut Ledger, json: bool) -> Result<()> {
         if !crate::model::valid_name(&self.model) {
@@ -72,13 +87,14 @@ impl Chat {
         let interactive = !json && io::stdin().is_terminal();
         if interactive {
             crate::output::warn(format!(
-                "Read-only at {base}. Up to 32 independent questions. /quit to exit.\n"
+                "Read-only at {base}. 32 lines. /follow QUESTION reuses the last search term. /clear forgets it. /quit exits.\n"
             ));
         }
         let options = LookupOptions {
             lookup_head: Some(base),
             ..Default::default()
         };
+        let mut topic: Option<String> = None;
         for _ in 0..32 {
             if interactive {
                 crate::output::warn("catd> ".into());
@@ -97,17 +113,19 @@ impl Chat {
             if question.trim().is_empty() {
                 continue;
             }
-            let selection = match select(question) {
-                Err(_) if interactive => {
-                    crate::output::warn(
-                        "Use one search term in backticks or a single snake_case name.\n".into(),
-                    );
+            let previous = topic.take();
+            if question.trim() == "/clear" {
+                continue;
+            }
+            let (selection, prompt) = match turn(question, previous.as_deref()) {
+                Err(error) if interactive => {
+                    crate::output::warn(format!("{error}\n"));
                     continue;
                 }
                 other => other?,
             };
             let query = Query {
-                question: question.into(),
+                question: prompt,
                 model: self.model.clone(),
                 port: self.port,
                 compare: false,
@@ -140,6 +158,10 @@ impl Chat {
                 }
                 other => other?,
             };
+            let next = match selection {
+                Focus::Literal(term) => Some(term.to_owned()),
+                Focus::Question(..) => result.inferred_focus.clone(),
+            };
             answer(
                 &root,
                 &options,
@@ -149,6 +171,7 @@ impl Chat {
                 result,
                 |receipt, ledger, id| display(receipt, ledger, id, json),
             )?;
+            topic = next;
         }
         Ok(())
     }

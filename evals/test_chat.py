@@ -64,6 +64,31 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(self.source.read_text(), 'dirty checkout')
         self.assertNotIn(b'unique-marker', self.cli[-1].read_bytes())
 
+    def test_follow_reuses_only_the_last_successful_term(self):
+        requests = []
+        actions = response('prior-answer') + response('37') + response('12') * 2
+        with model_server(actions, requests=requests) as port:
+            data = 'What is the page limit? first-marker\n/follow Who calls it?\nzone_size?\n/follow 这个值是多少？\n'
+            result = subprocess.check_output(self.command(port) + ['--json'], input=data, text=True, timeout=15)
+        rows = list(map(json.loads, result.splitlines()))
+        self.assertEqual(len(requests), 8)
+        self.assertEqual([r['usage']['calls'] for r in rows], [2]*4)
+        self.assertEqual([r['retrieved'][0]['path'] for r in rows], ['pages.py']*2 + ['zones.py']*2)
+        self.assertIn('page_limit Who calls it?', json.dumps(requests[2]))
+        for marker in ('first-marker', 'prior-answer', '/follow'):
+            self.assertNotIn(marker, json.dumps(requests[2:]))
+        self.assertNotIn('page_limit', json.dumps(requests[4:]))
+
+    def test_clear_and_invalid_commands_do_not_send_a_question(self):
+        for command in ['/clear\n/follow why?', '/follow', '/unknown page_limit', '/follow ' + 'x'*4088]:
+            requests = []
+            with model_server(response('37'), requests=requests) as port:
+                result = subprocess.run(self.command(port) + ['--json'], input='page_limit?\n'+command,
+                                        text=True, capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(len(requests), 2)
+            self.assertEqual(json.loads(result.stdout)['text'], '37')
+
     def test_display_and_missing_usage(self):
         with model_server(response('37\x1b[2J\rtest'), report_usage=False) as port:
             result = subprocess.check_output(self.command(port), input='page_limit?\n', text=True, timeout=10)

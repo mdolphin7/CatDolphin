@@ -110,6 +110,7 @@ pub(crate) struct LookupOptions {
     lookup_head: Option<String>,
 }
 
+#[derive(Clone, Copy)]
 enum Focus<'a> {
     Literal(&'a str),
     Question(&'a str, Language),

@@ -3121,6 +3121,17 @@ fn chat_handles_literal_inferred_and_explicit_questions_without_history() {
         error.contains("backticks") && !error.contains("--focus"),
         "{error}"
     );
+    let followed = invoke("page_limit?\n/follow Why?\n/clear\n/follow Why?\n", true, 2);
+    assert!(!followed.status.success());
+    assert_eq!(
+        String::from_utf8(followed.stdout).unwrap().lines().count(),
+        2
+    );
+    assert!(
+        String::from_utf8(followed.stderr)
+            .unwrap()
+            .contains("ask a question before")
+    );
     for question in [
         "page_limit zone_size",
         "`page_limit",
@@ -3129,5 +3140,5 @@ fn chat_handles_literal_inferred_and_explicit_questions_without_history() {
     ] {
         assert!(!invoke(question, false, 0).status.success());
     }
-    assert_eq!(Ledger::open(db).unwrap().status().unwrap().runs.len(), 3);
+    assert_eq!(Ledger::open(db).unwrap().status().unwrap().runs.len(), 5);
 }

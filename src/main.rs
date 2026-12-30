@@ -106,7 +106,7 @@ enum Command {
     Worker,
     /// Ask about selected files or a trusted Git snapshot with checked citations.
     Ask(ask::Ask),
-    /// Ask independent read-only questions about one pinned Git checkout.
+    /// Ask read-only questions about a pinned checkout. Use /follow to reuse a search term.
     Chat(ask::Chat),
     /// Preview repository evidence at HEAD. JSON only, no model or ledger.
     Locate {
