@@ -278,7 +278,9 @@ class Extra(unittest.TestCase):
                             self.assertTrue(os.read(reader, 4096))
                             child.send_signal(signal.SIGINT)
                             if phase == 'exhausted':
-                                _, error = child.communicate(timeout=14)
+                                # Two five-second SQLite busy waits can oversleep on hosted macOS.
+                                # Allow scheduling slack without releasing the lock or changing CLI limits.
+                                _, error = child.communicate(timeout=30)
                                 self.assertNotEqual(child.returncode, 0)
                                 self.assertIn('catd finish 1 cancelled', error)
                                 return
