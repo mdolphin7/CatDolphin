@@ -52,6 +52,24 @@ class LocalRuleTest(unittest.TestCase):
         events = json.loads(subprocess.check_output(self.cli + ['events'], timeout=5))
         self.assertEqual([e['kind'] for e in events], ['started', 'finished'])
 
+    def test_expected_first_test_requires_a_unique_pinned_pair(self):
+        test = self.repo/self.plan['tasks'][0]['test']
+        original = test.read_text()
+        test.write_text(original.replace('parcel_fee(7), 0', '0, parcel_fee(7)'))
+        self.commit()
+        test.write_text('uncommitted')
+        out = self.invoke()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout)['base'], self.plan['base'])
+        self.assertEqual(test.read_text(), 'uncommitted')
+        test.write_text(original)
+        test.with_name('test_other.py').write_text(original.replace('parcel_fee(7), 0', '0, parcel_fee(7)'))
+        self.commit()
+        out = self.invoke()
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertIn('unique approved', out.stderr)
+        self.assertEqual(self.status(), ['succeeded', 'failed'])
+
     def test_no_model_batch_or_external_code_options(self):
         for extra in [['--model', 'fixture'], ['--port', '1'], ['--attempts', '1'],
                       ['--max-output-tokens', '10'], ['--also', 'storage_fee'], ['--verify-pair'],
