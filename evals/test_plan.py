@@ -164,6 +164,34 @@ class PlanTest(unittest.TestCase):
         self.assertFalse(git(self.root, 'status', '--porcelain'))
 
     @unittest.skipUnless(os.name == 'posix', 'requires a controlling terminal')
+    def test_numbered_single_maps_to_selected_task(self):
+        requests = []
+        with model_server([dict(line=2, replacement='return x + 2')], requests=requests) as port:
+            code, output = self.terminal_picker(port, requests, [],
+                [(b'Task name: ', b'2'), (b'Type repair 2: ', b'repair 2')], [b'2. step  step.py:1'])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output)['file'], 'step.py')
+
+    @unittest.skipUnless(os.name == 'posix', 'requires a controlling terminal')
+    def test_numbered_pair_uses_filtered_order_and_exact_confirmation(self):
+        edits = self.cross_file_fixture()
+        self.plan['tasks'].insert(0, dict(self.plan['tasks'][0], name='other'))
+        requests = []
+        with model_server(edits, requests=requests) as port:
+            for invalid in (b'1 step', b'1 1', b'1 3', b'other step', b'01 2'):
+                code, output = self.terminal_picker(port, requests, ['--verify-pair'],
+                    [(b'Two task names: ', invalid)])
+                self.assertTrue(code and not output and not requests)
+            for confirmation in (b'repair 2 1', b'repair 1 2'):
+                code, output = self.terminal_picker(port, requests, ['--verify-pair'],
+                    [(b'Two task names: ', b'1 2'), (b'Type repair 1 2: ', confirmation)],
+                    [b'1. hour  hour.py:1', b'2. step  step.py:1'])
+                if confirmation == b'repair 2 1':
+                    self.assertTrue(code and not output and not requests)
+        self.assertEqual(code, 0)
+        self.assertEqual([t['name'] for t in json.loads(output)['tasks']], ['hour', 'step'])
+
+    @unittest.skipUnless(os.name == 'posix', 'requires a controlling terminal')
     def test_terminal_review_separates_independent_edits(self):
         requests = []
         edits = [dict(line=2, replacement='return (x + 1) % 24'), dict(line=2, replacement='return x + 2')]

@@ -32,7 +32,7 @@ From the CatDolphin root on macOS or Linux, build the release CLI and start a tr
 python3 -I ui/repair.py --repo /absolute/path/to/fixture --model candidate --port 18153 < reviewed.json
 ~~~
 
-Type a listed task name such as rollover. Check the commit, definition and public assertion locations, then type the exact confirmation shown to start isolated repair. Any other response cancels. Add --verify-pair to select two names in order and confirm both. A cross-file integration plan requires this option and automatically checks integration inputs before inference.
+Type a listed task name such as rollover or its displayed number. For example, choose 1 and check that the preview names rollover before typing repair 1. Check the commit, definition and public assertion locations, then type the exact confirmation shown to start isolated repair. Any other response cancels. Add --verify-pair to select two names or two numbers in order and confirm both. Use the numbers shown for this run, since the menu only lists eligible tasks. A cross-file integration plan requires this option and automatically checks integration inputs before inference.
 
 For [independent repairs](phase-24.md), add --batch. Enter two to eight distinct task numbers in the order you want them run. For example, enter 2 1 and inspect both locations before typing batch 2 1. Each task starts from the same commit. The JSON keeps successful patches separate and failed receipts empty. A partial failure returns a nonzero exit. Inspect patch_overlaps before reviewing patches together. Plans with an integration suite require --verify-pair and cannot use --batch.
 
