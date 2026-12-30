@@ -89,18 +89,22 @@ class ChatTest(unittest.TestCase):
             self.assertEqual(len(requests), 2)
             self.assertEqual(json.loads(result.stdout)['text'], '37')
 
-    def test_trace_is_local_and_follow_requires_both_endpoints(self):
+    def trace_fixture(self):
         self.source.write_text('def page_limit(x):\n    return x + 1\n')
         (self.repo/'service.py').write_text('from pages import page_limit as calc\ndef total(n):\n    return calc(n) * 2\n')
         test = self.repo/'test_service.py'
         test.write_text('from service import total\nassert total(6) == 14\n')
         base = self.commit()
-        trace = '/trace page_limit\n'
         preview = json.loads(subprocess.check_output(self.cli + ['locate', 'page_limit', '--callers',
                                                                  '--repo', self.repo], timeout=6))
         endpoints = [i for i, row in enumerate(preview['retrieved'], 1)
                      if row['line'] == 2 and row['path'] in ('pages.py', 'test_service.py')]
         self.assertEqual(len(endpoints), 2)
+        return base, test, preview, endpoints
+
+    def test_trace_is_local_and_follow_requires_both_endpoints(self):
+        base, test, preview, endpoints = self.trace_fixture()
+        trace = '/trace page_limit\n'
         actions = [dict(action='read', start=1), dict(action='answer', text='ok', lines=endpoints)]
         requests = []
         with model_server(actions + response('partial') + response('12'), requests=requests) as port:
@@ -129,11 +133,22 @@ class ChatTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'posix', 'requires a pseudo-terminal')
     def test_interactive_review_withholds_partial_answer_then_accepts_new_question(self):
-        import pty
         head = self.commit()
+        self.check_recovery(['--changes-since', self.base, '--expect-head', head], [1, 3])
+
+    @unittest.skipUnless(os.name == 'posix', 'requires a pseudo-terminal')
+    def test_interactive_trace_keeps_strict_scope_after_partial_answers(self):
+        _, _, _, endpoints = self.trace_fixture()
+        self.check_recovery([], endpoints, trace=True)
+
+    def check_recovery(self, extra, endpoints, trace=False):
+        import pty
         requests = []
-        actions = response('unsupported') + [dict(action='read', start=1),
-                                              dict(action='answer', text='supported', lines=[1, 3])]
+        partial = [[i] for i in endpoints] if trace else [[1]]
+        actions = []
+        for lines in partial + [endpoints]:
+            text = 'complete-answer' if lines == endpoints else 'partial-answer'
+            actions.extend([dict(action='read', start=1), dict(action='answer', text=text, lines=lines)])
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
@@ -147,26 +162,33 @@ class ChatTest(unittest.TestCase):
             return data
 
         with model_server(actions, requests=requests) as port:
-            cmd = self.command(port) + ['--changes-since', self.base, '--expect-head', head]
+            cmd = self.command(port) + extra
             with subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave) as child:
                 try:
                     prompt()
-                    os.write(master, b'first-marker?\n')
-                    withheld = prompt()
-                    self.assertNotIn(b'unsupported', withheld)
-                    self.assertIn(b'Answer withheld', withheld)
-                    self.assertIn(b'20 reported tokens', withheld)
-                    self.assertEqual(len(requests), 2)
-                    os.write(master, b'What changed?\n')
-                    self.assertIn(b'supported', prompt())
+                    prefix = b'/follow ' if trace else b''
+                    if trace:
+                        os.write(master, b'/trace page_limit\n')
+                        self.assertIn(b'test_service.py:2', prompt())
+                        self.assertFalse(requests)
+                    for i in range(len(partial)):
+                        question = b'first-marker?' if i == 0 else b'Where is the return?'
+                        os.write(master, prefix + question + b'\n')
+                        withheld = prompt()
+                        self.assertNotIn(b'partial-answer', withheld)
+                        self.assertIn(b'Answer withheld', withheld)
+                        self.assertIn(b'20 reported tokens', withheld)
+                        self.assertEqual(len(requests), 2 * (i + 1))
+                    os.write(master, prefix + b'Show both locations.\n')
+                    self.assertIn(b'complete-answer', prompt())
                     os.write(master, b'/quit\n')
                     self.assertEqual(child.wait(timeout=5), 0)
                 finally:
                     if child.poll() is None:
                         child.kill()
-        self.assertEqual(len(requests), 4)
+        self.assertEqual(len(requests), 2 * (len(partial) + 1))
         self.assertNotIn('first-marker', json.dumps(requests[2:]))
-        self.assertEqual([r['state'] for r in self.status()['runs']], ['failed', 'succeeded'])
+        self.assertEqual([r['state'] for r in self.status()['runs']], ['failed'] * len(partial) + ['succeeded'])
 
     def test_diff_preview_is_local_pinned_and_separate_from_answer_usage(self):
         self.source.write_text('def page_limit():\n    return 42\n')
