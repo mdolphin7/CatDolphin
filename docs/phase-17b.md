@@ -18,6 +18,12 @@ The JSON receipt gives the commit, retrieved excerpts and up to 32 candidate lin
 
 This is a text heuristic for simple ASCII Python names. It recognizes a top-level def and a direct from-module import in test_*.py or *_test.py followed by the first matching assert or self.assertEqual call. For example, both `self.assertEqual(page_count(26), 2)` and `self.assertEqual(2, page_count(26))` count. The expected-first form requires a decimal integer with an optional sign and no leading zeros. A second matching test makes the pair ambiguous for reviewed repairs. It checks modules and package initializers in both root and src layouts and leaves multiple matches visible. Aliases, multiline syntax, relative imports, dynamic dispatch and local rebinding may be missed or misinterpreted. Text inside strings can resemble code. An empty list does not establish absence of tests. Candidate paths are review hints only. No test is run, selected for repair or authorized for execution.
 
+Direct test lookup also recognizes single-line predicate checks such as
+self.assertTrue(has_room(5)) and self.assertFalse(is_full(12)). The function
+call must start the first argument. These are lexical candidates. Multiple
+matching test files still block a reviewed repair. Downstream caller links
+and their citation requirements are unchanged.
+
 ## Offline checks
 
 Each of six fresh synthetic repositories contained 100 unrelated modules, four misleading definitions of the same name, one implementation, one caller and one test. Development cases covered retry delays, comparison with zero and remaining time. Separate cases used nested modules and unittest assertions for partial groups, hour rollover and a threshold boundary. All six returned exactly the expected implementation, import and assertion locations. Unit tests also exercise duplicate definitions, unrelated assertions, ordering and truncation.

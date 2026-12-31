@@ -95,8 +95,12 @@ function parseTrace(report) {
         check(name === focus);
       } else check(reached.has(symbol(source)));
       checkImport(source, statement);
-      check(statement.line < assertion.line && ['assert ', 'self.assertEqual('].some(prefix =>
-        assertion.excerpt.trimStart().startsWith(prefix + name + '(')));
+      const line = assertion.excerpt.trim();
+      const predicate = kind === 'Direct test' && line.endsWith(')') && line.slice(0, -1).trimEnd().endsWith(')') &&
+        ['self.assertTrue(', 'self.assertFalse('].some(prefix =>
+          line.startsWith(prefix) && line.slice(prefix.length).trimStart().startsWith(name + '('));
+      check(statement.line < assertion.line && (predicate ||
+        ['assert ', 'self.assertEqual('].some(prefix => line.startsWith(prefix + name + '('))));
       add(kind, source, assertion, [source, statement, assertion]);
     }
   }

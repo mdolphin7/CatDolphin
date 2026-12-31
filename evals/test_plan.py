@@ -410,6 +410,32 @@ class PlanTest(unittest.TestCase):
         self.plan['base'] = self.commit()
         return [dict(line=2, replacement='return (x + 1) % 24'), dict(line=2, replacement='return x + 2')]
 
+    def test_reviewed_pair_with_direct_boolean_assertions(self):
+        edits = self.cross_file_fixture()
+        for name, assertion in [('hour', 'self.assertFalse(next_hour(23))'),
+                                ('step', 'self.assertTrue(add_two(-1))')]:
+            path = self.root/f'test_{name}.py'
+            path.write_text(path.read_text().split('self.assertEqual')[0] + assertion + chr(10))
+        self.plan['base'] = self.commit()
+        flags = ['--also', 'step', '--verify-pair', '--preflight-integration']
+        requests = []
+        with model_server(edits, requests=requests) as port:
+            out = self.invoke(self.plan, port=port, extra=flags)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            result = json.loads(out.stdout)
+            self.assertEqual(result['integration'], 'passed')
+            self.assertTrue(result['combined_patch'])
+            self.assertFalse(git(self.root, 'status', '--porcelain'))
+            duplicate = (self.root/'test_hour.py').read_text().replace('next_hour(23))', 'next_hour(23) )')
+            (self.root/'hour_test.py').write_text(duplicate)
+            self.plan['base'] = self.commit()
+            ambiguous = self.invoke(self.plan, port=port, extra=flags)
+            self.assertTrue(ambiguous.returncode and not ambiguous.stdout)
+            self.assertIn('integration inputs unavailable', ambiguous.stderr)
+        self.assertEqual(len(requests), 2)
+        for marker in ['test_hidden_sum', 'test_private_marker', 'combined.py']:
+            self.assertNotIn(marker, json.dumps(requests))
+
     def test_preflight_timeout_and_interrupt_finish_only_the_parent(self):
         self.cross_file_fixture()
         # Hold Git's first read open in this disposable fixture only.
