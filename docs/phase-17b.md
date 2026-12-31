@@ -27,7 +27,9 @@ and their citation requirements are unchanged.
 A direct test may import multiple distinct ASCII names on one line, as in
 `from fees import UNIT, charge`. Aliases, wildcards and parenthesized lists
 are outside this lookup. Separate names with commas and optional spaces or
-tabs. Reserved Python names are excluded. Grouped imports count toward
+tabs. Module components and imported names exclude Python keywords, including
+those reserved in Python 3.9. A module path can contain `__debug__`, but a
+binding cannot use that name. Grouped imports count toward
 ambiguity for reviewed model repairs. Downstream caller links and the local
 subtraction rule ignore grouped imports when selecting a test.
 

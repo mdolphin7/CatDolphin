@@ -56,6 +56,19 @@ test('allows distinct plain names only on direct test imports', () => {
   }
 });
 
+test('permits __debug__ in a module path but never as a grouped binding', () => {
+  const data = sample();
+  data.caller_trace = {edges:[], tests:[], truncated:false};
+  data.candidates[0].file = data.retrieved[0].path = '__debug__/lib.py';
+  data.retrieved[7].excerpt = 'from __debug__.lib import scale, UNIT';
+  assert.equal(parseTrace(data).links[0].kind, 'Direct test');
+  data.retrieved[7].excerpt = 'from __debug__.lib import scale, __debug__';
+  assert.throws(() => parseTrace(data));
+  data.candidates[0].file = data.retrieved[0].path = 'class/lib.py';
+  data.retrieved[7].excerpt = 'from class.lib import scale, UNIT';
+  assert.throws(() => parseTrace(data));
+});
+
 test('accepts both assertEqual orders and keeps grouped imports direct-only', () => {
   const data = sample();
   data.retrieved[7].excerpt = 'from lib import scale, UNIT';

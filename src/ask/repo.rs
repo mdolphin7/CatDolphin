@@ -381,6 +381,18 @@ pub(crate) fn identifier(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+// Include Python 3.9 keywords for compatibility with the local verifier.
+fn python_name(name: &str) -> bool {
+    const KEYWORDS: &str = "False None True __peg_parser__ and as assert async await break class continue def del \
+         elif else except finally for from global if import in is lambda nonlocal not or \
+         pass raise return try while with yield";
+    identifier(name) && !KEYWORDS.split_ascii_whitespace().any(|word| word == name)
+}
+
+fn python_binding(name: &str) -> bool {
+    name != "__debug__" && python_name(name)
+}
+
 fn imported_paths(row: &Row, suffix: &str) -> Option<[String; 4]> {
     let module = row
         .excerpt
@@ -393,12 +405,12 @@ fn imported_paths(row: &Row, suffix: &str) -> Option<[String; 4]> {
 // Only direct tests may import sibling names. Caller edges keep their exact binding.
 fn grouped_import(row: &Row, name: &str) -> Option<[String; 4]> {
     let (module, names) = row.excerpt.strip_prefix("from ")?.split_once(" import ")?;
-    if !names.contains(',') || !module.split('.').all(|part| integers::allowed(part, true)) {
+    if !names.contains(',') || !module.split('.').all(python_name) {
         return None;
     }
     let mut seen = std::collections::BTreeSet::new();
     for item in names.split(',').map(|s| s.trim_matches([' ', '\t'])) {
-        if item.len() > 256 || !integers::allowed(item, true) || !seen.insert(item) {
+        if item.len() > 256 || !python_binding(item) || !seen.insert(item) {
             return None;
         }
     }
@@ -878,6 +890,21 @@ mod tests {
         rows.push(row("pkg/calc.py", 7, "def bill_total(x):"));
         assert_eq!(candidates(&rows, "bill_total").0.len(), 2);
         assert!(candidates(&rows, "bill_total(").0.is_empty());
+    }
+
+    #[test]
+    fn grouped_import_distinguishes_module_components_from_bindings() {
+        let mut rows = [
+            row("__debug__/rule.py", 1, "def ready(x):"),
+            row("test_rule.py", 1, "from __debug__.rule import ready, LIMIT"),
+            row("test_rule.py", 2, "assert ready(1)"),
+        ];
+        assert_eq!(candidates(&rows, "ready").0.len(), 1);
+        rows[1].excerpt = "from __debug__.rule import ready, __debug__".into();
+        assert!(candidates(&rows, "ready").0.is_empty());
+        rows[0].path = "class/rule.py".into();
+        rows[1].excerpt = "from class.rule import ready, LIMIT".into();
+        assert!(candidates(&rows, "ready").0.is_empty());
     }
 
     #[test]

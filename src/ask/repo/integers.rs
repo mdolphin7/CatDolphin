@@ -27,19 +27,16 @@ struct Operand {
     evidence: usize,
 }
 
-pub(super) fn allowed(name: &str, python: bool) -> bool {
+fn allowed(name: &str, python: bool) -> bool {
     // In addition to ASCII identifier syntax, module bindings have
     // additional language-specific restrictions, including strict-mode JS.
-    let forbidden = if python {
-        "False None True __debug__ __peg_parser__ and as assert async await break class continue def del \
-         elif else except finally for from global if import in is lambda nonlocal not or \
-         pass raise return try while with yield"
-    } else {
-        "arguments await break case catch class const continue debugger default delete do \
+    if python {
+        return super::python_binding(name);
+    }
+    let forbidden = "arguments await break case catch class const continue debugger default delete do \
          else enum eval export extends false finally for function if implements import in \
          instanceof interface let new null package private protected public return static \
-         super switch this throw true try typeof var void while with yield"
-    };
+         super switch this throw true try typeof var void while with yield";
     super::identifier(name) && !forbidden.split_ascii_whitespace().any(|word| word == name)
 }
 
