@@ -455,6 +455,17 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(len(endpoints), 2)
         return base, test, preview, endpoints
 
+    def test_trace_warns_when_grouped_direct_hints_overflow(self):
+        for index in range(33):
+            (self.repo/f'test_z{index}.py').write_text(
+                'from pages import page_limit, __name__\nassert page_limit(1) == 2\n')
+        self.trace_fixture()
+        text = subprocess.check_output(self.command(1), input='/trace page_limit\n', text=True, timeout=8)
+        self.assertIn('test_service.py:2', text)
+        self.assertEqual(text.count('Direct test candidate:'), 32)
+        self.assertIn('Direct test candidates truncated', text)
+        self.assertFalse(self.status()['runs'])
+
     def test_trace_lists_direct_locations_without_substituting_them_for_the_endpoint(self):
         direct = self.repo/'test_pages.py'
         direct.write_text('from pages import page_limit\nassert page_limit(40) == 41\n')
@@ -474,6 +485,7 @@ class ChatTest(unittest.TestCase):
             self.assertIn(base, text)
             self.assertIn('test_service.py:2', text)
             self.assertEqual(text.count('Direct test candidate:'), 2)
+            self.assertNotIn('Direct test candidates truncated', text)
             for path in ('test_pages.py', 'other_test.py'):
                 self.assertIn(f'{path}:2 (import at line 1)', text)
             for marker in ('uncommitted', 'test_decoy', 'page_limit(40)'):

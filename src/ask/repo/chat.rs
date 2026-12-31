@@ -684,6 +684,9 @@ fn show_trace(root: &std::path::Path, result: &Lookup, json: bool) -> Result<()>
         test.excerpt.trim().escape_debug()
     )?;
     // Direct hints are separate from the strict downstream citation endpoints.
+    if result.candidates_truncated {
+        writeln!(text, "Direct test candidates truncated.")?;
+    }
     for link in &result.candidates {
         if link.file == source.path && link.definition_line + 1 == source.line {
             writeln!(

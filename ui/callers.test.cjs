@@ -75,6 +75,16 @@ test('accepts both assertEqual orders and keeps grouped imports direct-only', ()
   }
 });
 
+test('matches Rust whitespace around assertEqual arguments', () => {
+  const data = sample();
+  data.retrieved[8].excerpt = 'self.assertEqual(\t4\u2003,\t scale(2))';
+  assert.equal(parseTrace(data).links[1].kind, 'Direct test');
+  for (const args of ['4\uFEFF, scale(2)', '4,\uFEFFscale(2)', '\uFEFFscale(2), 4']) {
+    data.retrieved[8].excerpt = 'self.assertEqual(' + args + ')';
+    assert.throws(() => parseTrace(data));
+  }
+});
+
 test('accepts direct predicate assertions without extending downstream links', () => {
   for (const method of ['assertTrue', 'assertFalse']) {
     for (const gap of ['', ' ', '  ']) {

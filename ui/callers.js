@@ -104,14 +104,14 @@ function parseTrace(report) {
         check(name === focus);
       } else check(reached.has(symbol(source)));
       checkImport(source, statement, undefined, kind === 'Direct test');
-      const line = assertion.excerpt.trim();
-      const predicate = kind === 'Direct test' && line.endsWith(')') && line.slice(0, -1).trimEnd().endsWith(')') &&
-        ['self.assertTrue(', 'self.assertFalse('].some(prefix =>
-          line.startsWith(prefix) && line.slice(prefix.length).trimStart().startsWith(name + '('));
-      const args = line.startsWith('self.assertEqual(') ? line.slice('self.assertEqual('.length).trimStart() : '';
-      const equal = args.startsWith(name + '(') || (/^[+-]?(?:0|[1-9]\d*)\s*,/.test(args) &&
-        args.slice(args.indexOf(',') + 1).trimStart().startsWith(name + '('));
-      check(statement.line < assertion.line && (predicate || equal || line.startsWith('assert ' + name + '(')));
+      // Rust uses Unicode White_Space. JS trim also removes U+FEFF.
+      const line = assertion.excerpt.replace(/^\p{White_Space}+/u, '');
+      const call = name + '(';
+      const predicate = kind === 'Direct test' && /\)\p{White_Space}*\)\p{White_Space}*$/u.test(line) &&
+        /^self\.assert(?:True|False)\(\p{White_Space}*(.*)$/u.exec(line)?.[1].startsWith(call);
+      const args = /^self\.assertEqual\(\p{White_Space}*(.*)$/u.exec(line)?.[1];
+      const equal = args?.replace(/^[+-]?(?:0|[1-9]\d*)\p{White_Space}*,\p{White_Space}*/u, '').startsWith(call);
+      check(statement.line < assertion.line && (predicate || equal || line.startsWith('assert ' + call)));
       add(kind, source, assertion, [source, statement, assertion]);
     }
   }
