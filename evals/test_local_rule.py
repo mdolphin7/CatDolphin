@@ -52,6 +52,15 @@ class LocalRuleTest(unittest.TestCase):
         events = json.loads(subprocess.check_output(self.cli + ['events'], timeout=5))
         self.assertEqual([e['kind'] for e in events], ['started', 'finished'])
 
+    def test_local_rule_still_requires_a_single_import(self):
+        test = self.repo/self.plan['tasks'][0]['test']
+        test.write_text(test.read_text().replace('import parcel_fee', 'import parcel_fee, DISCOUNT'))
+        self.commit()
+        out = self.invoke()
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertIn('unsupported subtraction contract', out.stderr)
+        self.assertEqual(self.status(), ['failed'])
+
     def test_expected_first_test_requires_a_unique_pinned_pair(self):
         test = self.repo/self.plan['tasks'][0]['test']
         original = test.read_text()

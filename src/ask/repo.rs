@@ -383,6 +383,24 @@ fn imported_paths(row: &Row, suffix: &str) -> Option<[String; 4]> {
     module_paths(module)
 }
 
+// Only direct tests may import sibling names. Caller edges keep their exact binding.
+fn grouped_import(row: &Row, name: &str) -> Option<[String; 4]> {
+    let (module, names) = row.excerpt.strip_prefix("from ")?.split_once(" import ")?;
+    if !names.contains(',') {
+        return None;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for item in names.split(',').map(str::trim) {
+        if !identifier(item) || item.len() > 256 || !seen.insert(item) {
+            return None;
+        }
+    }
+    if !seen.contains(name) {
+        return None;
+    }
+    module_paths(module)
+}
+
 pub(crate) fn module_paths(module: &str) -> Option<[String; 4]> {
     if !module.split('.').all(identifier) {
         return None;
@@ -447,7 +465,13 @@ fn candidates_in(rows: &[Row], name: &str, file: Option<&str>) -> (Vec<Candidate
             continue;
         }
         for import in group {
-            let Some(paths) = imported_paths(import, &suffix) else {
+            let Some(paths) = imported_paths(import, &suffix).or_else(|| {
+                if file.is_none() {
+                    grouped_import(import, name)
+                } else {
+                    None
+                }
+            }) else {
                 continue;
             };
             let Some(call) = group
@@ -841,6 +865,35 @@ mod tests {
         rows.push(row("pkg/calc.py", 7, "def bill_total(x):"));
         assert_eq!(candidates(&rows, "bill_total").0.len(), 2);
         assert!(candidates(&rows, "bill_total(").0.is_empty());
+    }
+
+    #[test]
+    fn grouped_imports_require_distinct_plain_names_and_direct_tests() {
+        let mut rows = [
+            row("rule.py", 1, "def ready(x):"),
+            row("test_rule.py", 1, ""),
+            row("test_rule.py", 2, "assert ready(1)"),
+        ];
+        for names in ["ready, LIMIT", "A,ready, B", "LIMIT, ready"] {
+            rows[1].excerpt = format!("from rule import {names}");
+            assert_eq!(candidates(&rows, "ready").0.len(), 1);
+            assert!(
+                super::candidates_in(&rows, "ready", Some("rule.py"))
+                    .0
+                    .is_empty()
+            );
+        }
+        for names in [
+            "ready_more, LIMIT",
+            "other as ready, LIMIT",
+            "ready, *",
+            "ready,",
+            "ready, ready",
+            "(ready, LIMIT)",
+        ] {
+            rows[1].excerpt = format!("from rule import {names}");
+            assert!(candidates(&rows, "ready").0.is_empty());
+        }
     }
 
     #[test]

@@ -41,6 +41,21 @@ test('binds references to source rows and preserves only reported citations', ()
   assert.ok(parseTrace(empty).truncated);
 });
 
+test('allows distinct plain names only on direct test imports', () => {
+  for (const names of ['UNIT, scale', 'scale,UNIT']) {
+    const data = sample();
+    data.retrieved[7].excerpt = 'from lib import ' + names;
+    assert.equal(parseTrace(data).links[1].kind, 'Direct test');
+    data.retrieved[5].excerpt = 'from cart import total, UNIT';
+    assert.throws(() => parseTrace(data));
+  }
+  for (const names of ['scale, scale', 'scale, *', 'scale,', 'scale, x as y', 'scale_extra, UNIT']) {
+    const data = sample();
+    data.retrieved[7].excerpt = 'from lib import ' + names;
+    assert.throws(() => parseTrace(data));
+  }
+});
+
 test('accepts direct predicate assertions without extending downstream links', () => {
   for (const method of ['assertTrue', 'assertFalse']) {
     for (const gap of ['', ' ', '  ']) {

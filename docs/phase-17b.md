@@ -24,6 +24,11 @@ call must start the first argument. These are lexical candidates. Multiple
 matching test files still block a reviewed repair. Downstream caller links
 and their citation requirements are unchanged.
 
+A direct test may import multiple distinct ASCII names on one line, as in
+`from fees import UNIT, charge`. Aliases, wildcards and parenthesized lists
+are outside this lookup. Downstream caller links and the local subtraction
+rule still require their original import forms.
+
 ## Offline checks
 
 Each of six fresh synthetic repositories contained 100 unrelated modules, four misleading definitions of the same name, one implementation, one caller and one test. Development cases covered retry delays, comparison with zero and remaining time. Separate cases used nested modules and unittest assertions for partial groups, hour rollover and a threshold boundary. All six returned exactly the expected implementation, import and assertion locations. Unit tests also exercise duplicate definitions, unrelated assertions, ordering and truncation.

@@ -47,11 +47,16 @@ function parseTrace(report) {
     check(identifier(name));
     return name;
   }
-  function checkImport(source, statement, alias) {
+  function checkImport(source, statement, alias, direct = false) {
     const module = /^from ([\w.]+) import /.exec(statement.excerpt)?.[1];
     check(module && module.split('.').every(identifier));
     const stem = module.replaceAll('.', '/');
     check([stem, 'src/'+stem].some(p => source.path === p+'.py' || source.path === p+'/__init__.py'));
+    if (direct && statement.excerpt.includes(',')) {
+      const names = statement.excerpt.slice(('from ' + module + ' import ').length).split(',').map(s => s.trim());
+      check(names.every(identifier) && new Set(names).size === names.length && names.includes(definition(source)));
+      return;
+    }
     const suffix = alias === undefined ? '' : ' as ' + alias;
     check(statement.excerpt.trimEnd() === 'from ' + module + ' import ' + definition(source) + suffix);
   }
@@ -94,7 +99,7 @@ function parseTrace(report) {
         focus ??= name;
         check(name === focus);
       } else check(reached.has(symbol(source)));
-      checkImport(source, statement);
+      checkImport(source, statement, undefined, kind === 'Direct test');
       const line = assertion.excerpt.trim();
       const predicate = kind === 'Direct test' && line.endsWith(')') && line.slice(0, -1).trimEnd().endsWith(')') &&
         ['self.assertTrue(', 'self.assertFalse('].some(prefix =>

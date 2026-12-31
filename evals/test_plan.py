@@ -410,6 +410,30 @@ class PlanTest(unittest.TestCase):
         self.plan['base'] = self.commit()
         return [dict(line=2, replacement='return (x + 1) % 24'), dict(line=2, replacement='return x + 2')]
 
+    def test_grouped_direct_imports_preserve_pair_ambiguity(self):
+        edits = self.cross_file_fixture()
+        for task in self.plan['tasks']:
+            source, test = self.root/task['file'], self.root/task['test']
+            source.write_text(source.read_text() + 'UNIT = 1\n')
+            name = task['symbol']
+            names = f'UNIT, {name}' if name == 'next_hour' else f'{name}, UNIT'
+            test.write_text(test.read_text().replace('import ' + name, 'import ' + names))
+        self.plan['base'] = self.commit()
+        flags = ['--also', 'step', '--verify-pair', '--preflight-integration']
+        requests = []
+        with model_server(edits, requests=requests) as port:
+            out = self.invoke(self.plan, port=port, extra=flags)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertTrue(json.loads(out.stdout)['combined_patch'])
+            self.assertFalse(git(self.root, 'status', '--porcelain'))
+            step = (self.root/'test_step.py').read_text()
+            (self.root/'step_test.py').write_text(step.replace(', UNIT', ''))
+            self.plan['base'] = self.commit()
+            duplicate = self.invoke(self.plan, port=port, extra=flags)
+            self.assertTrue(duplicate.returncode and not duplicate.stdout)
+            self.assertIn('integration inputs unavailable', duplicate.stderr)
+        self.assertEqual(len(requests), 2)
+
     def test_reviewed_pair_with_direct_boolean_assertions(self):
         edits = self.cross_file_fixture()
         for name, assertion in [('hour', 'self.assertFalse(next_hour(23))'),
