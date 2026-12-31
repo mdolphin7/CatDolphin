@@ -12,7 +12,9 @@ catd --json repair packing --also shipping --plan-stdin --verify-pair \
 
 Before starting either child, CatDolphin checks the integration test and its
 shared and private modules at the exact reviewed HEAD. It also checks both
-individual holdout suites and their private dependencies. Each must be a regular
+individual holdout suites, their private dependencies, both source files and
+both visible tests. Source files must end in LF and have at most 300 lines.
+Each input must be a regular
 non-executable text blob within 16 KiB. Working copies cannot satisfy the check.
 Both selected symbols must also have a unique [source and test link](phase-17b.md)
 matching the reviewed paths. A missing, ambiguous or mismatched link stops the

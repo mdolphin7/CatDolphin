@@ -93,31 +93,65 @@ pub(super) async fn preflight(tasks: &[(String, Repair)]) -> Result<()> {
         return Err("expected a repository root".into());
     }
     check_head(&spec.repo, base).await?;
-    for path in std::iter::once(&pair.test)
+    // Resolve the bounded plan in one tree lookup. Git returns entries in tree order.
+    let mut paths: std::collections::BTreeSet<_> = std::iter::once(&pair.test)
         .chain(&pair.shared_modules)
         .chain(&pair.private_modules)
-    {
-        read_blob(&spec.repo, base, path).await?;
+        .map(String::as_str)
+        .collect();
+    for (_, task) in tasks {
+        paths.insert(task.file.as_deref().ok_or("missing source")?);
+        paths.insert(task.test.as_deref().ok_or("missing visible test")?);
+        paths.insert(task.holdout.as_deref().ok_or("missing independent test")?);
+        paths.extend(task.holdout_modules.iter().map(String::as_str));
+    }
+    let mut args = vec!["ls-tree", "--full-tree", "-z", base, "--"];
+    args.extend(paths.iter().copied());
+    let entries = git(&spec.repo, &args).await?;
+    for entry in entries.split_inclusive('\0') {
+        let (path, oid) = blob_entry(entry)?;
+        if !paths.remove(path) {
+            return Err("unexpected committed path".into());
+        }
+        let text = blob_text(&spec.repo, oid).await?;
+        if tasks.iter().any(|(_, t)| t.file.as_deref() == Some(path)) {
+            check_source(&text)?;
+        }
+    }
+    if !paths.is_empty() {
+        return Err("missing committed input".into());
     }
     for (_, task) in tasks {
         task.confirm_pair(base).await?;
-        let holdout = task.holdout.as_ref().ok_or("missing independent test")?;
-        for path in std::iter::once(holdout).chain(&task.holdout_modules) {
-            read_blob(&spec.repo, base, path).await?;
-        }
     }
     check_head(&spec.repo, base).await
 }
 
 async fn read_blob(root: &Path, base: &str, path: &str) -> Result<String> {
     let entry = git(root, &["ls-tree", "--full-tree", "-z", base, "--", path]).await?;
-    let (header, name) = entry.split_once('\t').ok_or("file missing at HEAD")?;
-    if name.strip_suffix('\0') != Some(path) {
+    let (name, oid) = blob_entry(&entry)?;
+    if name != path {
         return Err("expected one exact path".into());
     }
+    blob_text(root, oid).await
+}
+
+fn blob_entry(entry: &str) -> Result<(&str, &str)> {
+    let (header, name) = entry.split_once('\t').ok_or("file missing at HEAD")?;
     let oid = header
         .strip_prefix("100644 blob ")
         .ok_or("expected a non-executable regular file")?;
+    Ok((name.strip_suffix('\0').ok_or("unterminated path")?, oid))
+}
+
+fn check_source(source: &str) -> Result<()> {
+    if !source.ends_with('\n') || source.lines().count() > 300 {
+        return Err("expected up to 300 LF-terminated source lines".into());
+    }
+    Ok(())
+}
+
+async fn blob_text(root: &Path, oid: &str) -> Result<String> {
     let text = git(root, &["cat-file", "blob", oid]).await?;
     if text.is_empty()
         || text
@@ -246,9 +280,7 @@ impl<'a> Project<'a> {
         }
         let source = read_blob(&spec.repo, &base, &file).await?;
         let tests = read_blob(&spec.repo, &base, &test).await?;
-        if !source.ends_with('\n') || source.lines().count() > 300 {
-            return Err("expected up to 300 LF-terminated source lines".into());
-        }
+        check_source(&source)?;
         let mut project = Self {
             spec,
             file,
