@@ -73,6 +73,32 @@ class PlanTest(unittest.TestCase):
         self.assertFalse((self.root.parent/'ledger').exists())
         self.assertFalse(git(self.root, 'status', '--porcelain'))
 
+    def test_grouped_preview_uses_only_the_unique_pinned_link(self):
+        self.cross_file_fixture()
+        source, test = self.root/'step.py', self.root/'test_step.py'
+        source.write_text(source.read_text() + 'UNIT = 1\n')
+        single = test.read_text()
+        test.write_text(single.replace('import add_two', 'import UNIT, add_two'))
+        self.plan['base'] = self.commit()
+        duplicate = self.root/'step_test.py'
+        duplicate.write_text(single)
+
+        def preview():
+            return subprocess.run(self.cli + ['list-tasks', '--repo', self.root, '--locate', 'step'],
+                                  input=json.dumps(self.plan), capture_output=True, text=True, timeout=13)
+
+        result = preview()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['candidate'], dict(
+            file='step.py', definition_line=1, test='test_step.py', import_line=1, assertion_line=5))
+        self.assertNotIn('private_', result.stdout)
+        self.plan['base'] = self.commit()
+        duplicate.unlink()
+        result = preview()
+        self.assertTrue(result.returncode and not result.stdout)
+        self.assertNotIn('private_', result.stderr)
+        self.assertFalse((self.root.parent/'ledger').exists())
+
     def test_locate_reviewed_task_only_shows_the_pinned_public_link(self):
         def locate(plan, name='hour'):
             return subprocess.run(self.cli + ['list-tasks', '--repo', self.root, '--locate', name],

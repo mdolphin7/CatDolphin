@@ -176,6 +176,28 @@ class ChainCitations(unittest.TestCase):
             self.assertIn('expected one complete', self.ask(port, '--callers', STRICT).stderr)
         self.assertEqual(self.totals()['calls'], 3)
 
+    def test_single_import_limit_counts_matches_hidden_by_grouped_hints(self):
+        self.files['base.py'] += 'UNIT = 3\n'
+        single = 'from base import scale\nassert scale(1) == 3\n'
+        direct = {f'test_z{i}.py': single for i in range(32)}
+        direct['test_a.py'] = 'from base import scale, UNIT\nassert scale(1) == UNIT\n'
+        self.commit(**direct)
+        actions = [READ, dict(action='read', start=73), dict(action='answer', text='claim', lines=[2, 74])]
+        actions.extend([READ, dict(action='answer', text='partial', lines=[2, 8])])
+        with model_server(actions) as port:
+            out = self.ask(port, '--callers', STRICT)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            report = json.loads(out.stdout)
+            self.assertTrue(report['candidates_truncated'])
+            self.assertEqual(report['retrieved'][7]['path'], 'test_a.py')
+            self.assertEqual(report['retrieved'][7]['line'], 2)
+            partial = self.ask(port, '--callers', STRICT)
+            self.assertTrue(partial.returncode and not partial.stdout)
+            self.assertIn('cite the complete', partial.stderr)
+            self.commit(**{'test_z32.py': single})
+            self.assertIn('expected one complete', self.ask(port, '--callers', STRICT).stderr)
+        self.assertEqual(self.totals()['calls'], 5)
+
     def test_trace_limit_prevents_publication(self):
         self.commit(**{f'wrap{i}.py': f'from base import scale\ndef alias{i}(x):\n    return scale(x)\n'
                        for i in range(33)})
