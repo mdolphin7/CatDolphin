@@ -123,7 +123,25 @@ catd chat --extract --batch 4 --file alerts.txt --file owners.txt --file actions
 QUESTIONS
 ~~~
 
-The entire input including EOF must arrive within ten seconds. Each line
+To reuse reviewed row numbers, optionally put a single header before the
+questions. For two documents, replace both placeholders with the full
+lowercase SHA-256 digests from the reviewed snapshots in --file order.
+
+~~~text
+/snapshots FIRST_SHA256 SECOND_SHA256
+/rows 2 Which service?
+/rows 4 Which owner?
+~~~
+
+Use one space between fields and include every document. An earlier file
+can shift later row numbers even when none of its rows are selected. Get
+the digests from a local source brief or hash the files when reviewing them.
+The header checks the captured bytes, including line endings. It does not
+count toward --batch or enter model requests. A mismatch stops the batch
+before any run starts. Review changed files and row numbers before replacing
+the digests. Omitting the header leaves the batch unpinned.
+
+The entire input including EOF must arrive within ten seconds. Each question line
 must supply one row and a question. Blank lines, extra commands, missing
 questions and invalid rows fail before any model call. Each question runs
 independently against the same snapshots with its own standard budget.

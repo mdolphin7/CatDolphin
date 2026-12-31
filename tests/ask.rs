@@ -3529,3 +3529,72 @@ fn document_batch_checks_all_rows_before_spending_and_delivers_once() {
         }
     }
 }
+
+#[test]
+fn document_batch_checks_ordered_snapshots_before_any_run() {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let first = "prefix\r\n";
+    let second = "service Birch\nowner Maple";
+    fs::write(root.join("a"), first).unwrap();
+    fs::write(root.join("b"), second).unwrap();
+    let a = format!("{:x}", Sha256::digest(first));
+    let b = format!("{:x}", Sha256::digest(second));
+    let flags = ["--extract", "--batch", "2"];
+    let questions = "/rows 2 Service?\n/rows 3 Owner?\n";
+    let header = format!("/snapshots {a} {b}\r\n");
+    let plan = format!("{header}{questions}");
+    for invalid in [
+        a.clone(),
+        format!("{b} {a}"),
+        format!("{a} {a}"),
+        format!("{a} {b} {a}"),
+        format!("{a} {}", b.to_uppercase()),
+        format!("{a} {}", &b[..63]),
+    ] {
+        let input = format!("/snapshots {invalid}\n{questions}");
+        let out = document_turn(root, 1, &flags, input.as_bytes());
+        assert!(!out.status.success() && out.stdout.is_empty());
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(error.contains("snapshots differ") && !error.contains(&a));
+    }
+    let repeated = document_turn(root, 1, &flags, format!("{header}{plan}").as_bytes());
+    assert!(!repeated.status.success() && repeated.stdout.is_empty());
+    fs::write(root.join("a"), "inserted\nprefix\r\n").unwrap();
+    let stale = document_turn(root, 1, &flags, plan.as_bytes());
+    assert!(!stale.status.success() && stale.stdout.is_empty());
+    assert!(
+        String::from_utf8(stale.stderr)
+            .unwrap()
+            .contains("snapshots differ")
+    );
+    assert!(
+        Ledger::open(root.join("ledger"))
+            .unwrap()
+            .status()
+            .unwrap()
+            .runs
+            .is_empty()
+    );
+    fs::write(root.join("a"), first).unwrap();
+    let read = reply(json!({"action":"read","start":1}));
+    let (port, server) = serve(
+        vec![
+            read.clone(),
+            reply(json!({"action":"answer","text":"Birch","lines":[2]})),
+            read,
+            reply(json!({"action":"answer","text":"Maple","lines":[3]})),
+        ],
+        root.join("b"),
+        Some("changed after capture"),
+    );
+    let out = document_turn(root, port, &flags, plan.as_bytes());
+    assert!(out.status.success());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["answers"][1]["evidence"][0]["source_sha256"], b);
+    let requests = serde_json::to_string(&server.join().unwrap()).unwrap();
+    for marker in [&a[..], &b, "/snapshots", "changed after capture"] {
+        assert!(!requests.contains(marker));
+    }
+}
