@@ -1530,11 +1530,18 @@ class PlanTest(unittest.TestCase):
 
     def test_cancel_during_delivery_or_history_lock_and_closed_stdout(self):
         edits = [dict(line=2, replacement='return (x + 1) % 24'), dict(line=2, replacement='return x + 2')]
+        self.check_delivery(edits, ['--record-experience'], ['delivery', 'closed', 'lock'])
+
+    def test_verified_pair_cancellation_during_delivery_and_parent_commit(self):
+        self.check_delivery(self.cross_file_fixture(), ['--verify-pair', '--preflight-integration'],
+                            ['delivery', 'lock'])
+
+    def check_delivery(self, edits, options, phases):
         db = self.root.parent/'ledger'
-        with model_server(edits * 3) as port:
-            command = self.cli + ['repair', 'hour', '--also', 'step', '--record-experience',
+        with model_server(edits * len(phases)) as port:
+            command = self.cli + ['repair', 'hour', '--also', 'step', *options,
                                   '--repo', self.root, '--plan-stdin', '--model', 'fixture', '--port', str(port)]
-            for index, phase in enumerate(['delivery', 'closed', 'lock'], 1):
+            for index, phase in enumerate(phases, 1):
                 with self.subTest(phase=phase):
                     reader, writer = os.pipe()
                     try:
@@ -1569,9 +1576,11 @@ class PlanTest(unittest.TestCase):
                                         lock.execute('BEGIN IMMEDIATE')
                                     else:
                                         child.send_signal(signal.SIGINT)
-                                        time.sleep(0.1)
+                                        self.assertNotEqual(child.wait(timeout=2), 0)
                                     while size:
                                         size -= len(os.read(reader, size))
+                                    if phase == 'delivery':
+                                        self.assertFalse(select.select([reader], [], [], 0)[0])
                                     if phase == 'lock':
                                         self.assertTrue(select.select([reader], [], [], 4)[0])
                                         self.assertTrue(os.read(reader, 4096))
@@ -1580,7 +1589,9 @@ class PlanTest(unittest.TestCase):
                                         time.sleep(0.1)
                                 finally:
                                     lock.close()
-                            child.communicate(timeout=8)
+                            _, err = child.communicate(timeout=8)
+                            if phase != 'closed':
+                                self.assertIn('Discard any report output', err)
                     finally:
                         os.close(writer)
                         if reader is not None:
