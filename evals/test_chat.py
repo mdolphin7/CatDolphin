@@ -177,7 +177,7 @@ class ChatTest(unittest.TestCase):
             lock = sqlite3.connect(self.cli[2], check_same_thread=False)
             lock.execute('BEGIN IMMEDIATE')
             # Outlast the first write timeout, then let child cleanup proceed.
-            timers.append(threading.Timer(5.6, lock.close))
+            timers.append(threading.Timer(8, lock.close))
             timers[-1].start()
             yield dict(action='answer', text='Birch', lines=[1])
 

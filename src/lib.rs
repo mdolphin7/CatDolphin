@@ -25,8 +25,6 @@ pub enum Error {
     Conflict,
     #[error("unsupported ledger schema version {0}")]
     Version(i64),
-    #[error("model call accounting blocked: {0}")]
-    CallBusy(#[source] rusqlite::Error, Box<PendingCall>),
     #[error(transparent)]
     Db(#[from] rusqlite::Error),
     #[error(transparent)]
@@ -138,8 +136,10 @@ pub struct Dashboard {
 }
 
 /// Validated accounting metadata retained only when a call write hit SQLite contention.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("model call accounting blocked: {source}")]
 pub struct PendingCall {
+    source: rusqlite::Error,
     ledger: Arc<()>,
     run: i64,
     event: Event,
@@ -338,20 +338,14 @@ impl Ledger {
     }
     /// Returns false for a replay, including a retry after the run ended.
     pub fn record(&mut self, id: i64, usage: Usage) -> Result<bool> {
-        if usage.cached > usage.input {
-            return Err(Error::Invalid("cached tokens exceed input"));
-        }
-        if usage.cost_microusd.is_some_and(|v| v > 1_000_000_000_000) {
-            return Err(Error::Invalid("cost exceeds 1 million USD per call"));
-        }
-        self.record_call(id, Event::Usage(usage))
+        self.record_call(id, &Event::Usage(usage))
     }
 
     /// Journal a decoded response before another request can start.
     pub fn record_missing(&mut self, id: i64, call_id: String, model: String) -> Result<bool> {
         self.record_call(
             id,
-            Event::UsageMissing {
+            &Event::UsageMissing {
                 call_id,
                 model,
                 invalid: false,
@@ -363,7 +357,7 @@ impl Ledger {
     pub fn record_invalid(&mut self, id: i64, call_id: String, model: String) -> Result<bool> {
         self.record_call(
             id,
-            Event::UsageMissing {
+            &Event::UsageMissing {
                 call_id,
                 model,
                 invalid: true,
@@ -371,35 +365,44 @@ impl Ledger {
         )
     }
 
-    fn record_call(&mut self, id: i64, event: Event) -> Result<bool> {
-        let (call_id, model) = match &event {
+    /// Retain a busy model write for atomic recovery at run completion.
+    /// The ordinary record methods continue to return SQLite errors directly.
+    pub fn record_or_defer(&mut self, id: i64, event: Event) -> Result<Option<PendingCall>> {
+        match self.record_call(id, &event) {
+            Err(Error::Db(source))
+                if source.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) =>
+            {
+                Ok(Some(PendingCall {
+                    source,
+                    ledger: Arc::clone(&self.1),
+                    run: id,
+                    event,
+                }))
+            }
+            result => result.map(|_| None),
+        }
+    }
+
+    fn record_call(&mut self, id: i64, event: &Event) -> Result<bool> {
+        if let Event::Usage(usage) = event {
+            if usage.cached > usage.input {
+                return Err(Error::Invalid("cached tokens exceed input"));
+            }
+            if usage.cost_microusd.is_some_and(|v| v > 1_000_000_000_000) {
+                return Err(Error::Invalid("cost exceeds 1 million USD per call"));
+            }
+        }
+        let (call_id, model) = match event {
             Event::Usage(Usage { call_id, model, .. })
             | Event::UsageMissing { call_id, model, .. } => (call_id, model),
             _ => return Err(Error::Invalid("expected a model call")),
         };
         check_text(call_id)?;
         check_text(model)?;
-        let mut write = || -> Result<bool> {
-            let tx = self.0.transaction_with_behavior(Immediate)?;
-            let added = Self::record_in(&tx, id, &event)?;
-            tx.commit()?;
-            Ok(added)
-        };
-        match write() {
-            Err(Error::Db(e))
-                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) =>
-            {
-                Err(Error::CallBusy(
-                    e,
-                    Box::new(PendingCall {
-                        ledger: Arc::clone(&self.1),
-                        run: id,
-                        event,
-                    }),
-                ))
-            }
-            result => result,
-        }
+        let tx = self.0.transaction_with_behavior(Immediate)?;
+        let added = Self::record_in(&tx, id, event)?;
+        tx.commit()?;
+        Ok(added)
     }
 
     fn record_in(tx: &rusqlite::Transaction<'_>, id: i64, event: &Event) -> Result<bool> {
@@ -647,10 +650,36 @@ fn pending_call_is_bound_to_its_run_and_survives_cancellation() {
     ledger.0.busy_timeout(Duration::ZERO).unwrap();
     let lock = Connection::open(&path).unwrap();
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let Err(Error::CallBusy(_, pending)) = ledger.record_invalid(run, "1".into(), "fixture".into())
-    else {
-        panic!("expected pending call");
-    };
+    for result in [
+        ledger.record_missing(run, "1".into(), "fixture".into()),
+        ledger.record_invalid(run, "1".into(), "fixture".into()),
+        ledger.record(
+            run,
+            Usage {
+                call_id: "1".into(),
+                model: "fixture".into(),
+                input: 7,
+                output: 3,
+                cached: 0,
+                cost_microusd: None,
+            },
+        ),
+    ] {
+        assert!(
+            matches!(result, Err(Error::Db(e)) if e.sqlite_error_code()==Some(rusqlite::ErrorCode::DatabaseBusy))
+        );
+    }
+    let pending = ledger
+        .record_or_defer(
+            run,
+            Event::UsageMissing {
+                call_id: "1".into(),
+                model: "fixture".into(),
+                invalid: true,
+            },
+        )
+        .unwrap()
+        .unwrap();
     drop(lock);
     let mut reopened = Ledger::open(&path).unwrap();
     assert!(

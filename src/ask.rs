@@ -268,14 +268,10 @@ impl DocumentBatch {
             Ok(None) => Outcome::Cancelled,
             Err(_) => Outcome::Failed,
         };
-        let pending = match result
+        let pending = result
             .as_ref()
             .err()
-            .and_then(|e| e.downcast_ref::<catdolphin::Error>())
-        {
-            Some(catdolphin::Error::CallBusy(_, call)) => Some(call.as_ref()),
-            _ => None,
-        };
+            .and_then(|e| e.downcast_ref::<catdolphin::PendingCall>());
         let state = self.finalize(ledger, id, outcome, pending);
         // A rejected diagnostic destination must stay silent even if cleanup fails.
         let result = result.map(|_| ());
