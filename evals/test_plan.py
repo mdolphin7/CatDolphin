@@ -516,6 +516,30 @@ class PlanTest(unittest.TestCase):
         self.assertFalse(status['active'] or any(status['totals'].values()))
         self.assertEqual([(r['label'], r['state']) for r in status['runs']], [('repair_batch', 'failed')] * 8)
 
+    def test_preflight_checks_committed_source_and_visible_test_blobs(self):
+        self.cross_file_fixture()
+        source, test = self.root/'step.py', self.root/'test_step.py'
+        original, suite = source.read_bytes(), test.read_bytes()
+        requests = []
+        with model_server([], requests=requests) as port:
+            for body, tests in [(original.rstrip(b'\n'), suite), (original + b'\n'*299, suite),
+                                (original, suite + b'\n'*16384), (original, suite + b'#\r\n')]:
+                source.write_bytes(body)
+                test.write_bytes(tests)
+                self.plan['base'] = self.commit()
+                source.write_bytes(original)
+                test.write_bytes(suite)
+                for first, second in [('hour', 'step'), ('step', 'hour')]:
+                    out = self.invoke(self.plan, first, port,
+                                      ['--also', second, '--verify-pair', '--preflight-integration'])
+                    self.assertTrue(out.returncode and not out.stdout)
+                    self.assertIn('integration inputs unavailable', out.stderr)
+                    self.assertNotIn('.py', out.stderr)
+        self.assertFalse(requests)
+        status = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+        self.assertFalse(status['active'] or any(status['totals'].values()))
+        self.assertEqual([(r['label'], r['state']) for r in status['runs']], [('repair_batch', 'failed')] * 8)
+
     def test_preflight_checks_both_pinned_links_before_starting_children(self):
         edits = self.cross_file_fixture()
         flags = ['--also', 'step', '--verify-pair']
