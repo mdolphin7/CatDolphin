@@ -404,12 +404,22 @@ fn imported_paths(row: &Row, suffix: &str) -> Option<[String; 4]> {
 
 // Only direct tests may import sibling names. Caller edges keep their exact binding.
 fn grouped_import(row: &Row, name: &str) -> Option<[String; 4]> {
-    let (module, names) = row.excerpt.strip_prefix("from ")?.split_once(" import ")?;
+    let gap = [' ', '\t'];
+    let (module, rest) = row
+        .excerpt
+        .strip_prefix("from")?
+        .strip_prefix(gap)?
+        .trim_start_matches(gap)
+        .split_once(gap)?;
+    let names = rest
+        .trim_start_matches(gap)
+        .strip_prefix("import")?
+        .strip_prefix(gap)?;
     if !names.contains(',') || !module.split('.').all(python_name) {
         return None;
     }
     let mut seen = std::collections::BTreeSet::new();
-    for item in names.split(',').map(|s| s.trim_matches([' ', '\t'])) {
+    for item in names.split(',').map(|s| s.trim_matches(gap)) {
         if !python_binding(item) || !seen.insert(item) {
             return None;
         }
@@ -914,6 +924,16 @@ mod tests {
             row("test_rule.py", 1, ""),
             row("test_rule.py", 2, "assert ready(1)"),
         ];
+        for gap in ["\t", "  ", " \t "] {
+            rows[1].excerpt = format!("from{gap}rule{gap}import{gap}ready, LIMIT");
+            assert_eq!(candidates(&rows, "ready").0.len(), 1);
+            rows[1].excerpt = format!("from rule import{gap}ready");
+            assert!(candidates(&rows, "ready").0.is_empty());
+        }
+        for gap in ["", "\u{a0}"] {
+            rows[1].excerpt = format!("from rule import{gap}LIMIT, ready");
+            assert!(candidates(&rows, "ready").0.is_empty());
+        }
         for names in [
             "ready, LIMIT",
             "A,ready, B",

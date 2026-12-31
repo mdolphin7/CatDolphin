@@ -56,6 +56,20 @@ test('allows distinct plain names only on direct test imports', () => {
   }
 });
 
+test('accepts horizontal token gaps only for grouped direct imports', () => {
+  const data = sample();
+  for (const gap of ['\t', '  ', ' \t ']) {
+    data.retrieved[7].excerpt = ['from', 'lib', 'import', 'UNIT, scale'].join(gap);
+    assert.equal(parseTrace(data).links[1].kind, 'Direct test');
+    data.retrieved[7].excerpt = 'from lib import' + gap + 'scale';
+    assert.throws(() => parseTrace(data));
+  }
+  for (const gap of ['', '\u00a0']) {
+    data.retrieved[7].excerpt = 'from lib import' + gap + 'UNIT, scale';
+    assert.throws(() => parseTrace(data));
+  }
+});
+
 test('sibling names use the evidence row budget, not the focus budget', () => {
   const data = sample();
   const row = data.retrieved[7];

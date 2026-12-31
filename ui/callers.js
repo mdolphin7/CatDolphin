@@ -51,12 +51,13 @@ function parseTrace(report) {
     return name;
   }
   function checkImport(source, statement, alias, direct = false) {
-    const module = /^from ([\w.]+) import /.exec(statement.excerpt)?.[1];
+    const prefix = /^from[ \t]+([\w.]+)[ \t]+import[ \t]+/.exec(statement.excerpt);
+    const module = prefix?.[1];
     check(module && module.split('.').every(identifier));
     const stem = module.replaceAll('.', '/');
     check([stem, 'src/'+stem].some(p => source.path === p+'.py' || source.path === p+'/__init__.py'));
     if (direct && statement.excerpt.includes(',')) {
-      const names = statement.excerpt.slice(('from ' + module + ' import ').length).split(',')
+      const names = statement.excerpt.slice(prefix[0].length).split(',')
         .map(s => s.replace(/^[ \t]+|[ \t]+$/g, ''));
       check([...module.split('.'), ...names].every(name => !forbidden.has(name)));
       check(!names.includes('__debug__') && names.every(plainName));

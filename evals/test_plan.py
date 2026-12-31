@@ -457,7 +457,9 @@ class PlanTest(unittest.TestCase):
             long_name = 'U' * 257
             source = self.root/'step.py'
             source.write_text(source.read_text() + long_name + ' = 1\n')
-            for approved, other in [(step, single), (single, step), (single, step.replace('UNIT', long_name))]:
+            tabbed = step.replace('from step import ', 'from step import\t')
+            for approved, other in [(step, single), (single, step), (single, step.replace('UNIT', long_name)),
+                                    (step, tabbed)]:
                 (self.root/'test_step.py').write_text(approved)
                 (self.root/'step_test.py').write_text(other)
                 self.plan['base'] = self.commit()
