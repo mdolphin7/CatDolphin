@@ -9,7 +9,7 @@ pub mod worker;
 pub use memory::MemoryKey;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, params};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -140,11 +140,13 @@ pub struct Dashboard {
 /// Validated accounting metadata retained only when a call write hit SQLite contention.
 #[derive(Debug)]
 pub struct PendingCall {
+    ledger: Arc<()>,
     run: i64,
     event: Event,
 }
 
-pub struct Ledger(Connection);
+// The allocation identifies this open ledger even if the handle moves.
+pub struct Ledger(Connection, Arc<()>);
 
 fn check_text(s: &str) -> Result<()> {
     if s.trim().is_empty() || s.len() > 256 || s.chars().any(char::is_control) {
@@ -305,7 +307,7 @@ impl Ledger {
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         }
         tx.commit()?;
-        Ok(Self(db))
+        Ok(Self(db, Arc::new(())))
     }
     pub fn start(&mut self, label: &str, parent: Option<i64>) -> Result<i64> {
         check_text(label)?;
@@ -387,7 +389,14 @@ impl Ledger {
             Err(Error::Db(e))
                 if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) =>
             {
-                Err(Error::CallBusy(e, Box::new(PendingCall { run: id, event })))
+                Err(Error::CallBusy(
+                    e,
+                    Box::new(PendingCall {
+                        ledger: Arc::clone(&self.1),
+                        run: id,
+                        event,
+                    }),
+                ))
             }
             result => result,
         }
@@ -446,7 +455,7 @@ impl Ledger {
         self.finish_with_pending(id, outcome, None, cancelled)
     }
 
-    /// Retry an interrupted accounting write atomically with the same run's finish.
+    /// Retry an interrupted accounting write atomically with the originating ledger instance and run.
     pub fn finish_with_pending(
         &mut self,
         id: i64,
@@ -454,14 +463,16 @@ impl Ledger {
         pending: Option<&PendingCall>,
         cancelled: impl FnOnce() -> bool,
     ) -> Result<Outcome> {
+        if pending.is_some_and(|call| call.run != id || !Arc::ptr_eq(&call.ledger, &self.1)) {
+            return Err(Error::Invalid(
+                "pending call belongs to another ledger or run",
+            ));
+        }
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)?;
         // Cancellation must roll back only the outcome, never the call itself.
         if let Some(call) = pending {
-            if call.run != id {
-                return Err(Error::Invalid("pending call belongs to another run"));
-            }
             Self::record_in(&tx, id, &call.event)?;
         }
         tx.execute_batch("SAVEPOINT delivery")?;
@@ -641,6 +652,26 @@ fn pending_call_is_bound_to_its_run_and_survives_cancellation() {
         panic!("expected pending call");
     };
     drop(lock);
+    let mut reopened = Ledger::open(&path).unwrap();
+    assert!(
+        reopened
+            .finish_with_pending(run, Outcome::Failed, Some(&pending), || false)
+            .is_err()
+    );
+    let mut separate = Ledger::open(dir.path().join("second")).unwrap();
+    assert_eq!(separate.start("separate", None).unwrap(), run);
+    assert!(
+        separate
+            .finish_with_pending(run, Outcome::Failed, Some(&pending), || false)
+            .is_err()
+    );
+    let untouched = separate.status().unwrap();
+    assert_eq!(untouched.runs[0].state, "running");
+    assert_eq!(
+        untouched.totals.calls + untouched.totals.unreported_calls,
+        0
+    );
+    assert_eq!(separate.events(0, 10).unwrap().len(), 1);
     assert!(
         ledger
             .finish_with_pending(other, Outcome::Failed, Some(&pending), || false)
