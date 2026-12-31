@@ -25,6 +25,8 @@ pub enum Error {
     Conflict,
     #[error("unsupported ledger schema version {0}")]
     Version(i64),
+    #[error("model call accounting blocked: {0}")]
+    CallBusy(#[source] rusqlite::Error, Box<PendingCall>),
     #[error(transparent)]
     Db(#[from] rusqlite::Error),
     #[error(transparent)]
@@ -133,6 +135,13 @@ pub struct Dashboard {
     pub ledger: Status,
     pub project_reviews: Vec<queue::Review>,
     pub more_reviews: bool,
+}
+
+/// Validated accounting metadata retained only when a call write hit SQLite contention.
+#[derive(Debug)]
+pub struct PendingCall {
+    run: i64,
+    event: Event,
 }
 
 pub struct Ledger(Connection);
@@ -368,7 +377,28 @@ impl Ledger {
         };
         check_text(call_id)?;
         check_text(model)?;
-        let tx = self.0.transaction_with_behavior(Immediate)?;
+        let mut write = || -> Result<bool> {
+            let tx = self.0.transaction_with_behavior(Immediate)?;
+            let added = Self::record_in(&tx, id, &event)?;
+            tx.commit()?;
+            Ok(added)
+        };
+        match write() {
+            Err(Error::Db(e))
+                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) =>
+            {
+                Err(Error::CallBusy(e, Box::new(PendingCall { run: id, event })))
+            }
+            result => result,
+        }
+    }
+
+    fn record_in(tx: &rusqlite::Transaction<'_>, id: i64, event: &Event) -> Result<bool> {
+        let call_id = match event {
+            Event::Usage(usage) => &usage.call_id,
+            Event::UsageMissing { call_id, .. } => call_id,
+            _ => return Err(Error::Invalid("expected a model call")),
+        };
         let existing: Option<String> = tx
             .query_row(
                 "SELECT payload FROM events WHERE run_id=? AND call_id=?",
@@ -377,15 +407,14 @@ impl Ledger {
             )
             .optional()?;
         if let Some(payload) = existing {
-            return if serde_json::from_str::<Event>(&payload)? == event {
+            return if serde_json::from_str::<Event>(&payload)? == *event {
                 Ok(false)
             } else {
                 Err(Error::Conflict)
             };
         }
-        running(&tx, id)?;
-        append(&tx, id, &event)?;
-        tx.commit()?;
+        running(tx, id)?;
+        append(tx, id, event)?;
         Ok(true)
     }
     pub fn finish(&mut self, id: i64, outcome: Outcome) -> Result<()> {
@@ -411,12 +440,30 @@ impl Ledger {
     pub fn finish_cancellable(
         &mut self,
         id: i64,
+        outcome: Outcome,
+        cancelled: impl FnOnce() -> bool,
+    ) -> Result<Outcome> {
+        self.finish_with_pending(id, outcome, None, cancelled)
+    }
+
+    /// Retry an interrupted accounting write atomically with the same run's finish.
+    pub fn finish_with_pending(
+        &mut self,
+        id: i64,
         mut outcome: Outcome,
+        pending: Option<&PendingCall>,
         cancelled: impl FnOnce() -> bool,
     ) -> Result<Outcome> {
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)?;
+        // Cancellation must roll back only the outcome, never the call itself.
+        if let Some(call) = pending {
+            if call.run != id {
+                return Err(Error::Invalid("pending call belongs to another run"));
+            }
+            Self::record_in(&tx, id, &call.event)?;
+        }
         tx.execute_batch("SAVEPOINT delivery")?;
         Self::finish_in(&tx, id, outcome, None)?;
         if outcome != Outcome::Cancelled && cancelled() {
@@ -577,4 +624,42 @@ impl Ledger {
         }
         Ok(s)
     }
+}
+
+#[test]
+fn pending_call_is_bound_to_its_run_and_survives_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut ledger = Ledger::open(&path).unwrap();
+    let run = ledger.start("across", None).unwrap();
+    let other = ledger.start("other", None).unwrap();
+    ledger.0.busy_timeout(Duration::ZERO).unwrap();
+    let lock = Connection::open(&path).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let Err(Error::CallBusy(_, pending)) = ledger.record_invalid(run, "1".into(), "fixture".into())
+    else {
+        panic!("expected pending call");
+    };
+    drop(lock);
+    assert!(
+        ledger
+            .finish_with_pending(other, Outcome::Failed, Some(&pending), || false)
+            .is_err()
+    );
+    assert_eq!(
+        ledger
+            .finish_with_pending(run, Outcome::Failed, Some(&pending), || true)
+            .unwrap(),
+        Outcome::Cancelled
+    );
+    assert!(
+        !ledger
+            .record_invalid(run, "1".into(), "fixture".into())
+            .unwrap()
+    );
+    let status = ledger.status().unwrap();
+    assert_eq!(status.totals.unreported_calls, 1);
+    assert_eq!(status.totals.invalid_calls, 1);
+    assert_eq!(status.runs[0].state, "cancelled");
+    assert_eq!(status.runs[1].state, "running");
 }

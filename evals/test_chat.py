@@ -165,6 +165,37 @@ class ChatTest(unittest.TestCase):
                 os.close(writer)
         self.assertFalse(self.status()['runs'])
 
+    def test_document_batch_retains_a_call_blocked_by_the_ledger_lock(self):
+        import sqlite3
+        import threading
+        self.source.write_text('Birch')
+        requests = []
+        timers = []
+
+        def actions():
+            yield dict(action='read', start=1)
+            lock = sqlite3.connect(self.cli[2], check_same_thread=False)
+            lock.execute('BEGIN IMMEDIATE')
+            # Outlast the first write timeout, then let child cleanup proceed.
+            timers.append(threading.Timer(5.6, lock.close))
+            timers[-1].start()
+            yield dict(action='answer', text='Birch', lines=[1])
+
+        with model_server(actions(), requests=requests) as port:
+            cmd = self.cli + ['chat', '--extract', '--batch', '2', '--model', 'fixture', '--port', str(port),
+                              '--file', self.source, '--file', self.repo/'zones.py']
+            out = subprocess.run(cmd, input='/rows 1 Service?\n/rows 2 Owner?\n',
+                                 text=True, capture_output=True, timeout=20)
+        for timer in timers:
+            timer.join()
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertEqual(len(requests), 2)
+        status = self.status()
+        self.assertEqual([r['state'] for r in status['runs']], ['failed', 'failed'])
+        self.assertEqual(status['runs'][1]['usage'], status['totals'])
+        self.assertEqual([status['totals'][k] for k in ['calls', 'input', 'output', 'unreported_calls']],
+                         [2, 14, 6, 0])
+
     def test_document_batch_times_out_waiting_for_eof_without_a_signal(self):
         cmd = self.cli + ['chat', '--extract', '--batch', '2', '--model', 'fixture', '--port', '1',
                           '--file', self.source, '--file', self.repo/'zones.py']

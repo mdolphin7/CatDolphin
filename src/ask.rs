@@ -237,8 +237,15 @@ impl DocumentBatch {
 
     // Both child and delivery transactions have a five-second busy timeout.
     // Allow one more transaction only when SQLite reports contention.
-    fn finalize(&self, ledger: &mut Ledger, id: i64, outcome: Outcome) -> Result<Outcome> {
-        let mut finish = || ledger.finish_cancellable(id, outcome, || self.interrupt.is_finished());
+    fn finalize(
+        &self,
+        ledger: &mut Ledger,
+        id: i64,
+        outcome: Outcome,
+        pending: Option<&catdolphin::PendingCall>,
+    ) -> Result<Outcome> {
+        let mut finish =
+            || ledger.finish_with_pending(id, outcome, pending, || self.interrupt.is_finished());
         match finish() {
             Err(catdolphin::Error::Db(e))
                 if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) =>
@@ -255,8 +262,16 @@ impl DocumentBatch {
             Ok(None) => Outcome::Cancelled,
             Err(_) => Outcome::Failed,
         };
+        let pending = match result
+            .as_ref()
+            .err()
+            .and_then(|e| e.downcast_ref::<catdolphin::Error>())
+        {
+            Some(catdolphin::Error::CallBusy(_, call)) => Some(call.as_ref()),
+            _ => None,
+        };
         let state = self
-            .finalize(ledger, id, outcome)
+            .finalize(ledger, id, outcome, pending)
             .map_err(|error| format!("batch {} child {id}: {error}", self.id))?;
         if state == Outcome::Cancelled {
             return Err("extraction batch interrupted".into());
@@ -270,7 +285,7 @@ impl DocumentBatch {
         } else {
             Outcome::Failed
         };
-        match self.finalize(ledger, self.id, outcome) {
+        match self.finalize(ledger, self.id, outcome, None) {
             Ok(Outcome::Cancelled) => Err("extraction batch interrupted".into()),
             Ok(_) => result,
             Err(error) => {

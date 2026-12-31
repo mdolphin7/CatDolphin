@@ -134,8 +134,10 @@ Missing usage counts remain explicit. Only child runs incur model usage.
 A failed extraction stops the batch without publishing earlier answers.
 The ledger retains attempted work. Always check the exit status before
 using the JSON, since interruption or output failure can occur during
-delivery. If the ledger remains locked after a bounded retry, discard the
-output. Once the lock clears, use catd status with the same ledger to check
+delivery. If a lock blocks a model usage write, the batch fails and retries
+that accounting entry as part of closing the child. It never resends the
+model request. If the ledger remains locked after a bounded retry, discard the
+output. Usage may be incomplete. Once the lock clears, use catd status with the same ledger to check
 for unfinished runs. After confirming the process has exited, mark any
 unfinished children failed before marking the parent failed with catd finish.
 Without --batch, answers still stream one at a time.
