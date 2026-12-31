@@ -198,6 +198,37 @@ class ChatTest(unittest.TestCase):
         self.assertEqual([status['totals'][k] for k in ['calls', 'input', 'output', 'unreported_calls']],
                          [2, 14, 6, 0])
 
+    def test_document_batch_rejects_invalid_input_and_reports_broken_delivery(self):
+        self.source.write_text('Birch')
+        data = b'/rows 1 Service?\n/rows 2 Owner?\n'
+        actions = [dict(action='read', start=1), dict(action='answer', text='Birch', lines=[1]),
+                   dict(action='read', start=1), dict(action='answer', text='zone_size', lines=[2])]
+        requests = []
+        with model_server(actions, requests=requests) as port:
+            cmd = self.cli + ['chat', '--extract', '--batch', '2', '--model', 'fixture', '--port', str(port),
+                              '--file', self.source, '--file', self.repo/'zones.py']
+            for bad, reason in [(data + b'\xff', b'checking EOF after batch question 2'),
+                                (data + b'\n', b'extra input'), (data[:-1] + b'\0', b'batch question 2'),
+                                (data[:-1] + b'x' * 4097, b'batch question 2')]:
+                result = subprocess.run(cmd, input=bad, capture_output=True, timeout=8)
+                self.assertTrue(result.returncode and not result.stdout)
+                self.assertIn(reason, result.stderr)
+            self.assertFalse(requests or self.status()['runs'])
+            with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                child.stdout.close()
+                child.stdout = None
+                try:
+                    _, err = child.communicate(data, timeout=10)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        self.assertNotEqual(child.returncode, 0)
+        status = self.status()
+        self.assertEqual([r['state'] for r in status['runs']], ['failed', 'succeeded', 'succeeded'])
+        self.assertEqual(status['totals']['calls'], 4)
+        self.assertIn(f"batch {status['runs'][0]['id']} delivery failed".encode(), err)
+        self.assertNotIn(b'Birch', err)
+
     def test_document_batch_times_out_waiting_for_eof_without_a_signal(self):
         cmd = self.cli + ['chat', '--extract', '--batch', '2', '--model', 'fixture', '--port', '1',
                           '--file', self.source, '--file', self.repo/'zones.py']

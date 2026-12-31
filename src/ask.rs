@@ -244,8 +244,14 @@ impl DocumentBatch {
         outcome: Outcome,
         pending: Option<&catdolphin::PendingCall>,
     ) -> Result<Outcome> {
-        let mut finish =
-            || ledger.finish_with_pending(id, outcome, pending, || self.interrupt.is_finished());
+        Self::retry_busy(|| {
+            ledger.finish_with_pending(id, outcome, pending, || self.interrupt.is_finished())
+        })
+    }
+
+    fn retry_busy(
+        mut finish: impl FnMut() -> std::result::Result<Outcome, catdolphin::Error>,
+    ) -> Result<Outcome> {
         match finish() {
             Err(catdolphin::Error::Db(e))
                 if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) =>
@@ -973,4 +979,37 @@ fn check_busy_finish(lock_child: bool) {
     assert_eq!(status.active, 0);
     let expected = if lock_child { "failed" } else { "succeeded" };
     assert!(status.runs.iter().all(|r| r.state == expected));
+}
+
+#[test]
+fn batch_retries_busy_exactly_once_and_propagates_other_errors() {
+    for (busy, recover, expected) in [(false, false, 1), (true, true, 2), (true, false, 2)] {
+        let mut attempts = 0;
+        let result = DocumentBatch::retry_busy(|| {
+            attempts += 1;
+            if !busy {
+                return Err(catdolphin::Error::Closed(42));
+            }
+            if recover && attempts == 2 {
+                return Ok(Outcome::Succeeded);
+            }
+            Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                Some(format!("lock {attempts}")),
+            )
+            .into())
+        });
+        assert_eq!(attempts, expected);
+        if recover {
+            assert_eq!(result.unwrap(), Outcome::Succeeded);
+        } else if busy {
+            let message = result.unwrap_err().to_string();
+            assert!(message.contains("lock 1") && message.contains("lock 2"));
+        } else {
+            assert!(matches!(
+                result.unwrap_err().downcast_ref(),
+                Some(catdolphin::Error::Closed(42))
+            ));
+        }
+    }
 }

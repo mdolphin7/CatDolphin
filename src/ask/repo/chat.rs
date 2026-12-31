@@ -315,7 +315,11 @@ impl Chat {
                 .map_err(|e| format!("batch question {position}: {e}"))?;
             plan.push(entry);
         }
-        if read_line().await?.is_some() {
+        if read_line()
+            .await
+            .map_err(|e| format!("checking EOF after batch question {count}: {e}"))?
+            .is_some()
+        {
             return Err("extra input after extraction batch".into());
         }
         Ok(plan)
@@ -383,7 +387,9 @@ impl Chat {
             let mut bytes = serde_json::to_vec(&report)?;
             bytes.push(b'\n');
             let signal = batch.interrupt.abort_handle();
-            crate::output::publish_cancellable(bytes, (), move || signal.is_finished())?;
+            crate::output::publish_cancellable(bytes, (), move || signal.is_finished()).map_err(
+                |e| format!("batch {id} delivery failed: {e}. Discard incomplete output"),
+            )?;
             Ok(())
         })();
         batch.finish(ledger, result)
