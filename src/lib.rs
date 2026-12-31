@@ -723,3 +723,43 @@ fn pending_call_is_bound_to_its_run_and_survives_cancellation() {
     assert_eq!(status.runs[0].state, "cancelled");
     assert_eq!(status.runs[1].state, "running");
 }
+
+#[test]
+fn busy_usage_commit_rolls_back_then_settles_exactly_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut ledger = Ledger::open(&path).unwrap();
+    let id = ledger.start("across", None).unwrap();
+    ledger.0.busy_timeout(Duration::ZERO).unwrap();
+    // A shared reader allows BEGIN IMMEDIATE and INSERT but blocks COMMIT.
+    let reader = Connection::open(&path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM events;")
+        .unwrap();
+    let usage = || Usage {
+        call_id: "1".into(),
+        model: "fixture".into(),
+        input: 17,
+        output: 4,
+        cached: 5,
+        cost_microusd: None,
+    };
+    let pending = ledger
+        .record_or_defer(id, Event::Usage(usage()))
+        .unwrap()
+        .unwrap();
+    assert!(ledger.0.is_autocommit());
+    assert_eq!(ledger.events(0, 10).unwrap().len(), 1);
+    drop(reader);
+    ledger
+        .finish_with_pending(id, Outcome::Failed, Some(&pending), || false)
+        .unwrap();
+    assert!(!ledger.record(id, usage()).unwrap());
+    let status = ledger.status().unwrap();
+    assert_eq!(status.active, 0);
+    let u = status.totals;
+    assert_eq!(
+        (u.calls, u.input, u.output, u.cached, u.unreported_calls),
+        (1, 17, 4, 5, 0)
+    );
+}

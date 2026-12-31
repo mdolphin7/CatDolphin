@@ -280,6 +280,7 @@ class ChatTest(unittest.TestCase):
                                 time.sleep(0.1)
                             child.send_signal(signal.SIGINT)
                             self.assertNotEqual(child.wait(timeout=2), 0)
+                            self.assertIn(b'Discard any report output', child.stderr.read())
                         finally:
                             if child.poll() is None:
                                 child.kill()

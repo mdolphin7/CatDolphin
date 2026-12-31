@@ -296,7 +296,11 @@ impl DocumentBatch {
             return result;
         }
         match state {
-            Ok(Outcome::Cancelled) => Err("extraction batch interrupted".into()),
+            Ok(Outcome::Cancelled) => Err(format!(
+                "extraction batch {} interrupted. Discard any report output",
+                self.id
+            )
+            .into()),
             Ok(_) => result,
             Err(error) => {
                 let detail = result.err().map(|e| format!("{e}; ")).unwrap_or_default();
