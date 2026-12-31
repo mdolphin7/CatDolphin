@@ -1,7 +1,8 @@
 'use strict';
 
 const limit = 512 * 1024;
-const identifier = s => typeof s === 'string' && /^[A-Za-z_]\w{0,255}$/.test(s);
+const plainName = s => typeof s === 'string' && /^[A-Za-z_]\w*$/.test(s);
+const identifier = s => plainName(s) && s.length <= 256;
 const forbidden = new Set(('False None True __peg_parser__ and as assert async await break class continue def del ' +
   'elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield').split(' '));
 const safe = s => typeof s === 'string' && !/[\p{Cs}\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(s);
@@ -58,7 +59,8 @@ function parseTrace(report) {
       const names = statement.excerpt.slice(('from ' + module + ' import ').length).split(',')
         .map(s => s.replace(/^[ \t]+|[ \t]+$/g, ''));
       check([...module.split('.'), ...names].every(name => !forbidden.has(name)));
-      check(!names.includes('__debug__') && names.every(identifier) && new Set(names).size === names.length && names.includes(definition(source)));
+      check(!names.includes('__debug__') && names.every(plainName));
+      check(new Set(names).size === names.length && names.includes(definition(source)));
       return;
     }
     const suffix = alias === undefined ? '' : ' as ' + alias;

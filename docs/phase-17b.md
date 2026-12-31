@@ -29,7 +29,9 @@ A direct test may import multiple distinct ASCII names on one line, as in
 are outside this lookup. Separate names with commas and optional spaces or
 tabs. Module components and imported names exclude Python keywords, including
 those reserved in Python 3.9. A module path can contain `__debug__`, but a
-binding cannot use that name. Grouped imports count toward
+binding cannot use that name. The 256-byte focus limit applies to the target
+symbol. Sibling names must fit the existing 480-byte path and excerpt budget.
+Grouped imports count toward
 ambiguity for reviewed model repairs. Downstream caller links and the local
 subtraction rule ignore grouped imports when selecting a test.
 

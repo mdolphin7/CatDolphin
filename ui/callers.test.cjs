@@ -56,6 +56,17 @@ test('allows distinct plain names only on direct test imports', () => {
   }
 });
 
+test('sibling names use the evidence row budget, not the focus budget', () => {
+  const data = sample();
+  const row = data.retrieved[7];
+  row.excerpt = 'from lib import scale, ' + 'U'.repeat(257);
+  assert.equal(parseTrace(data).links[1].kind, 'Direct test');
+  row.excerpt += 'U'.repeat(480 - row.path.length - row.excerpt.length);
+  assert.equal(parseTrace(data).links[1].kind, 'Direct test');
+  row.excerpt += 'U';
+  assert.throws(() => parseTrace(data));
+});
+
 test('permits __debug__ in a module path but never as a grouped binding', () => {
   const data = sample();
   data.caller_trace = {edges:[], tests:[], truncated:false};

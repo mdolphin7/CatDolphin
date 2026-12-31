@@ -428,7 +428,10 @@ class PlanTest(unittest.TestCase):
             self.assertFalse(git(self.root, 'status', '--porcelain'))
             step = (self.root/'test_step.py').read_text()
             single = step.replace(', UNIT', '')
-            for approved, other in [(step, single), (single, step)]:
+            long_name = 'U' * 257
+            source = self.root/'step.py'
+            source.write_text(source.read_text() + long_name + ' = 1\n')
+            for approved, other in [(step, single), (single, step), (single, step.replace('UNIT', long_name))]:
                 (self.root/'test_step.py').write_text(approved)
                 (self.root/'step_test.py').write_text(other)
                 self.plan['base'] = self.commit()

@@ -410,7 +410,7 @@ fn grouped_import(row: &Row, name: &str) -> Option<[String; 4]> {
     }
     let mut seen = std::collections::BTreeSet::new();
     for item in names.split(',').map(|s| s.trim_matches([' ', '\t'])) {
-        if item.len() > 256 || !python_binding(item) || !seen.insert(item) {
+        if !python_binding(item) || !seen.insert(item) {
             return None;
         }
     }
