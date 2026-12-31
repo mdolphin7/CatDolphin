@@ -96,7 +96,7 @@ function parseTrace(report) {
       } else check(reached.has(symbol(source)));
       checkImport(source, statement);
       const line = assertion.excerpt.trim();
-      const predicate = kind === 'Direct test' && line.endsWith('))') &&
+      const predicate = kind === 'Direct test' && line.endsWith(')') && line.slice(0, -1).trimEnd().endsWith(')') &&
         ['self.assertTrue(', 'self.assertFalse('].some(prefix =>
           line.startsWith(prefix) && line.slice(prefix.length).trimStart().startsWith(name + '('));
       check(statement.line < assertion.line && (predicate ||

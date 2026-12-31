@@ -43,11 +43,13 @@ test('binds references to source rows and preserves only reported citations', ()
 
 test('accepts direct predicate assertions without extending downstream links', () => {
   for (const method of ['assertTrue', 'assertFalse']) {
-    const data = sample();
-    data.retrieved[8].excerpt = '    self.' + method + '( scale(2))';
-    assert.equal(parseTrace(data).links[1].kind, 'Direct test');
-    data.retrieved[6].excerpt = 'self.' + method + '(total(2))';
-    assert.throws(() => parseTrace(data));
+    for (const gap of ['', ' ', '  ']) {
+      const data = sample();
+      data.retrieved[8].excerpt = '    self.' + method + '( scale(2)' + gap + ')';
+      assert.equal(parseTrace(data).links[1].kind, 'Direct test');
+      data.retrieved[6].excerpt = 'self.' + method + '(total(2)' + gap + ')';
+      assert.throws(() => parseTrace(data));
+    }
   }
 });
 

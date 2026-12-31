@@ -420,7 +420,11 @@ fn candidates_in(rows: &[Row], name: &str, file: Option<&str>) -> (Vec<Candidate
                 .strip_prefix("self.assertTrue(")
                 .or_else(|| line.strip_prefix("self.assertFalse("))
         {
-            return args.trim_start().starts_with(&call_prefix) && args.trim_end().ends_with("))");
+            return args.trim_start().starts_with(&call_prefix)
+                && args
+                    .trim_end()
+                    .strip_suffix(')')
+                    .is_some_and(|inner| inner.trim_end().ends_with(')'));
         }
         let Some(args) = line.strip_prefix("self.assertEqual(").map(str::trim_start) else {
             return false;
@@ -845,7 +849,12 @@ mod tests {
             row("rule.py", 1, "def ready(x):"),
             row("test_rule.py", 1, "from rule import ready"),
         ];
-        for assertion in ["self.assertTrue(ready(7))", "  self.assertFalse( ready(0))"] {
+        for assertion in [
+            "self.assertTrue(ready(7))",
+            "  self.assertFalse( ready(0))",
+            "self.assertTrue(ready(7) )",
+            "self.assertFalse(ready(0)  ) ",
+        ] {
             rows.push(row("test_rule.py", 2, assertion));
             assert_eq!(candidates(&rows, "ready").0.len(), 1);
             assert!(
