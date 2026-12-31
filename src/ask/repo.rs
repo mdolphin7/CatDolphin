@@ -414,6 +414,14 @@ fn candidates_in(rows: &[Row], name: &str, file: Option<&str>) -> (Vec<Candidate
         if let Some(expr) = line.strip_prefix("assert ") {
             return expr.starts_with(&call_prefix);
         }
+        // Keep downstream caller searches and strict citation endpoints unchanged.
+        if file.is_none()
+            && let Some(args) = line
+                .strip_prefix("self.assertTrue(")
+                .or_else(|| line.strip_prefix("self.assertFalse("))
+        {
+            return args.trim_start().starts_with(&call_prefix) && args.trim_end().ends_with("))");
+        }
         let Some(args) = line.strip_prefix("self.assertEqual(").map(str::trim_start) else {
             return false;
         };
@@ -829,6 +837,35 @@ mod tests {
         rows.push(row("pkg/calc.py", 7, "def bill_total(x):"));
         assert_eq!(candidates(&rows, "bill_total").0.len(), 2);
         assert!(candidates(&rows, "bill_total(").0.is_empty());
+    }
+
+    #[test]
+    fn predicate_assertions_link_only_direct_tests() {
+        let mut rows = vec![
+            row("rule.py", 1, "def ready(x):"),
+            row("test_rule.py", 1, "from rule import ready"),
+        ];
+        for assertion in ["self.assertTrue(ready(7))", "  self.assertFalse( ready(0))"] {
+            rows.push(row("test_rule.py", 2, assertion));
+            assert_eq!(candidates(&rows, "ready").0.len(), 1);
+            assert!(
+                super::candidates_in(&rows, "ready", Some("rule.py"))
+                    .0
+                    .is_empty()
+            );
+            rows.pop();
+        }
+        for assertion in [
+            "self.assertTrue(ready_more(7))",
+            "self.assertFalse(other(ready(0)))",
+            "self.assertTrue(ok, ready(1))",
+            "# self.assertTrue(ready(1))",
+            "self.assertTrue(ready(",
+        ] {
+            rows.push(row("test_rule.py", 2, assertion));
+            assert!(candidates(&rows, "ready").0.is_empty());
+            rows.pop();
+        }
     }
 
     #[test]
