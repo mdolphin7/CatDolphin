@@ -73,6 +73,32 @@ class PlanTest(unittest.TestCase):
         self.assertFalse((self.root.parent/'ledger').exists())
         self.assertFalse(git(self.root, 'status', '--porcelain'))
 
+    def test_grouped_preview_uses_only_the_unique_pinned_link(self):
+        self.cross_file_fixture()
+        source, test = self.root/'step.py', self.root/'test_step.py'
+        source.write_text(source.read_text() + 'UNIT = 1\n')
+        single = test.read_text()
+        test.write_text(single.replace('import add_two', 'import UNIT, add_two'))
+        self.plan['base'] = self.commit()
+        duplicate = self.root/'step_test.py'
+        duplicate.write_text(single)
+
+        def preview():
+            return subprocess.run(self.cli + ['list-tasks', '--repo', self.root, '--locate', 'step'],
+                                  input=json.dumps(self.plan), capture_output=True, text=True, timeout=13)
+
+        result = preview()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['candidate'], dict(
+            file='step.py', definition_line=1, test='test_step.py', import_line=1, assertion_line=5))
+        self.assertNotIn('private_', result.stdout)
+        self.plan['base'] = self.commit()
+        duplicate.unlink()
+        result = preview()
+        self.assertTrue(result.returncode and not result.stdout)
+        self.assertNotIn('private_', result.stderr)
+        self.assertFalse((self.root.parent/'ledger').exists())
+
     def test_locate_reviewed_task_only_shows_the_pinned_public_link(self):
         def locate(plan, name='hour'):
             return subprocess.run(self.cli + ['list-tasks', '--repo', self.root, '--locate', name],
@@ -409,6 +435,38 @@ class PlanTest(unittest.TestCase):
         self.plan['integration'] = dict(tasks=['hour', 'step'], test='checks/combined.py')
         self.plan['base'] = self.commit()
         return [dict(line=2, replacement='return (x + 1) % 24'), dict(line=2, replacement='return x + 2')]
+
+    def test_grouped_direct_imports_preserve_pair_ambiguity(self):
+        edits = self.cross_file_fixture()
+        for task in self.plan['tasks']:
+            source, test = self.root/task['file'], self.root/task['test']
+            source.write_text(source.read_text() + 'UNIT = 1\n')
+            name = task['symbol']
+            names = f'UNIT, {name}' if name == 'next_hour' else f'{name}, UNIT'
+            test.write_text(test.read_text().replace('import ' + name, 'import ' + names))
+        self.plan['base'] = self.commit()
+        flags = ['--also', 'step', '--verify-pair', '--preflight-integration']
+        requests = []
+        with model_server(edits, requests=requests) as port:
+            out = self.invoke(self.plan, port=port, extra=flags)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertTrue(json.loads(out.stdout)['combined_patch'])
+            self.assertFalse(git(self.root, 'status', '--porcelain'))
+            step = (self.root/'test_step.py').read_text()
+            single = step.replace(', UNIT', '')
+            long_name = 'U' * 257
+            source = self.root/'step.py'
+            source.write_text(source.read_text() + long_name + ' = 1\n')
+            tabbed = step.replace('from step import ', 'from step import\t')
+            for approved, other in [(step, single), (single, step), (single, step.replace('UNIT', long_name)),
+                                    (step, tabbed)]:
+                (self.root/'test_step.py').write_text(approved)
+                (self.root/'step_test.py').write_text(other)
+                self.plan['base'] = self.commit()
+                duplicate = self.invoke(self.plan, port=port, extra=flags)
+                self.assertTrue(duplicate.returncode and not duplicate.stdout)
+                self.assertIn('integration inputs unavailable', duplicate.stderr)
+        self.assertEqual(len(requests), 2)
 
     def test_reviewed_pair_with_direct_boolean_assertions(self):
         edits = self.cross_file_fixture()

@@ -1,7 +1,10 @@
 'use strict';
 
 const limit = 512 * 1024;
-const identifier = s => typeof s === 'string' && /^[A-Za-z_]\w{0,255}$/.test(s);
+const plainName = s => typeof s === 'string' && /^[A-Za-z_]\w*$/.test(s);
+const identifier = s => plainName(s) && s.length <= 256;
+const forbidden = new Set(('False None True __peg_parser__ and as assert async await break class continue def del ' +
+  'elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield').split(' '));
 const safe = s => typeof s === 'string' && !/[\p{Cs}\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(s);
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const bytes = s => new TextEncoder().encode(s).length;
@@ -47,11 +50,20 @@ function parseTrace(report) {
     check(identifier(name));
     return name;
   }
-  function checkImport(source, statement, alias) {
-    const module = /^from ([\w.]+) import /.exec(statement.excerpt)?.[1];
+  function checkImport(source, statement, alias, direct = false) {
+    const prefix = /^from[ \t]+([\w.]+)[ \t]+import[ \t]+/.exec(statement.excerpt);
+    const module = prefix?.[1];
     check(module && module.split('.').every(identifier));
     const stem = module.replaceAll('.', '/');
     check([stem, 'src/'+stem].some(p => source.path === p+'.py' || source.path === p+'/__init__.py'));
+    if (direct && statement.excerpt.includes(',')) {
+      const names = statement.excerpt.slice(prefix[0].length).split(',')
+        .map(s => s.replace(/^[ \t]+|[ \t]+$/g, ''));
+      check([...module.split('.'), ...names].every(name => !forbidden.has(name)));
+      check(!names.includes('__debug__') && names.every(plainName));
+      check(new Set(names).size === names.length && names.includes(definition(source)));
+      return;
+    }
     const suffix = alias === undefined ? '' : ' as ' + alias;
     check(statement.excerpt.trimEnd() === 'from ' + module + ' import ' + definition(source) + suffix);
   }
@@ -94,13 +106,15 @@ function parseTrace(report) {
         focus ??= name;
         check(name === focus);
       } else check(reached.has(symbol(source)));
-      checkImport(source, statement);
-      const line = assertion.excerpt.trim();
-      const predicate = kind === 'Direct test' && line.endsWith(')') && line.slice(0, -1).trimEnd().endsWith(')') &&
-        ['self.assertTrue(', 'self.assertFalse('].some(prefix =>
-          line.startsWith(prefix) && line.slice(prefix.length).trimStart().startsWith(name + '('));
-      check(statement.line < assertion.line && (predicate ||
-        ['assert ', 'self.assertEqual('].some(prefix => line.startsWith(prefix + name + '('))));
+      checkImport(source, statement, undefined, kind === 'Direct test');
+      // Rust uses Unicode White_Space. JS trim also removes U+FEFF.
+      const line = assertion.excerpt.replace(/^\p{White_Space}+/u, '');
+      const call = name + '(';
+      const predicate = kind === 'Direct test' && /\)\p{White_Space}*\)\p{White_Space}*$/u.test(line) &&
+        /^self\.assert(?:True|False)\(\p{White_Space}*(.*)$/u.exec(line)?.[1].startsWith(call);
+      const args = /^self\.assertEqual\(\p{White_Space}*(.*)$/u.exec(line)?.[1];
+      const equal = args?.replace(/^[+-]?(?:0|[1-9]\d*)\p{White_Space}*,\p{White_Space}*/u, '').startsWith(call);
+      check(statement.line < assertion.line && (predicate || equal || line.startsWith('assert ' + call)));
       add(kind, source, assertion, [source, statement, assertion]);
     }
   }

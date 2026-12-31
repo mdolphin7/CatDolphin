@@ -70,6 +70,8 @@ struct Lookup {
     retrieved: Vec<Row>,
     candidates: Vec<Candidate>,
     candidates_truncated: bool,
+    #[serde(skip)]
+    single_imports_truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     caller_trace: Option<callers::Trace>,
 }
@@ -160,6 +162,10 @@ async fn search(
         return Err("no matching JS or TS declaration, supply --focus".into());
     }
     let (candidates, candidates_truncated) = candidates(&rows, term);
+    // Grouped direct hints share the export cap but do not participate in caller chains.
+    // Recheck the original cap only on overflow, before follow adds more rows.
+    let single_imports_truncated =
+        options.callers && candidates_truncated && candidates_in(&rows, term, None, false).1;
     let caller_trace = if options.callers {
         Some(callers::follow(root, &base, term, &mut rows, &mut remaining).await?)
     } else {
@@ -181,6 +187,7 @@ async fn search(
         retrieved: rows,
         candidates,
         candidates_truncated,
+        single_imports_truncated,
         caller_trace,
     })
 }
@@ -374,12 +381,52 @@ pub(crate) fn identifier(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+// Include Python 3.9 keywords for compatibility with the local verifier.
+fn python_name(name: &str) -> bool {
+    const KEYWORDS: &str = "False None True __peg_parser__ and as assert async await break class continue def del \
+         elif else except finally for from global if import in is lambda nonlocal not or \
+         pass raise return try while with yield";
+    identifier(name) && !KEYWORDS.split_ascii_whitespace().any(|word| word == name)
+}
+
+fn python_binding(name: &str) -> bool {
+    name != "__debug__" && python_name(name)
+}
+
 fn imported_paths(row: &Row, suffix: &str) -> Option<[String; 4]> {
     let module = row
         .excerpt
         .trim_end()
         .strip_prefix("from ")?
         .strip_suffix(suffix)?;
+    module_paths(module)
+}
+
+// Only direct tests may import sibling names. Caller edges keep their exact binding.
+fn grouped_import(row: &Row, name: &str) -> Option<[String; 4]> {
+    let gap = [' ', '\t'];
+    let (module, rest) = row
+        .excerpt
+        .strip_prefix("from")?
+        .strip_prefix(gap)?
+        .trim_start_matches(gap)
+        .split_once(gap)?;
+    let names = rest
+        .trim_start_matches(gap)
+        .strip_prefix("import")?
+        .strip_prefix(gap)?;
+    if !names.contains(',') || !module.split('.').all(python_name) {
+        return None;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for item in names.split(',').map(|s| s.trim_matches(gap)) {
+        if !python_binding(item) || !seen.insert(item) {
+            return None;
+        }
+    }
+    if !seen.contains(name) {
+        return None;
+    }
     module_paths(module)
 }
 
@@ -398,10 +445,15 @@ pub(crate) fn module_paths(module: &str) -> Option<[String; 4]> {
 
 // Only link visible lexical evidence. Never use a link as permission to execute a test.
 fn candidates(rows: &[Row], name: &str) -> (Vec<Candidate>, bool) {
-    candidates_in(rows, name, None)
+    candidates_in(rows, name, None, true)
 }
 
-fn candidates_in(rows: &[Row], name: &str, file: Option<&str>) -> (Vec<Candidate>, bool) {
+fn candidates_in(
+    rows: &[Row],
+    name: &str,
+    file: Option<&str>,
+    grouped: bool,
+) -> (Vec<Candidate>, bool) {
     let mut links = Vec::new();
     if !identifier(name) {
         return (links, false);
@@ -447,7 +499,13 @@ fn candidates_in(rows: &[Row], name: &str, file: Option<&str>) -> (Vec<Candidate
             continue;
         }
         for import in group {
-            let Some(paths) = imported_paths(import, &suffix) else {
+            let Some(paths) = imported_paths(import, &suffix).or_else(|| {
+                if grouped {
+                    grouped_import(import, name)
+                } else {
+                    None
+                }
+            }) else {
                 continue;
             };
             let Some(call) = group
@@ -489,10 +547,11 @@ pub(crate) async fn confirm_pair(
     symbol: &str,
     file: &str,
     test: &str,
+    grouped: bool,
 ) -> Result<Candidate> {
     let mut remaining = SEARCH_BYTES;
     let rows = search_at(root, symbol, base, &mut remaining).await?;
-    let (mut links, truncated) = candidates(&rows, symbol);
+    let (mut links, truncated) = candidates_in(&rows, symbol, None, grouped);
     if !truncated && matches!(links.as_slice(), [pair] if pair.file == file && pair.test == test) {
         return Ok(links.remove(0));
     }
@@ -508,7 +567,7 @@ pub(crate) fn preview_pair(
 ) -> Result<Candidate> {
     let lookup = async {
         check_reviewed(root, base).await?;
-        let candidate = confirm_pair(root, base, symbol, file, test).await?;
+        let candidate = confirm_pair(root, base, symbol, file, test, true).await?;
         check_reviewed(root, base).await?;
         Ok(candidate)
     };
@@ -636,7 +695,7 @@ impl Lookup {
     fn chain(&self) -> Result<[usize; 2]> {
         self.caller_trace
             .as_ref()
-            .filter(|_| !self.candidates_truncated)
+            .filter(|_| !self.single_imports_truncated)
             .and_then(|trace| trace.endpoints(&self.retrieved))
             .ok_or_else(|| "expected one complete visible caller chain to a test assertion".into())
     }
@@ -844,6 +903,67 @@ mod tests {
     }
 
     #[test]
+    fn grouped_import_distinguishes_module_components_from_bindings() {
+        let mut rows = [
+            row("__debug__/rule.py", 1, "def ready(x):"),
+            row("test_rule.py", 1, "from __debug__.rule import ready, LIMIT"),
+            row("test_rule.py", 2, "assert ready(1)"),
+        ];
+        assert_eq!(candidates(&rows, "ready").0.len(), 1);
+        rows[1].excerpt = "from __debug__.rule import ready, __debug__".into();
+        assert!(candidates(&rows, "ready").0.is_empty());
+        rows[0].path = "class/rule.py".into();
+        rows[1].excerpt = "from class.rule import ready, LIMIT".into();
+        assert!(candidates(&rows, "ready").0.is_empty());
+    }
+
+    #[test]
+    fn grouped_imports_require_distinct_plain_names_and_direct_tests() {
+        let mut rows = [
+            row("rule.py", 1, "def ready(x):"),
+            row("test_rule.py", 1, ""),
+            row("test_rule.py", 2, "assert ready(1)"),
+        ];
+        for gap in ["\t", "  ", " \t "] {
+            rows[1].excerpt = format!("from{gap}rule{gap}import{gap}ready, LIMIT");
+            assert_eq!(candidates(&rows, "ready").0.len(), 1);
+            rows[1].excerpt = format!("from rule import{gap}ready");
+            assert!(candidates(&rows, "ready").0.is_empty());
+        }
+        for gap in ["", "\u{a0}"] {
+            rows[1].excerpt = format!("from rule import{gap}LIMIT, ready");
+            assert!(candidates(&rows, "ready").0.is_empty());
+        }
+        for names in [
+            "ready, LIMIT",
+            "A,ready, B",
+            "LIMIT, ready",
+            "ready,\tLIMIT",
+        ] {
+            rows[1].excerpt = format!("from rule import {names}");
+            assert_eq!(candidates(&rows, "ready").0.len(), 1);
+            assert!(
+                super::candidates_in(&rows, "ready", Some("rule.py"), false)
+                    .0
+                    .is_empty()
+            );
+        }
+        for names in [
+            "ready_more, LIMIT",
+            "other as ready, LIMIT",
+            "ready, *",
+            "ready, class",
+            "ready,\u{a0}LIMIT",
+            "ready,",
+            "ready, ready",
+            "(ready, LIMIT)",
+        ] {
+            rows[1].excerpt = format!("from rule import {names}");
+            assert!(candidates(&rows, "ready").0.is_empty());
+        }
+    }
+
+    #[test]
     fn predicate_assertions_link_only_direct_tests() {
         let mut rows = vec![
             row("rule.py", 1, "def ready(x):"),
@@ -858,7 +978,7 @@ mod tests {
             rows.push(row("test_rule.py", 2, assertion));
             assert_eq!(candidates(&rows, "ready").0.len(), 1);
             assert!(
-                super::candidates_in(&rows, "ready", Some("rule.py"))
+                super::candidates_in(&rows, "ready", Some("rule.py"), false)
                     .0
                     .is_empty()
             );

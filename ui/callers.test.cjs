@@ -41,6 +41,88 @@ test('binds references to source rows and preserves only reported citations', ()
   assert.ok(parseTrace(empty).truncated);
 });
 
+test('allows distinct plain names only on direct test imports', () => {
+  for (const names of ['UNIT, scale', 'scale,UNIT', 'scale,\tUNIT']) {
+    const data = sample();
+    data.retrieved[7].excerpt = 'from lib import ' + names;
+    assert.equal(parseTrace(data).links[1].kind, 'Direct test');
+    data.retrieved[5].excerpt = 'from cart import total, UNIT';
+    assert.throws(() => parseTrace(data));
+  }
+  for (const names of ['scale, scale', 'scale, *', 'scale,', 'scale, x as y', 'scale_extra, UNIT', 'scale, class', 'scale,\u00a0UNIT']) {
+    const data = sample();
+    data.retrieved[7].excerpt = 'from lib import ' + names;
+    assert.throws(() => parseTrace(data));
+  }
+});
+
+test('accepts horizontal token gaps only for grouped direct imports', () => {
+  const data = sample();
+  for (const gap of ['\t', '  ', ' \t ']) {
+    data.retrieved[7].excerpt = ['from', 'lib', 'import', 'UNIT, scale'].join(gap);
+    assert.equal(parseTrace(data).links[1].kind, 'Direct test');
+    data.retrieved[7].excerpt = 'from lib import' + gap + 'scale';
+    assert.throws(() => parseTrace(data));
+  }
+  for (const gap of ['', '\u00a0']) {
+    data.retrieved[7].excerpt = 'from lib import' + gap + 'UNIT, scale';
+    assert.throws(() => parseTrace(data));
+  }
+});
+
+test('sibling names use the evidence row budget, not the focus budget', () => {
+  const data = sample();
+  const row = data.retrieved[7];
+  row.excerpt = 'from lib import scale, ' + 'U'.repeat(257);
+  assert.equal(parseTrace(data).links[1].kind, 'Direct test');
+  row.excerpt += 'U'.repeat(480 - row.path.length - row.excerpt.length);
+  assert.equal(parseTrace(data).links[1].kind, 'Direct test');
+  row.excerpt += 'U';
+  assert.throws(() => parseTrace(data));
+});
+
+test('permits __debug__ in a module path but never as a grouped binding', () => {
+  const data = sample();
+  data.caller_trace = {edges:[], tests:[], truncated:false};
+  data.candidates[0].file = data.retrieved[0].path = '__debug__/lib.py';
+  data.retrieved[7].excerpt = 'from __debug__.lib import scale, UNIT';
+  assert.equal(parseTrace(data).links[0].kind, 'Direct test');
+  data.retrieved[7].excerpt = 'from __debug__.lib import scale, __debug__';
+  assert.throws(() => parseTrace(data));
+  data.candidates[0].file = data.retrieved[0].path = 'class/lib.py';
+  data.retrieved[7].excerpt = 'from class.lib import scale, UNIT';
+  assert.throws(() => parseTrace(data));
+});
+
+test('accepts both assertEqual orders and keeps grouped imports direct-only', () => {
+  const data = sample();
+  data.retrieved[7].excerpt = 'from lib import scale, UNIT';
+  for (const number of ['4', '-12', '+0']) {
+    data.retrieved[8].excerpt = 'self.assertEqual(' + number + ', scale(2))';
+    assert.equal(parseTrace(data).links[1].kind, 'Direct test');
+  }
+  data.retrieved[8].excerpt = 'self.assertEqual( scale(2), UNIT)';
+  data.retrieved[6].excerpt = 'self.assertEqual(5, total(2))';
+  assert.equal(parseTrace(data).links[2].kind, 'Downstream test');
+  data.retrieved[5].excerpt = 'from cart import total, UNIT';
+  assert.throws(() => parseTrace(data));
+  data.retrieved[5].excerpt = 'from cart import total';
+  for (const number of ['04', '4.0', '4 + 0', '']) {
+    data.retrieved[8].excerpt = 'self.assertEqual(' + number + ', scale(2))';
+    assert.throws(() => parseTrace(data));
+  }
+});
+
+test('matches Rust whitespace around assertEqual arguments', () => {
+  const data = sample();
+  data.retrieved[8].excerpt = 'self.assertEqual(\t4\u2003,\t scale(2))';
+  assert.equal(parseTrace(data).links[1].kind, 'Direct test');
+  for (const args of ['4\uFEFF, scale(2)', '4,\uFEFFscale(2)', '\uFEFFscale(2), 4']) {
+    data.retrieved[8].excerpt = 'self.assertEqual(' + args + ')';
+    assert.throws(() => parseTrace(data));
+  }
+});
+
 test('accepts direct predicate assertions without extending downstream links', () => {
   for (const method of ['assertTrue', 'assertFalse']) {
     for (const gap of ['', ' ', '  ']) {

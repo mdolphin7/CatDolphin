@@ -13,3 +13,8 @@ The flag leaves the question, prompt, model budget and report format unchanged. 
 2. Before printing JSON, require exact observed citations to both the original return line and the linked assertion. Missing evidence fails the run with no answer on stdout. Calls already made remain in the ledger. There is no extra inference or automatic retry.
 
 The [offline viewer](phase-56.md) can display successful reports. Keep reports private. The check covers retrieved physical lines at the pinned commit. Bounded text searches can miss definitions and bindings. No code runs from the checkout. Review the reasoning separately, since a model can cite both lines and still draw a wrong conclusion.
+
+Direct test hints and downstream chains have separate limits. Grouped imports
+can fill the 32 direct hints and set `candidates_truncated` without truncating
+the downstream chain. Strict requests still reject overflow of single-import
+direct tests or the caller trace. Both observed endpoint citations remain required.

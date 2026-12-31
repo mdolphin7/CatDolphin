@@ -284,7 +284,7 @@ pub(super) async fn follow(
         let first = trace.edges.len();
         trace.discover(&hits, &name, Some(&file));
         // Other modules can define the same name. Only link the reached definition.
-        let (tests, truncated) = candidates_in(&hits, &name, Some(&file));
+        let (tests, truncated) = candidates_in(&hits, &name, Some(&file), false);
         let space = 32 - trace.tests.len();
         trace.truncated |= truncated || tests.len() > space;
         let start = trace.tests.len();

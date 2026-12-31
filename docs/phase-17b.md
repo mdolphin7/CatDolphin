@@ -24,6 +24,17 @@ call must start the first argument. These are lexical candidates. Multiple
 matching test files still block a reviewed repair. Downstream caller links
 and their citation requirements are unchanged.
 
+A direct test may import multiple distinct ASCII names on one line, as in
+`from fees import UNIT, charge`. Aliases, wildcards and parenthesized lists
+are outside this lookup. Grouped imports allow spaces and tabs after
+`from`, around `import` and around commas. Module components and imported names
+exclude Python keywords, including those reserved in Python 3.9.
+A module path can contain `__debug__`, but a
+binding cannot use that name. The 256-byte focus limit applies to the target
+symbol. Sibling names must fit the existing 480-byte path and excerpt budget.
+Grouped imports count toward ambiguity for reviewed model repairs. Downstream
+caller links and the local subtraction rule ignore them when selecting a test.
+
 ## Offline checks
 
 Each of six fresh synthetic repositories contained 100 unrelated modules, four misleading definitions of the same name, one implementation, one caller and one test. Development cases covered retry delays, comparison with zero and remaining time. Separate cases used nested modules and unittest assertions for partial groups, hour rollover and a threshold boundary. All six returned exactly the expected implementation, import and assertion locations. Unit tests also exercise duplicate definitions, unrelated assertions, ordering and truncation.
