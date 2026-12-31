@@ -247,6 +247,7 @@ class ChatTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'posix', 'requires SIGINT and POSIX pipes')
     def test_document_batch_cancel_during_request_or_blocked_output(self):
+        import sqlite3
         self.source.write_text('Birch')
         data = b'/rows 1 Service?\n/rows 2 Owner?\n'
         for blocked in (False, True):
@@ -278,8 +279,20 @@ class ChatTest(unittest.TestCase):
                                 time.sleep(0.02)
                             if blocked:
                                 time.sleep(0.1)
-                            child.send_signal(signal.SIGINT)
-                            self.assertNotEqual(child.wait(timeout=2), 0)
+                            if blocked:
+                                child.send_signal(signal.SIGINT)
+                                self.assertNotEqual(child.wait(timeout=2), 0)
+                            else:
+                                # Block settlement of the interrupted request past the first busy timeout.
+                                lock = sqlite3.connect(self.cli[2])
+                                try:
+                                    lock.execute('BEGIN IMMEDIATE')
+                                    child.send_signal(signal.SIGINT)
+                                    with self.assertRaises(subprocess.TimeoutExpired):
+                                        child.wait(timeout=6)
+                                finally:
+                                    lock.close()
+                                self.assertNotEqual(child.wait(timeout=10), 0)
                             self.assertIn(b'Discard any report output', child.stderr.read())
                         finally:
                             if child.poll() is None:
@@ -297,6 +310,7 @@ class ChatTest(unittest.TestCase):
             self.assertEqual(first['state'], 'succeeded')
             self.assertEqual(second['state'], 'succeeded' if blocked else 'cancelled')
             self.assertEqual(second['usage']['unreported_calls'], 0 if blocked else 1)
+            self.assertEqual(status['totals']['calls'], 6 if blocked else 2)
             self.assertEqual(status['totals']['unreported_calls'], 1)
 
     def test_document_brief_uses_only_selected_snapshot_rows_and_current_citations(self):
