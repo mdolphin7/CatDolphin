@@ -317,10 +317,22 @@ impl Chat {
     async fn read_batch(&self, docs: &Documents<'_>, count: u8) -> Result<Vec<(usize, Query)>> {
         let mut plan = Vec::new();
         for position in 1..=count {
-            let line = read_line()
-                .await
-                .map_err(|e| format!("batch question {position}: {e}"))?
-                .ok_or_else(|| format!("missing batch question {position} of {count}"))?;
+            let read_question = async || -> Result<String> {
+                read_line()
+                    .await
+                    .map_err(|e| format!("batch question {position}: {e}"))?
+                    .ok_or_else(|| format!("missing batch question {position} of {count}").into())
+            };
+            let mut line = read_question().await?;
+            if position == 1
+                && let Some(expected) = line.strip_prefix("/snapshots ")
+            {
+                // An earlier file can shift global rows even if it has no selected evidence.
+                if expected != docs.hashes.join(" ") {
+                    return Err("document snapshots differ from the reviewed batch, check files and row numbers".into());
+                }
+                line = read_question().await?;
+            }
             let entry = self
                 .batch_entry(docs, &line)
                 .map_err(|e| format!("batch question {position}: {e}"))?;
