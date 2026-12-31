@@ -157,6 +157,25 @@ class ChainCitations(unittest.TestCase):
         self.assertFalse(requests)
         self.assertEqual(self.totals()['calls'], 0)
 
+    def test_grouped_direct_overflow_does_not_truncate_a_complete_chain(self):
+        self.files['base.py'] += 'UNIT = 3\n'
+        direct = {f'test_z{i}.py': 'from base import scale, UNIT\nassert scale(1) == UNIT\n'
+                  for i in range(33)}
+        self.commit(**direct)
+        actions = [READ, dict(action='read', start=73), dict(action='answer', text='claim', lines=[2, 74])]
+        with model_server(actions) as port:
+            out = self.ask(port, '--callers', STRICT)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            report = json.loads(out.stdout)
+            self.assertEqual(len(report['candidates']), 32)
+            self.assertTrue(report['candidates_truncated'])
+            self.assertFalse(report['caller_trace']['truncated'])
+            self.assertEqual([r['excerpt'] for r in report['retrieved'] if r['cited']],
+                             ['    return x * 3', 'assert price(2) == 7'])
+            self.commit(**dict.fromkeys(direct, 'from base import scale\nassert scale(1) == 3\n'))
+            self.assertIn('expected one complete', self.ask(port, '--callers', STRICT).stderr)
+        self.assertEqual(self.totals()['calls'], 3)
+
     def test_trace_limit_prevents_publication(self):
         self.commit(**{f'wrap{i}.py': f'from base import scale\ndef alias{i}(x):\n    return scale(x)\n'
                        for i in range(33)})

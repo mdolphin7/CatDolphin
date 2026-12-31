@@ -108,10 +108,10 @@ function parseTrace(report) {
       const predicate = kind === 'Direct test' && line.endsWith(')') && line.slice(0, -1).trimEnd().endsWith(')') &&
         ['self.assertTrue(', 'self.assertFalse('].some(prefix =>
           line.startsWith(prefix) && line.slice(prefix.length).trimStart().startsWith(name + '('));
-      const integerFirst = kind === 'Direct test' && /^self\.assertEqual\(\s*[+-]?(?:0|[1-9]\d*)\s*,/.test(line) &&
-        line.slice(line.indexOf(',') + 1).trimStart().startsWith(name + '(');
-      check(statement.line < assertion.line && (predicate || integerFirst ||
-        ['assert ', 'self.assertEqual('].some(prefix => line.startsWith(prefix + name + '('))));
+      const args = line.startsWith('self.assertEqual(') ? line.slice('self.assertEqual('.length).trimStart() : '';
+      const equal = args.startsWith(name + '(') || (/^[+-]?(?:0|[1-9]\d*)\s*,/.test(args) &&
+        args.slice(args.indexOf(',') + 1).trimStart().startsWith(name + '('));
+      check(statement.line < assertion.line && (predicate || equal || line.startsWith('assert ' + name + '(')));
       add(kind, source, assertion, [source, statement, assertion]);
     }
   }

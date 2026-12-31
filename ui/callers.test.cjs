@@ -56,16 +56,19 @@ test('allows distinct plain names only on direct test imports', () => {
   }
 });
 
-test('accepts integer-first direct tests with grouped imports only at direct endpoints', () => {
+test('accepts both assertEqual orders and keeps grouped imports direct-only', () => {
   const data = sample();
   data.retrieved[7].excerpt = 'from lib import scale, UNIT';
   for (const number of ['4', '-12', '+0']) {
     data.retrieved[8].excerpt = 'self.assertEqual(' + number + ', scale(2))';
     assert.equal(parseTrace(data).links[1].kind, 'Direct test');
   }
+  data.retrieved[8].excerpt = 'self.assertEqual( scale(2), UNIT)';
   data.retrieved[6].excerpt = 'self.assertEqual(5, total(2))';
+  assert.equal(parseTrace(data).links[2].kind, 'Downstream test');
+  data.retrieved[5].excerpt = 'from cart import total, UNIT';
   assert.throws(() => parseTrace(data));
-  data.retrieved[6].excerpt = 'assert total(2) == 5';
+  data.retrieved[5].excerpt = 'from cart import total';
   for (const number of ['04', '4.0', '4 + 0', '']) {
     data.retrieved[8].excerpt = 'self.assertEqual(' + number + ', scale(2))';
     assert.throws(() => parseTrace(data));

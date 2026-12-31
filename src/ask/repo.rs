@@ -70,6 +70,8 @@ struct Lookup {
     retrieved: Vec<Row>,
     candidates: Vec<Candidate>,
     candidates_truncated: bool,
+    #[serde(skip)]
+    single_imports_truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     caller_trace: Option<callers::Trace>,
 }
@@ -160,6 +162,10 @@ async fn search(
         return Err("no matching JS or TS declaration, supply --focus".into());
     }
     let (candidates, candidates_truncated) = candidates(&rows, term);
+    // Grouped direct hints share the export cap but do not participate in caller chains.
+    // Recheck the original cap only on overflow, before follow adds more rows.
+    let single_imports_truncated =
+        options.callers && candidates_truncated && candidates_in(&rows, term, None, false).1;
     let caller_trace = if options.callers {
         Some(callers::follow(root, &base, term, &mut rows, &mut remaining).await?)
     } else {
@@ -181,6 +187,7 @@ async fn search(
         retrieved: rows,
         candidates,
         candidates_truncated,
+        single_imports_truncated,
         caller_trace,
     })
 }
@@ -666,7 +673,7 @@ impl Lookup {
     fn chain(&self) -> Result<[usize; 2]> {
         self.caller_trace
             .as_ref()
-            .filter(|_| !self.candidates_truncated)
+            .filter(|_| !self.single_imports_truncated)
             .and_then(|trace| trace.endpoints(&self.retrieved))
             .ok_or_else(|| "expected one complete visible caller chain to a test assertion".into())
     }
