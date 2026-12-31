@@ -139,6 +139,180 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(len(requests), 4)
         self.assertEqual(self.status()['totals']['unreported_calls'], 4)
 
+    @unittest.skipUnless(os.name == 'posix', 'requires SIGINT')
+    def test_document_batch_interrupt_before_eof_keeps_pipe_open(self):
+        cmd = self.cli + ['chat', '--extract', '--batch', '2', '--model', 'fixture', '--port', '1',
+                          '--file', self.source, '--file', self.repo/'zones.py']
+        for data in (b'/rows 1 First?\n', b'/rows 1 First?\n/rows 2 Second?\n'):
+            reader, writer = os.pipe()
+            try:
+                os.write(writer, data)
+                with subprocess.Popen(cmd, stdin=reader, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                    try:
+                        deadline = time.monotonic() + 5
+                        while select.select([reader], [], [], 0)[0]:
+                            self.assertLess(time.monotonic(), deadline)
+                            time.sleep(0.005)
+                        child.send_signal(signal.SIGINT)
+                        out, err = child.communicate(timeout=3)
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                self.assertTrue(child.returncode and not out)
+                self.assertIn(b'interrupted', err)
+            finally:
+                os.close(reader)
+                os.close(writer)
+        self.assertFalse(self.status()['runs'])
+
+    def test_document_batch_retains_a_call_blocked_by_the_ledger_lock(self):
+        import sqlite3
+        import threading
+        self.source.write_text('Birch')
+        requests = []
+        timers = []
+
+        def actions():
+            yield dict(action='read', start=1)
+            lock = sqlite3.connect(self.cli[2], check_same_thread=False)
+            lock.execute('BEGIN IMMEDIATE')
+            # Outlast the first write timeout, then let child cleanup proceed.
+            timers.append(threading.Timer(8, lock.close))
+            timers[-1].start()
+            yield dict(action='answer', text='Birch', lines=[1])
+
+        with model_server(actions(), requests=requests) as port:
+            cmd = self.cli + ['chat', '--extract', '--batch', '2', '--model', 'fixture', '--port', str(port),
+                              '--file', self.source, '--file', self.repo/'zones.py']
+            out = subprocess.run(cmd, input='/rows 1 Service?\n/rows 2 Owner?\n',
+                                 text=True, capture_output=True, timeout=20)
+        for timer in timers:
+            timer.join()
+        self.assertIn('question 1: model call accounting blocked', out.stderr)
+        self.assertNotIn('Service?', out.stderr)
+        self.assertTrue(out.returncode and not out.stdout)
+        self.assertEqual(len(requests), 2)
+        status = self.status()
+        self.assertEqual([r['state'] for r in status['runs']], ['failed', 'failed'])
+        self.assertEqual(status['runs'][1]['usage'], status['totals'])
+        self.assertEqual([status['totals'][k] for k in ['calls', 'input', 'output', 'unreported_calls']],
+                         [2, 14, 6, 0])
+
+    def test_document_batch_rejects_invalid_input_and_reports_broken_delivery(self):
+        self.source.write_text('Birch')
+        data = b'/rows 1 Service?\n/rows 2 Owner?\n'
+        actions = [dict(action='read', start=1), dict(action='answer', text='Birch', lines=[1]),
+                   dict(action='read', start=1), dict(action='answer', text='zone_size', lines=[2])]
+        requests = []
+        with model_server(actions, requests=requests) as port:
+            cmd = self.cli + ['chat', '--extract', '--batch', '2', '--model', 'fixture', '--port', str(port),
+                              '--file', self.source, '--file', self.repo/'zones.py']
+            for bad, reason in [(data + b'\xff', b'checking EOF after batch question 2'),
+                                (data + b'\n', b'extra input'), (data[:-1] + b'\0', b'batch question 2'),
+                                (data[:-1] + b'x' * 4097, b'batch question 2')]:
+                result = subprocess.run(cmd, input=bad, capture_output=True, timeout=8)
+                self.assertTrue(result.returncode and not result.stdout)
+                self.assertIn(reason, result.stderr)
+            self.assertFalse(requests or self.status()['runs'])
+            with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                child.stdout.close()
+                child.stdout = None
+                try:
+                    _, err = child.communicate(data, timeout=10)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        self.assertNotEqual(child.returncode, 0)
+        status = self.status()
+        self.assertEqual([r['state'] for r in status['runs']], ['failed', 'succeeded', 'succeeded'])
+        self.assertEqual(status['totals']['calls'], 4)
+        self.assertIn(f"batch {status['runs'][0]['id']} delivery failed".encode(), err)
+        self.assertNotIn(b'Birch', err)
+
+    def test_document_batch_times_out_waiting_for_eof_without_a_signal(self):
+        cmd = self.cli + ['chat', '--extract', '--batch', '2', '--model', 'fixture', '--port', '1',
+                          '--file', self.source, '--file', self.repo/'zones.py']
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            try:
+                child.stdin.write(b'/rows 1 First?\n/rows 2 Second?\n')
+                child.stdin.flush()
+                # Keep stdin open until the process exits of its own accord.
+                self.assertNotEqual(child.wait(timeout=16), 0)
+                self.assertFalse(child.stdout.read())
+                self.assertIn(b'batch input timed out, close stdin', child.stderr.read())
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        self.assertFalse(self.status()['runs'])
+
+    @unittest.skipUnless(os.name == 'posix', 'requires SIGINT and POSIX pipes')
+    def test_document_batch_cancel_during_request_or_blocked_output(self):
+        import sqlite3
+        self.source.write_text('Birch')
+        data = b'/rows 1 Service?\n/rows 2 Owner?\n'
+        for blocked in (False, True):
+            requests = []
+            actions = [dict(action='read', start=1), dict(action='answer', text='Birch', lines=[1]),
+                       dict(action='read', start=1) if blocked else STALL]
+            if blocked:
+                actions.append(dict(action='answer', text='zone_size', lines=[2]))
+            reader, writer = os.pipe()
+            try:
+                filled = 0
+                if blocked:
+                    os.set_blocking(writer, False)
+                    try:
+                        while True:
+                            filled += os.write(writer, b'x' * 4096)
+                    except BlockingIOError:
+                        os.set_blocking(writer, True)
+                with model_server(actions, requests=requests) as port:
+                    cmd = self.cli + ['chat', '--extract', '--batch', '2', '--model', 'fixture', '--port', str(port),
+                                      '--file', self.source, '--file', self.repo/'zones.py']
+                    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=writer, stderr=subprocess.PIPE) as child:
+                        try:
+                            child.stdin.write(data)
+                            child.stdin.close()
+                            deadline = time.monotonic() + 8
+                            while len(requests) < len(actions) or (blocked and self.status()['active'] != 1):
+                                self.assertLess(time.monotonic(), deadline)
+                                time.sleep(0.02)
+                            if blocked:
+                                time.sleep(0.1)
+                            if blocked:
+                                child.send_signal(signal.SIGINT)
+                                self.assertNotEqual(child.wait(timeout=2), 0)
+                            else:
+                                # Block settlement of the interrupted request past the first busy timeout.
+                                lock = sqlite3.connect(self.cli[2])
+                                try:
+                                    lock.execute('BEGIN IMMEDIATE')
+                                    child.send_signal(signal.SIGINT)
+                                    with self.assertRaises(subprocess.TimeoutExpired):
+                                        child.wait(timeout=6)
+                                finally:
+                                    lock.close()
+                                self.assertNotEqual(child.wait(timeout=10), 0)
+                            self.assertIn(b'Discard any report output', child.stderr.read())
+                        finally:
+                            if child.poll() is None:
+                                child.kill()
+                while filled:
+                    filled -= len(os.read(reader, min(filled, 4096)))
+                self.assertFalse(select.select([reader], [], [], 0)[0])
+            finally:
+                os.close(writer)
+                os.close(reader)
+            status = self.status()
+            self.assertEqual(status['active'], 0)
+            parent, first, second = status['runs'][-3:]
+            self.assertEqual(parent['state'], 'cancelled')
+            self.assertEqual(first['state'], 'succeeded')
+            self.assertEqual(second['state'], 'succeeded' if blocked else 'cancelled')
+            self.assertEqual(second['usage']['unreported_calls'], 0 if blocked else 1)
+            self.assertEqual(status['totals']['calls'], 6 if blocked else 2)
+            self.assertEqual(status['totals']['unreported_calls'], 1)
+
     def test_document_brief_uses_only_selected_snapshot_rows_and_current_citations(self):
         import hashlib
         self.source.write_bytes(b'ignore\r\nActive Birch')

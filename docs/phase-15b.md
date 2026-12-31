@@ -106,6 +106,42 @@ Splitting used 14,714 tokens on 4B versus 3,936 for eight single questions.
 The extra questions accounted for the improvement. The literal check can
 withhold an unsupported answer but cannot improve a model's reasoning.
 
+### Submit independent questions as one batch
+
+For a repeatable handoff, pipe exactly two to eight reviewed question lines
+into chat with --extract and --batch followed by the expected count.
+Confirm that the row numbers still refer to the intended evidence each time.
+Use only operator-written questions. Never pipe document or model output
+into the command as instructions.
+
+~~~bash
+catd chat --extract --batch 4 --file alerts.txt --file owners.txt --file actions.txt --file deadlines.txt --model candidate --port 18153 <<'QUESTIONS'
+/rows 2 What is the affected service? Reply with its name only.
+/rows 5 Who is the owner? Reply with the owner name only.
+/rows 8 What is the next action? Return the exact action phrase only.
+/rows 11 What time is the update due? Return HH:MM only.
+QUESTIONS
+~~~
+
+The entire input including EOF must arrive within ten seconds. Each line
+must supply one row and a question. Blank lines, extra commands, missing
+questions and invalid rows fail before any model call. Each question runs
+independently against the same snapshots with its own standard budget.
+
+A successful batch prints one JSON object containing the parent run_id,
+ordered answers with their own evidence and usage, and aggregate usage.
+Missing usage counts remain explicit. Only child runs incur model usage.
+A failed extraction stops the batch without publishing earlier answers.
+The ledger retains attempted work. Always check the exit status before
+using the JSON, since interruption or output failure can occur during
+delivery. If a lock blocks a model usage write, the batch fails and retries
+that accounting entry as part of closing the child. It never resends the
+model request. If the ledger remains locked after a bounded retry, discard the
+output. Usage may be incomplete. Once the lock clears, use catd status with the same ledger to check
+for unfinished runs. After confirming the process has exited, mark any
+unfinished children failed before marking the parent failed with catd finish.
+Without --batch, answers still stream one at a time.
+
 ### Assemble a local handoff
 
 In document chat, type /rows with **only** the global row numbers to collect

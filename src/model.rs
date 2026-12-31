@@ -1,7 +1,7 @@
 //! Shared loopback transport and accounting for bounded model calls.
 mod stream;
 use crate::CliResult as Result;
-use catdolphin::{Ledger, Usage};
+use catdolphin::{Event, Ledger, Usage};
 use reqwest::{Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -143,39 +143,52 @@ fn record(
     model: &str,
     usage: Option<Report>,
 ) -> Result<Observation> {
-    let counts = match usage {
-        None => None,
-        Some(Report::Counts(counts)) if !counts.inconsistent() => Some(counts),
-        _ => {
-            ledger.record_invalid(id, step.to_string(), model.to_owned())?;
-            return Ok(Observation::Invalid);
-        }
+    let call_id = step.to_string();
+    let model = model.to_owned();
+    let (counts, invalid) = match usage {
+        Some(Report::Counts(c)) if !c.inconsistent() => (Some(c), false),
+        None => (None, false),
+        Some(_) => (None, true),
     };
-    let spent = counts.as_ref().and_then(|u| u.completion_tokens);
-    if let Some(Counts {
+    let spent = counts.as_ref().and_then(|c| c.completion_tokens);
+    let (event, observation) = if let Some(Counts {
         prompt_tokens: Some(input),
         completion_tokens: Some(output),
         prompt_tokens_details,
     }) = counts
     {
-        ledger.record(
-            id,
-            Usage {
-                call_id: step.to_string(),
-                model: model.to_owned(),
+        (
+            Event::Usage(Usage {
+                call_id,
+                model,
                 input,
                 output,
                 cached: prompt_tokens_details
                     .and_then(|d| d.cached_tokens)
                     .unwrap_or(0),
                 cost_microusd: None,
-            },
-        )?;
-        Ok(Observation::Measured(output))
+            }),
+            Observation::Measured(output),
+        )
     } else {
-        ledger.record_missing(id, step.to_string(), model.to_owned())?;
-        Ok(Observation::Missing(spent))
+        let observation = if invalid {
+            Observation::Invalid
+        } else {
+            Observation::Missing(spent)
+        };
+        (
+            Event::UsageMissing {
+                call_id,
+                model,
+                invalid,
+            },
+            observation,
+        )
+    };
+    if let Some(pending) = ledger.record_or_defer(id, event)? {
+        return Err(pending.into());
     }
+    Ok(observation)
 }
 
 // Only fixed host diagnostics may be displayed for a rejected model turn.

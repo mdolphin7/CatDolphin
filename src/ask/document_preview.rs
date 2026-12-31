@@ -84,6 +84,13 @@ impl Documents<'_> {
         Ok(rows)
     }
 
+    pub(super) fn extraction_index(&self, numbers: &str) -> Result<usize> {
+        match self.selected(numbers)?.as_slice() {
+            [row] => Ok(row.index),
+            _ => Err("expected one document row per batch question".into()),
+        }
+    }
+
     pub(super) fn links(&self, numbers: &str, json: bool) -> Result<()> {
         let rows = self.selected(numbers)?;
         if rows.len() < 2 {

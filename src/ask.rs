@@ -222,6 +222,94 @@ fn literal_match(text: &str, evidence: &[Evidence]) -> Result<&'static str> {
     Ok("literal_match")
 }
 
+struct DocumentBatch {
+    id: i64,
+    interrupt: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl DocumentBatch {
+    fn check(&self) -> Result<()> {
+        if self.interrupt.is_finished() {
+            return Err("extraction batch interrupted".into());
+        }
+        Ok(())
+    }
+
+    // Both child and delivery transactions have a five-second busy timeout.
+    // Allow one more transaction only when SQLite reports contention.
+    fn finalize(
+        &self,
+        ledger: &mut Ledger,
+        id: i64,
+        outcome: Outcome,
+        pending: Option<&catdolphin::PendingCall>,
+    ) -> Result<Outcome> {
+        Self::retry_busy(|| {
+            ledger.finish_with_pending(id, outcome, pending, || self.interrupt.is_finished())
+        })
+    }
+
+    fn retry_busy(
+        mut finish: impl FnMut() -> std::result::Result<Outcome, catdolphin::Error>,
+    ) -> Result<Outcome> {
+        match finish() {
+            Err(catdolphin::Error::Db(e))
+                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) =>
+            {
+                finish().map_err(|retry| format!("{e}, retry: {retry}").into())
+            }
+            result => Ok(result?),
+        }
+    }
+
+    fn finish_child(&self, ledger: &mut Ledger, id: i64, result: Result<Option<()>>) -> Result<()> {
+        let outcome = match &result {
+            Ok(Some(())) => Outcome::Succeeded,
+            Ok(None) => Outcome::Cancelled,
+            Err(_) => Outcome::Failed,
+        };
+        let pending = result
+            .as_ref()
+            .err()
+            .and_then(|e| e.downcast_ref::<catdolphin::PendingCall>());
+        let state = self.finalize(ledger, id, outcome, pending);
+        // A rejected diagnostic destination must stay silent even if cleanup fails.
+        let result = result.map(|_| ());
+        if result.as_ref().is_err_and(|e| e.is::<SourceOnStderr>()) {
+            return result;
+        }
+        let state = state.map_err(|error| format!("batch {} child {id}: {error}", self.id))?;
+        if state == Outcome::Cancelled {
+            return Err("extraction batch interrupted".into());
+        }
+        result
+    }
+
+    fn finish(self, ledger: &mut Ledger, result: Result<()>) -> Result<()> {
+        let outcome = if result.is_ok() {
+            Outcome::Succeeded
+        } else {
+            Outcome::Failed
+        };
+        let state = self.finalize(ledger, self.id, outcome, None);
+        if result.as_ref().is_err_and(|e| e.is::<SourceOnStderr>()) {
+            return result;
+        }
+        match state {
+            Ok(Outcome::Cancelled) => Err(format!(
+                "extraction batch {} interrupted. Discard any report output",
+                self.id
+            )
+            .into()),
+            Ok(_) => result,
+            Err(error) => {
+                let detail = result.err().map(|e| format!("{e}; ")).unwrap_or_default();
+                Err(format!("{detail}could not finish batch {}: {error}. Discard output and check the ledger for unfinished runs", self.id).into())
+            }
+        }
+    }
+}
+
 struct Documents<'a> {
     paths: &'a [PathBuf],
     files: Vec<Snapshot>,
@@ -254,6 +342,7 @@ impl<'a> Documents<'a> {
         mut query: Query,
         selection: Option<&[usize]>,
         extract: bool,
+        mut batch: Option<&mut DocumentBatch>,
         ledger: &mut Ledger,
         publish: impl FnOnce(&Answer, &Ledger) -> Result<()>,
     ) -> Result<()> {
@@ -278,8 +367,15 @@ impl<'a> Documents<'a> {
             return Err("choose nonblank document rows of at most 512 characters".into());
         }
         query.question = format!("{ranges}Use global line numbers.\n{}", query.question);
-        let id = ledger.start("across", None)?;
-        let result = query.solve(ledger, id, source, 512).and_then(|answer| {
+        let id = ledger.start("across", batch.as_ref().map(|b| b.id))?;
+        // The batch listener stays armed while SQLite waits to create this child.
+        let solved = match batch.as_deref_mut() {
+            Some(batch) => query.solve_until(ledger, id, source, 512, async || Ok(()), async {
+                (&mut batch.interrupt).await?
+            }),
+            None => query.solve(ledger, id, source, 512),
+        };
+        let result = solved.and_then(|answer| {
             let Some(mut answer) = answer else {
                 return Ok(None);
             };
@@ -309,6 +405,9 @@ impl<'a> Documents<'a> {
             publish(&answer, ledger)?;
             Ok(Some(()))
         });
+        if let Some(batch) = batch {
+            return batch.finish_child(ledger, id, result);
+        }
         finish_run(ledger, id, result)?.ok_or_else(|| "interrupted".into())
     }
 }
@@ -393,6 +492,7 @@ impl Ask {
                 self.query,
                 None,
                 false,
+                None,
                 ledger,
                 |answer, _| crate::publish_json(answer),
             );
@@ -525,12 +625,30 @@ impl Query {
         &self,
         ledger: &mut Ledger,
         id: i64,
-        mut source: Source<'_>,
+        source: Source<'_>,
         request_cap: u32,
         before_request: impl AsyncFn() -> Result<()>,
     ) -> Result<Option<Answer>> {
+        self.solve_until(
+            ledger,
+            id,
+            source,
+            request_cap,
+            before_request,
+            tokio::signal::ctrl_c(),
+        )
+    }
+
+    fn solve_until(
+        &self,
+        ledger: &mut Ledger,
+        id: i64,
+        mut source: Source<'_>,
+        request_cap: u32,
+        before_request: impl AsyncFn() -> Result<()>,
+        interrupt: impl Future<Output = std::io::Result<()>>,
+    ) -> Result<Option<Answer>> {
         let rt = Builder::new_current_thread().enable_all().build()?;
-        let interrupt = tokio::signal::ctrl_c();
         tokio::pin!(interrupt);
         let mut session = Session::new(
             self.port,
@@ -817,6 +935,89 @@ impl Teach {
                 ledger.finish(parent, Outcome::Failed)?;
                 Err(err)
             }
+        }
+    }
+}
+
+#[test]
+fn batch_retries_busy_child_finish_before_closing_parent() {
+    check_busy_finish(true);
+}
+
+#[test]
+fn batch_retries_busy_parent_finish_after_delivery() {
+    check_busy_finish(false);
+}
+
+#[cfg(test)]
+fn check_busy_finish(lock_child: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger");
+    let mut ledger = Ledger::open(&db).unwrap();
+    let id = ledger.start("extraction_batch", None).unwrap();
+    let child = ledger.start("across", Some(id)).unwrap();
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    let batch = DocumentBatch {
+        id,
+        interrupt: rt.spawn(std::future::pending()),
+    };
+    if !lock_child {
+        batch
+            .finish_child(&mut ledger, child, Ok(Some(())))
+            .unwrap();
+    }
+    let lock = rusqlite::Connection::open(&db).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let unlock = std::thread::spawn(move || {
+        // The first transaction's busy timeout is five seconds.
+        std::thread::sleep(Duration::from_millis(5500));
+        lock.execute_batch("ROLLBACK").unwrap();
+    });
+    if lock_child {
+        let result = batch.finish_child(&mut ledger, child, Err("invalid answer".into()));
+        assert_eq!(
+            batch.finish(&mut ledger, result).unwrap_err().to_string(),
+            "invalid answer"
+        );
+    } else {
+        batch.finish(&mut ledger, Ok(())).unwrap();
+    }
+    unlock.join().unwrap();
+    let status = ledger.status().unwrap();
+    assert_eq!(status.active, 0);
+    let expected = if lock_child { "failed" } else { "succeeded" };
+    assert!(status.runs.iter().all(|r| r.state == expected));
+}
+
+#[test]
+fn batch_retries_busy_exactly_once_and_propagates_other_errors() {
+    for (busy, recover, expected) in [(false, false, 1), (true, true, 2), (true, false, 2)] {
+        let mut attempts = 0;
+        let result = DocumentBatch::retry_busy(|| {
+            attempts += 1;
+            if !busy {
+                return Err(catdolphin::Error::Closed(42));
+            }
+            if recover && attempts == 2 {
+                return Ok(Outcome::Succeeded);
+            }
+            Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                Some(format!("lock {attempts}")),
+            )
+            .into())
+        });
+        assert_eq!(attempts, expected);
+        if recover {
+            assert_eq!(result.unwrap(), Outcome::Succeeded);
+        } else if busy {
+            let message = result.unwrap_err().to_string();
+            assert!(message.contains("lock 1") && message.contains("lock 2"));
+        } else {
+            assert!(matches!(
+                result.unwrap_err().downcast_ref(),
+                Some(catdolphin::Error::Closed(42))
+            ));
         }
     }
 }

@@ -22,6 +22,9 @@ pub(crate) struct Chat {
     /// Require one selected document row per question and a literal answer from it.
     #[arg(long, requires = "file", conflicts_with = "repo")]
     extract: bool,
+    /// Read exactly 2-8 extraction questions from piped stdin and deliver one JSON report.
+    #[arg(long, requires = "extract", conflicts_with = "repo", value_parser = clap::value_parser!(u8).range(2..=8))]
+    batch: Option<u8>,
     /// Review only changes from this full base commit. Preview both IDs with catd changes first.
     #[arg(long, requires = "expect_head")]
     changes_since: Option<String>,
@@ -36,18 +39,27 @@ pub(crate) struct Chat {
 }
 
 // A blocking stdin read must not hold up runtime shutdown on Ctrl+C.
-async fn read_line() -> Result<String> {
+async fn read_line() -> Result<Option<String>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new().spawn(move || {
         let mut line = String::new();
         let read = io::stdin().lock().take(4098).read_line(&mut line);
         let _ = tx.send(read.map(|_| line));
     })?;
-    tokio::select! {
-        biased;
-        signal = tokio::signal::ctrl_c() => {signal?; Err("interrupted".into())},
-        line = rx => Ok(line??),
+    let mut line = rx.await??;
+    if line.is_empty() {
+        return Ok(None);
     }
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    if line.len() > 4096 || line.chars().any(char::is_control) {
+        return Err("expected one question of at most 4096 bytes".into());
+    }
+    Ok(Some(line))
 }
 
 fn select(question: &str) -> Result<Focus<'_>> {
@@ -108,25 +120,31 @@ fn questions(
             if interactive {
                 crate::output::warn("catd> ".into());
             }
-            let mut line = match rt.block_on(read_line()) {
+            let read = rt.block_on(async {
+                tokio::select! {
+                    biased;
+                    signal = tokio::signal::ctrl_c() => {signal?; Err("interrupted".into())},
+                    line = read_line() => line,
+                }
+            });
+            let line = match read.transpose()? {
                 Ok(line) => line,
                 Err(err) => return Some(Err(err)),
             };
-            if line.is_empty() {
-                return None;
-            }
-            if line.ends_with('\n') {
-                line.pop();
-                if line.ends_with('\r') {
-                    line.pop();
-                }
-            }
-            if line.len() > 4096 || line.chars().any(char::is_control) {
-                return Some(Err("expected one question of at most 4096 bytes".into()));
-            }
             (line.trim() != "/quit").then_some(Ok(line))
         })
         .filter(|item| !matches!(item, Ok(line) if line.trim().is_empty()))
+}
+
+fn batch_question_error(
+    error: Box<dyn std::error::Error>,
+    id: i64,
+    position: usize,
+) -> Box<dyn std::error::Error> {
+    if error.is::<crate::ask::SourceOnStderr>() {
+        return error;
+    }
+    format!("batch {id} question {position}: {error}").into()
 }
 
 fn selected_question(rest: &str) -> Result<(&str, &str)> {
@@ -137,14 +155,8 @@ fn selected_question(rest: &str) -> Result<(&str, &str)> {
     Ok((numbers, prompt))
 }
 
-fn display_documents(
-    answer: &Answer,
-    ledger: &Ledger,
-    json: bool,
-    selection: Option<&[usize]>,
-) -> Result<()> {
-    let usage = ledger.status_for_runs(&[answer.run_id])?.totals;
-    let uncited: Vec<_> = selection
+fn uncited_rows(answer: &Answer, selection: Option<&[usize]>) -> Vec<usize> {
+    selection
         .unwrap_or_default()
         .iter()
         .copied()
@@ -154,14 +166,28 @@ fn display_documents(
                 .iter()
                 .any(|e| e.origin.as_ref().and_then(|o| o.index) == Some(*index))
         })
-        .collect();
+        .collect()
+}
+
+fn document_receipt(answer: &Answer, selection: Option<&[usize]>) -> Result<serde_json::Value> {
+    let mut receipt = serde_json::to_value(answer)?;
+    if let Some(rows) = selection {
+        receipt["selected_rows"] = serde_json::to_value(rows)?;
+        receipt["observed_rows"] = serde_json::to_value(&answer.observed_rows)?;
+        receipt["uncited_rows"] = serde_json::to_value(uncited_rows(answer, selection))?;
+    }
+    Ok(receipt)
+}
+
+fn display_documents(
+    answer: &Answer,
+    ledger: &Ledger,
+    json: bool,
+    selection: Option<&[usize]>,
+) -> Result<()> {
+    let usage = ledger.status_for_runs(&[answer.run_id])?.totals;
     if json {
-        let mut receipt = serde_json::to_value(answer)?;
-        if let Some(rows) = selection {
-            receipt["selected_rows"] = serde_json::to_value(rows)?;
-            receipt["observed_rows"] = serde_json::to_value(&answer.observed_rows)?;
-            receipt["uncited_rows"] = serde_json::to_value(&uncited)?;
-        }
+        let mut receipt = document_receipt(answer, selection)?;
         receipt["usage"] = serde_json::to_value(usage)?;
         return crate::publish_json(&receipt);
     }
@@ -183,6 +209,7 @@ fn display_documents(
             answer.observed_rows
         ));
     }
+    let uncited = uncited_rows(answer, selection);
     if !uncited.is_empty() {
         text.push_str(&format!("Selected rows not cited: {uncited:?}\n"));
     }
@@ -278,9 +305,113 @@ impl Chat {
         Ok(query)
     }
 
+    fn batch_entry(&self, docs: &Documents<'_>, line: &str) -> Result<(usize, Query)> {
+        let rest = line
+            .trim()
+            .strip_prefix("/rows ")
+            .ok_or("expected /rows NUMBER QUESTION")?;
+        let (numbers, prompt) = selected_question(rest.trim_start())?;
+        Ok((docs.extraction_index(numbers)?, self.query(prompt.into())?))
+    }
+
+    async fn read_batch(&self, docs: &Documents<'_>, count: u8) -> Result<Vec<(usize, Query)>> {
+        let mut plan = Vec::new();
+        for position in 1..=count {
+            let line = read_line()
+                .await
+                .map_err(|e| format!("batch question {position}: {e}"))?
+                .ok_or_else(|| format!("missing batch question {position} of {count}"))?;
+            let entry = self
+                .batch_entry(docs, &line)
+                .map_err(|e| format!("batch question {position}: {e}"))?;
+            plan.push(entry);
+        }
+        if read_line()
+            .await
+            .map_err(|e| format!("checking EOF after batch question {count}: {e}"))?
+            .is_some()
+        {
+            return Err("extra input after extraction batch".into());
+        }
+        Ok(plan)
+    }
+
+    fn extract_batch(&self, ledger: &mut Ledger, count: u8) -> Result<()> {
+        use serde_json::json;
+        if io::stdin().is_terminal() || !self.extract || self.repo.is_some() {
+            return Err("supply an explicit extraction batch on piped stdin".into());
+        }
+        let docs = Documents::open(&self.file)?;
+        // Keep cancellation observable between independent turns and during delivery.
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()?;
+        let mut interrupt = Box::pin(tokio::signal::ctrl_c());
+        let plan = rt.block_on(async {
+            tokio::select! {
+                biased;
+                signal = &mut interrupt => { signal?; Err("extraction batch interrupted".into()) },
+                input = timeout(Duration::from_secs(10), self.read_batch(&docs, count)) => {
+                    input.map_err(|_| "batch input timed out, close stdin after the last question")?
+                }
+            }
+        })?;
+        docs.check_outputs()?;
+        let interrupt = rt.spawn(interrupt);
+        let id = ledger.start("extraction_batch", None)?;
+        let mut batch = crate::ask::DocumentBatch { id, interrupt };
+        let result: Result<()> = (|| {
+            let mut answers = Vec::new();
+            let mut ids = Vec::new();
+            for (position, (index, query)) in plan.into_iter().enumerate() {
+                batch.check()?;
+                docs.check_outputs()?;
+                docs.ask(
+                    query,
+                    Some(&[index]),
+                    true,
+                    Some(&mut batch),
+                    ledger,
+                    |answer, _| {
+                        ids.push(answer.run_id);
+                        answers.push(document_receipt(answer, Some(&[index]))?);
+                        Ok(())
+                    },
+                )
+                .map_err(|e| batch_question_error(e, id, position + 1))?;
+            }
+            let status = ledger.status_for_runs(&ids)?;
+            if status.runs.len() != usize::from(count) || !status.runs.iter().map(|r| r.id).eq(ids)
+            {
+                return Err("incomplete extraction batch".into());
+            }
+            for (answer, run) in answers.iter_mut().zip(status.runs) {
+                if run.parent != Some(id) || run.state != "succeeded" {
+                    return Err("inconsistent extraction batch".into());
+                }
+                answer["usage"] = json!(run.usage);
+            }
+            let report = json!({"run_id":id,"answers":answers,"usage":status.totals});
+            docs.check_outputs()?;
+            batch.check()?;
+            let mut bytes = serde_json::to_vec(&report)?;
+            bytes.push(b'\n');
+            let signal = batch.interrupt.abort_handle();
+            crate::output::publish_cancellable(bytes, (), move || signal.is_finished()).map_err(
+                |e| format!("batch {id} delivery failed: {e}. Discard incomplete output"),
+            )?;
+            Ok(())
+        })();
+        batch.finish(ledger, result)
+    }
+
     pub(crate) fn execute(self, ledger: &mut Ledger, json: bool) -> Result<()> {
         if !crate::model::valid_name(&self.model) {
             return Err("invalid model name".into());
+        }
+        if let Some(count) = self.batch {
+            return self.extract_batch(ledger, count);
         }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -330,6 +461,7 @@ impl Chat {
                     self.query(prompt.into())?,
                     selection.as_deref(),
                     self.extract,
+                    None,
                     ledger,
                     |answer, ledger| {
                         display_documents(answer, ledger, json, selection.as_deref())?;
@@ -608,4 +740,93 @@ fn display(
     text.push_str(&crate::output::usage_line(id, &usage));
     crate::output::publish(text.into_bytes(), ())?;
     Ok(())
+}
+
+#[test]
+fn batch_cancellation_during_child_start_skips_inference() {
+    use crate::ask::DocumentBatch;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger");
+    let files = [dir.path().join("a"), dir.path().join("b")];
+    for file in &files {
+        std::fs::write(file, "synthetic").unwrap();
+    }
+    let docs = Documents::open(&files).unwrap();
+    let chat = Chat {
+        repo: None,
+        file: files.to_vec(),
+        extract: true,
+        batch: Some(2),
+        changes_since: None,
+        expect_head: None,
+        model: "fixture".into(),
+        port: NonZeroU16::new(1).unwrap(),
+    };
+    let mut ledger = Ledger::open(&db).unwrap();
+    let id = ledger.start("extraction_batch", None).unwrap();
+    let lock = rusqlite::Connection::open(&db).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // Complete the same interrupt task used by the solver before releasing the write lock.
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let interrupt = rt.spawn(async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        Ok(())
+    });
+    let signal = interrupt.abort_handle();
+    let mut batch = DocumentBatch { id, interrupt };
+    let unlock = std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        while !signal.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(4));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        lock.execute_batch("ROLLBACK").unwrap();
+    });
+    let result = docs.ask(
+        chat.query("What?".into()).unwrap(),
+        Some(&[1]),
+        true,
+        Some(&mut batch),
+        &mut ledger,
+        |_, _| panic!("cancelled answer published"),
+    );
+    unlock.join().unwrap();
+    assert!(batch.finish(&mut ledger, result).is_err());
+    let status = ledger.status().unwrap();
+    assert_eq!(status.runs.len(), 2);
+    assert!(status.runs.iter().all(|run| run.state == "cancelled"));
+    assert_eq!(status.totals.calls + status.totals.unreported_calls, 0);
+}
+
+#[test]
+fn batch_preserves_rejected_stderr_through_failed_cleanup() {
+    use crate::ask::{DocumentBatch, SourceOnStderr};
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::open(dir.path().join("ledger")).unwrap();
+    let id = ledger.start("extraction_batch", None).unwrap();
+    let child = ledger.start("across", Some(id)).unwrap();
+    // An active descendant prevents both finalization transactions from committing.
+    let _active = ledger.start("fixture", Some(child)).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let batch = DocumentBatch {
+        id,
+        interrupt: rt.spawn(std::future::pending()),
+    };
+    let error = batch
+        .finish_child(&mut ledger, child, Err(SourceOnStderr.into()))
+        .unwrap_err();
+    let result = Err(batch_question_error(error, id, 1));
+    assert!(
+        batch
+            .finish(&mut ledger, result)
+            .unwrap_err()
+            .is::<SourceOnStderr>()
+    );
+    assert_eq!(ledger.status().unwrap().active, 3);
 }

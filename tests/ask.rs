@@ -3283,7 +3283,7 @@ fn incomplete_document_turn_reports_only_its_usage_and_stops() {
     assert_eq!(status.runs[0].state, "failed");
 }
 
-fn document_turn(root: &std::path::Path, port: u16, extract: bool, input: &[u8]) -> Output {
+fn document_turn(root: &std::path::Path, port: u16, options: &[&str], input: &[u8]) -> Output {
     use std::process::Stdio;
     let mut child = Command::new(env!("CARGO_BIN_EXE_catd"))
         .current_dir(root)
@@ -3300,7 +3300,7 @@ fn document_turn(root: &std::path::Path, port: u16, extract: bool, input: &[u8])
             "--port",
             &port.to_string(),
         ])
-        .args(extract.then_some("--extract"))
+        .args(options)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -3325,7 +3325,12 @@ fn document_extraction_rejects_partial_time_but_keeps_usage() {
             root.join("a"),
             None,
         );
-        let out = document_turn(root, port, extract, b"/rows 1 Due time?\n");
+        let out = document_turn(
+            root,
+            port,
+            if extract { &["--extract"] } else { &[] },
+            b"/rows 1 Due time?\n",
+        );
         assert_eq!(server.join().unwrap().len(), 2);
         let status = Ledger::open(root.join("ledger")).unwrap().status().unwrap();
         assert_eq!(status.active, 0);
@@ -3371,7 +3376,7 @@ fn document_extraction_checks_each_field_before_delivery() {
         root.join("b"),
         Some("owner Birch"),
     );
-    let run = |input: &[u8]| document_turn(root, port, true, input);
+    let run = |input: &[u8]| document_turn(root, port, &["--extract"], input);
     for bad in ["Who?\n", "/rows 1,3 Who?\n"] {
         let out = run(bad.as_bytes());
         assert!(!out.status.success() && out.stdout.is_empty());
@@ -3415,4 +3420,112 @@ fn document_extraction_checks_each_field_before_delivery() {
     assert_eq!(status.runs.len(), 2);
     assert_eq!(status.runs[1].state, "failed");
     assert_eq!(status.totals.calls, 4);
+}
+
+#[test]
+fn document_batch_checks_all_rows_before_spending_and_delivers_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("a"), "service Birch\n\n").unwrap();
+    fs::write(root.join("b"), "owner Maple").unwrap();
+    let flags = ["--extract", "--batch", "2"];
+    for (tail, reason) in [
+        ("", "missing batch question 2 of 2"),
+        ("/quit\n", "batch question 2: expected /rows"),
+        ("/rows 2 Blank?\n", "batch question 2: choose nonblank"),
+        ("/rows 4 Missing?\n", "batch question 2: choose 1-8"),
+        (
+            "/rows 1,3 Both?\n",
+            "batch question 2: expected one document row",
+        ),
+        (
+            "/rows 3 Owner?\nextra\n",
+            "extra input after extraction batch",
+        ),
+    ] {
+        let input = format!("/rows 1 Service?\n{tail}");
+        let out = document_turn(root, 1, &flags, input.as_bytes());
+        assert!(!out.status.success() && out.stdout.is_empty());
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(error.contains(reason), "{error}");
+        assert!(!error.contains('?'));
+    }
+    let db = root.join("ledger");
+    assert!(Ledger::open(&db).unwrap().status().unwrap().runs.is_empty());
+    for (attempt, value) in ["invented", "Maple"].into_iter().enumerate() {
+        let read = reply(json!({"action":"read","start":1}));
+        let mut missing: Value = serde_json::from_str(&read).unwrap();
+        missing.as_object_mut().unwrap().remove("usage");
+        let mut zero: Value = serde_json::from_str(&read).unwrap();
+        zero["usage"] = json!({"prompt_tokens":0,"completion_tokens":0});
+        let (port, server) = serve(
+            vec![
+                missing.to_string(),
+                reply(json!({"action":"answer","text":"Birch","lines":[1]})),
+                zero.to_string(),
+                reply(json!({"action":"answer","text":value,"lines":[3]})),
+            ],
+            root.join("b"),
+            None,
+        );
+        let out = document_turn(root, port, &flags, b"/rows 1 Service?\r\n/rows 3 Owner?");
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(
+            !serde_json::to_string(&requests[..2])
+                .unwrap()
+                .contains("Maple")
+        );
+        assert!(
+            !serde_json::to_string(&requests[2..])
+                .unwrap()
+                .contains("Birch")
+        );
+        let status = Ledger::open(&db).unwrap().status().unwrap();
+        assert_eq!(status.active, 0);
+        let [parent, first, last] = &status.runs[attempt * 3..] else {
+            panic!("missing batch runs")
+        };
+        assert_eq!(first.parent, Some(parent.id));
+        assert_eq!(last.parent, Some(parent.id));
+        assert_eq!(parent.usage.calls, 0);
+        assert_eq!(parent.usage.unreported_calls, 0);
+        assert_eq!((first.usage.calls, first.usage.unreported_calls), (1, 1));
+        assert_eq!((last.usage.calls, last.usage.unreported_calls), (2, 0));
+        if attempt == 0 {
+            assert!(!out.status.success() && out.stdout.is_empty());
+            let error = String::from_utf8(out.stderr).unwrap();
+            assert!(error.contains(&format!("batch {} question 2: answer is absent", parent.id)));
+            assert!(!error.contains("invented") && !error.contains("Owner?"));
+            assert_eq!(parent.state, "failed");
+            assert_eq!(last.state, "failed");
+        } else {
+            assert!(out.status.success());
+            assert_eq!(parent.state, "succeeded");
+            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(report["run_id"], parent.id);
+            let totals = Ledger::open(&db)
+                .unwrap()
+                .status_for_runs(&[first.id, last.id])
+                .unwrap()
+                .totals;
+            assert_eq!(
+                (
+                    totals.calls,
+                    totals.input,
+                    totals.output,
+                    totals.cached,
+                    totals.unpriced_calls
+                ),
+                (3, 42, 8, 14, 3)
+            );
+            assert_eq!(report["usage"], json!(totals));
+            assert_eq!(report["answers"][0]["usage"], json!(first.usage));
+            assert_eq!(report["answers"][1]["usage"], json!(last.usage));
+            assert_eq!(report["answers"][0]["text"], "Birch");
+            assert_eq!(report["answers"][1]["text"], "Maple");
+            assert_eq!(report["answers"][1]["observed_rows"], json!([3]));
+            assert_eq!(report["answers"][1]["evidence"][0]["file"], 2);
+        }
+    }
 }

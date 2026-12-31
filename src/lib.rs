@@ -9,7 +9,7 @@ pub mod worker;
 pub use memory::MemoryKey;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, params};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -135,7 +135,18 @@ pub struct Dashboard {
     pub more_reviews: bool,
 }
 
-pub struct Ledger(Connection);
+/// Validated accounting metadata retained only when a call write hit SQLite contention.
+#[derive(Debug, thiserror::Error)]
+#[error("model call accounting blocked: {source}")]
+pub struct PendingCall {
+    source: rusqlite::Error,
+    ledger: Arc<()>,
+    run: i64,
+    event: Event,
+}
+
+// The allocation identifies this open ledger even if the handle moves.
+pub struct Ledger(Connection, Arc<()>);
 
 fn check_text(s: &str) -> Result<()> {
     if s.trim().is_empty() || s.len() > 256 || s.chars().any(char::is_control) {
@@ -296,7 +307,7 @@ impl Ledger {
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         }
         tx.commit()?;
-        Ok(Self(db))
+        Ok(Self(db, Arc::new(())))
     }
     pub fn start(&mut self, label: &str, parent: Option<i64>) -> Result<i64> {
         check_text(label)?;
@@ -327,20 +338,14 @@ impl Ledger {
     }
     /// Returns false for a replay, including a retry after the run ended.
     pub fn record(&mut self, id: i64, usage: Usage) -> Result<bool> {
-        if usage.cached > usage.input {
-            return Err(Error::Invalid("cached tokens exceed input"));
-        }
-        if usage.cost_microusd.is_some_and(|v| v > 1_000_000_000_000) {
-            return Err(Error::Invalid("cost exceeds 1 million USD per call"));
-        }
-        self.record_call(id, Event::Usage(usage))
+        self.record_call(id, &Event::Usage(usage))
     }
 
     /// Journal a decoded response before another request can start.
     pub fn record_missing(&mut self, id: i64, call_id: String, model: String) -> Result<bool> {
         self.record_call(
             id,
-            Event::UsageMissing {
+            &Event::UsageMissing {
                 call_id,
                 model,
                 invalid: false,
@@ -352,7 +357,7 @@ impl Ledger {
     pub fn record_invalid(&mut self, id: i64, call_id: String, model: String) -> Result<bool> {
         self.record_call(
             id,
-            Event::UsageMissing {
+            &Event::UsageMissing {
                 call_id,
                 model,
                 invalid: true,
@@ -360,8 +365,34 @@ impl Ledger {
         )
     }
 
-    fn record_call(&mut self, id: i64, event: Event) -> Result<bool> {
-        let (call_id, model) = match &event {
+    /// Retain a busy model write for atomic recovery at run completion.
+    /// The ordinary record methods continue to return SQLite errors directly.
+    pub fn record_or_defer(&mut self, id: i64, event: Event) -> Result<Option<PendingCall>> {
+        match self.record_call(id, &event) {
+            Err(Error::Db(source))
+                if source.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) =>
+            {
+                Ok(Some(PendingCall {
+                    source,
+                    ledger: Arc::clone(&self.1),
+                    run: id,
+                    event,
+                }))
+            }
+            result => result.map(|_| None),
+        }
+    }
+
+    fn record_call(&mut self, id: i64, event: &Event) -> Result<bool> {
+        if let Event::Usage(usage) = event {
+            if usage.cached > usage.input {
+                return Err(Error::Invalid("cached tokens exceed input"));
+            }
+            if usage.cost_microusd.is_some_and(|v| v > 1_000_000_000_000) {
+                return Err(Error::Invalid("cost exceeds 1 million USD per call"));
+            }
+        }
+        let (call_id, model) = match event {
             Event::Usage(Usage { call_id, model, .. })
             | Event::UsageMissing { call_id, model, .. } => (call_id, model),
             _ => return Err(Error::Invalid("expected a model call")),
@@ -369,6 +400,17 @@ impl Ledger {
         check_text(call_id)?;
         check_text(model)?;
         let tx = self.0.transaction_with_behavior(Immediate)?;
+        let added = Self::record_in(&tx, id, event)?;
+        tx.commit()?;
+        Ok(added)
+    }
+
+    fn record_in(tx: &rusqlite::Transaction<'_>, id: i64, event: &Event) -> Result<bool> {
+        let call_id = match event {
+            Event::Usage(usage) => &usage.call_id,
+            Event::UsageMissing { call_id, .. } => call_id,
+            _ => return Err(Error::Invalid("expected a model call")),
+        };
         let existing: Option<String> = tx
             .query_row(
                 "SELECT payload FROM events WHERE run_id=? AND call_id=?",
@@ -377,15 +419,14 @@ impl Ledger {
             )
             .optional()?;
         if let Some(payload) = existing {
-            return if serde_json::from_str::<Event>(&payload)? == event {
+            return if serde_json::from_str::<Event>(&payload)? == *event {
                 Ok(false)
             } else {
                 Err(Error::Conflict)
             };
         }
-        running(&tx, id)?;
-        append(&tx, id, &event)?;
-        tx.commit()?;
+        running(tx, id)?;
+        append(tx, id, event)?;
         Ok(true)
     }
     pub fn finish(&mut self, id: i64, outcome: Outcome) -> Result<()> {
@@ -411,12 +452,32 @@ impl Ledger {
     pub fn finish_cancellable(
         &mut self,
         id: i64,
-        mut outcome: Outcome,
+        outcome: Outcome,
         cancelled: impl FnOnce() -> bool,
     ) -> Result<Outcome> {
+        self.finish_with_pending(id, outcome, None, cancelled)
+    }
+
+    /// Retry an interrupted accounting write atomically with the originating ledger instance and run.
+    pub fn finish_with_pending(
+        &mut self,
+        id: i64,
+        mut outcome: Outcome,
+        pending: Option<&PendingCall>,
+        cancelled: impl FnOnce() -> bool,
+    ) -> Result<Outcome> {
+        if pending.is_some_and(|call| call.run != id || !Arc::ptr_eq(&call.ledger, &self.1)) {
+            return Err(Error::Invalid(
+                "pending call belongs to another ledger or run",
+            ));
+        }
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)?;
+        // Cancellation must roll back only the outcome, never the call itself.
+        if let Some(call) = pending {
+            Self::record_in(&tx, id, &call.event)?;
+        }
         tx.execute_batch("SAVEPOINT delivery")?;
         Self::finish_in(&tx, id, outcome, None)?;
         if outcome != Outcome::Cancelled && cancelled() {
@@ -577,4 +638,128 @@ impl Ledger {
         }
         Ok(s)
     }
+}
+
+#[test]
+fn pending_call_is_bound_to_its_run_and_survives_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut ledger = Ledger::open(&path).unwrap();
+    let run = ledger.start("across", None).unwrap();
+    let other = ledger.start("other", None).unwrap();
+    ledger.0.busy_timeout(Duration::ZERO).unwrap();
+    let lock = Connection::open(&path).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for result in [
+        ledger.record_missing(run, "1".into(), "fixture".into()),
+        ledger.record_invalid(run, "1".into(), "fixture".into()),
+        ledger.record(
+            run,
+            Usage {
+                call_id: "1".into(),
+                model: "fixture".into(),
+                input: 7,
+                output: 3,
+                cached: 0,
+                cost_microusd: None,
+            },
+        ),
+    ] {
+        assert!(
+            matches!(result, Err(Error::Db(e)) if e.sqlite_error_code()==Some(rusqlite::ErrorCode::DatabaseBusy))
+        );
+    }
+    let pending = ledger
+        .record_or_defer(
+            run,
+            Event::UsageMissing {
+                call_id: "1".into(),
+                model: "fixture".into(),
+                invalid: true,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    drop(lock);
+    let mut reopened = Ledger::open(&path).unwrap();
+    assert!(
+        reopened
+            .finish_with_pending(run, Outcome::Failed, Some(&pending), || false)
+            .is_err()
+    );
+    let mut separate = Ledger::open(dir.path().join("second")).unwrap();
+    assert_eq!(separate.start("separate", None).unwrap(), run);
+    assert!(
+        separate
+            .finish_with_pending(run, Outcome::Failed, Some(&pending), || false)
+            .is_err()
+    );
+    let untouched = separate.status().unwrap();
+    assert_eq!(untouched.runs[0].state, "running");
+    assert_eq!(
+        untouched.totals.calls + untouched.totals.unreported_calls,
+        0
+    );
+    assert_eq!(separate.events(0, 10).unwrap().len(), 1);
+    assert!(
+        ledger
+            .finish_with_pending(other, Outcome::Failed, Some(&pending), || false)
+            .is_err()
+    );
+    assert_eq!(
+        ledger
+            .finish_with_pending(run, Outcome::Failed, Some(&pending), || true)
+            .unwrap(),
+        Outcome::Cancelled
+    );
+    assert!(
+        !ledger
+            .record_invalid(run, "1".into(), "fixture".into())
+            .unwrap()
+    );
+    let status = ledger.status().unwrap();
+    assert_eq!(status.totals.unreported_calls, 1);
+    assert_eq!(status.totals.invalid_calls, 1);
+    assert_eq!(status.runs[0].state, "cancelled");
+    assert_eq!(status.runs[1].state, "running");
+}
+
+#[test]
+fn busy_usage_commit_rolls_back_then_settles_exactly_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut ledger = Ledger::open(&path).unwrap();
+    let id = ledger.start("across", None).unwrap();
+    ledger.0.busy_timeout(Duration::ZERO).unwrap();
+    // A shared reader allows BEGIN IMMEDIATE and INSERT but blocks COMMIT.
+    let reader = Connection::open(&path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM events;")
+        .unwrap();
+    let usage = || Usage {
+        call_id: "1".into(),
+        model: "fixture".into(),
+        input: 17,
+        output: 4,
+        cached: 5,
+        cost_microusd: None,
+    };
+    let pending = ledger
+        .record_or_defer(id, Event::Usage(usage()))
+        .unwrap()
+        .unwrap();
+    assert!(ledger.0.is_autocommit());
+    assert_eq!(ledger.events(0, 10).unwrap().len(), 1);
+    drop(reader);
+    ledger
+        .finish_with_pending(id, Outcome::Failed, Some(&pending), || false)
+        .unwrap();
+    assert!(!ledger.record(id, usage()).unwrap());
+    let status = ledger.status().unwrap();
+    assert_eq!(status.active, 0);
+    let u = status.totals;
+    assert_eq!(
+        (u.calls, u.input, u.output, u.cached, u.unreported_calls),
+        (1, 17, 4, 5, 0)
+    );
 }
