@@ -101,6 +101,10 @@ pub(super) async fn preflight(tasks: &[(String, Repair)]) -> Result<()> {
     }
     for (_, task) in tasks {
         task.confirm_pair(base).await?;
+        let holdout = task.holdout.as_ref().ok_or("missing independent test")?;
+        for path in std::iter::once(holdout).chain(&task.holdout_modules) {
+            read_blob(&spec.repo, base, path).await?;
+        }
     }
     check_head(&spec.repo, base).await
 }

@@ -495,6 +495,27 @@ class PlanTest(unittest.TestCase):
         for marker in ['combined.py', 'dirty checkout', 'test_hidden_sum']:
             self.assertNotIn(marker, json.dumps(requests) + out.stdout + out.stderr)
 
+    def test_preflight_checks_each_independent_suite_and_its_modules(self):
+        self.cross_file_fixture()
+        (self.root/'oversized.py').write_bytes(b'x' * 16385)
+        self.plan['base'] = self.commit()
+        (self.root/'untracked.py').write_text('private_marker')
+        requests = []
+        with model_server([], requests=requests) as port:
+            for first, second in [('hour', 'step'), ('step', 'hour')]:
+                for missing in ('untracked.py', 'oversized.py'):
+                    for change in (dict(holdout=missing), dict(holdout_modules=[missing])):
+                        tasks = [dict(t, **change) if t['name'] == 'step' else t for t in self.plan['tasks']]
+                        out = self.invoke(dict(self.plan, tasks=tasks), first, port,
+                                          ['--also', second, '--verify-pair', '--preflight-integration'])
+                        self.assertTrue(out.returncode and not out.stdout)
+                        self.assertIn('integration inputs unavailable', out.stderr)
+                        self.assertNotIn('.py', out.stderr)
+        self.assertFalse(requests)
+        status = json.loads(subprocess.check_output(self.cli + ['status'], timeout=5))
+        self.assertFalse(status['active'] or any(status['totals'].values()))
+        self.assertEqual([(r['label'], r['state']) for r in status['runs']], [('repair_batch', 'failed')] * 8)
+
     def test_preflight_checks_both_pinned_links_before_starting_children(self):
         edits = self.cross_file_fixture()
         flags = ['--also', 'step', '--verify-pair']

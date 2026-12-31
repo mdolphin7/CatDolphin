@@ -35,7 +35,7 @@ pub struct Repair {
     /// Test two selected repairs together. Different files require a reviewed integration suite.
     #[arg(long, requires = "also", conflicts_with = "record_experience")]
     verify_pair: bool,
-    /// Check both source/test links and committed integration inputs before either repair.
+    /// Check both source/test links and committed independent and integration inputs before either repair.
     #[arg(long, requires = "verify_pair")]
     preflight_integration: bool,
     #[arg(skip)]
