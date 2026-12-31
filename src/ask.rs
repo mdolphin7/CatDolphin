@@ -276,13 +276,17 @@ impl DocumentBatch {
             Some(catdolphin::Error::CallBusy(_, call)) => Some(call.as_ref()),
             _ => None,
         };
-        let state = self
-            .finalize(ledger, id, outcome, pending)
-            .map_err(|error| format!("batch {} child {id}: {error}", self.id))?;
+        let state = self.finalize(ledger, id, outcome, pending);
+        // A rejected diagnostic destination must stay silent even if cleanup fails.
+        let result = result.map(|_| ());
+        if result.as_ref().is_err_and(|e| e.is::<SourceOnStderr>()) {
+            return result;
+        }
+        let state = state.map_err(|error| format!("batch {} child {id}: {error}", self.id))?;
         if state == Outcome::Cancelled {
             return Err("extraction batch interrupted".into());
         }
-        result.map(|_| ())
+        result
     }
 
     fn finish(self, ledger: &mut Ledger, result: Result<()>) -> Result<()> {
@@ -291,7 +295,11 @@ impl DocumentBatch {
         } else {
             Outcome::Failed
         };
-        match self.finalize(ledger, self.id, outcome, None) {
+        let state = self.finalize(ledger, self.id, outcome, None);
+        if result.as_ref().is_err_and(|e| e.is::<SourceOnStderr>()) {
+            return result;
+        }
+        match state {
             Ok(Outcome::Cancelled) => Err("extraction batch interrupted".into()),
             Ok(_) => result,
             Err(error) => {

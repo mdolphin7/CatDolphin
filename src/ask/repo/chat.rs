@@ -136,6 +136,17 @@ fn questions(
         .filter(|item| !matches!(item, Ok(line) if line.trim().is_empty()))
 }
 
+fn batch_question_error(
+    error: Box<dyn std::error::Error>,
+    id: i64,
+    position: usize,
+) -> Box<dyn std::error::Error> {
+    if error.is::<crate::ask::SourceOnStderr>() {
+        return error;
+    }
+    format!("batch {id} question {position}: {error}").into()
+}
+
 fn selected_question(rest: &str) -> Result<(&str, &str)> {
     let (numbers, prompt) = rest.split_once(' ').ok_or("expected /rows 1,2 QUESTION")?;
     if prompt.trim_start().starts_with('/') {
@@ -368,7 +379,7 @@ impl Chat {
                         Ok(())
                     },
                 )
-                .map_err(|e| format!("batch {id} question {}: {e}", position + 1))?;
+                .map_err(|e| batch_question_error(e, id, position + 1))?;
             }
             let status = ledger.status_for_runs(&ids)?;
             if status.runs.len() != usize::from(count) || !status.runs.iter().map(|r| r.id).eq(ids)
@@ -789,4 +800,33 @@ fn batch_cancellation_during_child_start_skips_inference() {
     assert_eq!(status.runs.len(), 2);
     assert!(status.runs.iter().all(|run| run.state == "cancelled"));
     assert_eq!(status.totals.calls + status.totals.unreported_calls, 0);
+}
+
+#[test]
+fn batch_preserves_rejected_stderr_through_failed_cleanup() {
+    use crate::ask::{DocumentBatch, SourceOnStderr};
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::open(dir.path().join("ledger")).unwrap();
+    let id = ledger.start("extraction_batch", None).unwrap();
+    let child = ledger.start("across", Some(id)).unwrap();
+    // An active descendant prevents both finalization transactions from committing.
+    let _active = ledger.start("fixture", Some(child)).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let batch = DocumentBatch {
+        id,
+        interrupt: rt.spawn(std::future::pending()),
+    };
+    let error = batch
+        .finish_child(&mut ledger, child, Err(SourceOnStderr.into()))
+        .unwrap_err();
+    let result = Err(batch_question_error(error, id, 1));
+    assert!(
+        batch
+            .finish(&mut ledger, result)
+            .unwrap_err()
+            .is::<SourceOnStderr>()
+    );
+    assert_eq!(ledger.status().unwrap().active, 3);
 }
