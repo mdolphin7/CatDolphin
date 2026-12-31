@@ -9,6 +9,8 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
+const INTERRUPTED: &str = "repair batch interrupted. Discard any report output";
+
 pub(super) fn execute(ledger: &mut Ledger, mut tasks: Vec<(String, Repair)>) -> Result<()> {
     if tasks[0].1.verify_pair {
         let [(_, a), (_, b)] = tasks.as_mut_slice() else {
@@ -60,15 +62,17 @@ pub(super) fn execute(ledger: &mut Ledger, mut tasks: Vec<(String, Repair)>) -> 
             Ok(true) => (),
             Ok(false) => {
                 ledger.finish(parent, Outcome::Cancelled)?;
-                return Err("repair batch interrupted".into());
+                return Err(INTERRUPTED.into());
             }
             Err(error) => {
                 ledger.finish(parent, Outcome::Failed)?;
                 return Err(error.into());
             }
         }
-    } else {
-        ledger.finish(parent, outcome)?;
+    } else if ledger.finish_cancellable(parent, outcome, || interrupt.is_finished())?
+        == Outcome::Cancelled
+    {
+        return Err(INTERRUPTED.into());
     }
     match result? {
         Outcome::Succeeded => {
@@ -79,7 +83,7 @@ pub(super) fn execute(ledger: &mut Ledger, mut tasks: Vec<(String, Repair)>) -> 
         }
         Outcome::Failed if spec.verify_pair => Err("repair pair did not pass".into()),
         Outcome::Failed => Err("one or more repairs failed".into()),
-        Outcome::Cancelled => Err("repair batch interrupted".into()),
+        Outcome::Cancelled => Err(INTERRUPTED.into()),
     }
 }
 
@@ -366,8 +370,13 @@ async fn run(
         }
         report["combined_patch"] = json!(patch);
     }
-    // A bounded write can complete after Ctrl-C. Never admit that report.
-    let delivered = crate::publish_json(&report);
+    // Preserve the diagnostic receipt for a child already cancelled during inference.
+    // For other reports the listener remains armed during blocked writes.
+    let mut bytes = serde_json::to_vec(&report)?;
+    bytes.push(b'\n');
+    let signal = interrupt.abort_handle();
+    let delivered =
+        crate::output::publish_cancellable(bytes, (), move || !cancelled && signal.is_finished());
     if !cancelled && interrupt.is_finished() {
         interrupt.await??;
         return Ok(Outcome::Cancelled);

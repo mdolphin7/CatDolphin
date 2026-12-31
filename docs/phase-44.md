@@ -10,7 +10,7 @@ jq -ej 'select(.integration == "passed") | .combined_patch | strings' pair.json
 
 Each child still reports its own proposal and verification counts. The host derives the combined diff from the tested bytes after both replay orders agree and all four suites pass. It merges overlapping or touching context ranges and omits the gap between disjoint ranges. It replays the result in a fresh temporary directory and checks byte equality before the final HEAD check. This step needs no model calls and runs no further project code.
 
-No combined diff is provided for ordinary batches, skipped or unsuccessful checks, or older reports. Discard output on interruption or nonzero exit. Exported patches contain source and are not authenticated. The offline task viewer continues to hide patches. The checkout stays unchanged.
+No combined diff is provided for ordinary batches, skipped or unsuccessful checks, or older reports. Wait for a successful exit before using the report. Cancellation stops a blocked writer, but bytes already sent cannot be recalled. Discard output on interruption or nonzero exit. Exported patches contain source and are not authenticated. The offline task viewer continues to hide patches. The checkout stays unchanged.
 
 ## Offline comparison
 
