@@ -379,6 +379,7 @@ impl Repair {
             self.symbol.as_deref().ok_or("missing task symbol")?,
             self.file.as_deref().ok_or("missing task file")?,
             self.test.as_deref().ok_or("missing task test")?,
+            self.local_rule.is_none(),
         )
         .await
         .map(|pair| pair.import_line)

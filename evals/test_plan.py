@@ -427,11 +427,14 @@ class PlanTest(unittest.TestCase):
             self.assertTrue(json.loads(out.stdout)['combined_patch'])
             self.assertFalse(git(self.root, 'status', '--porcelain'))
             step = (self.root/'test_step.py').read_text()
-            (self.root/'step_test.py').write_text(step.replace(', UNIT', ''))
-            self.plan['base'] = self.commit()
-            duplicate = self.invoke(self.plan, port=port, extra=flags)
-            self.assertTrue(duplicate.returncode and not duplicate.stdout)
-            self.assertIn('integration inputs unavailable', duplicate.stderr)
+            single = step.replace(', UNIT', '')
+            for approved, other in [(step, single), (single, step)]:
+                (self.root/'test_step.py').write_text(approved)
+                (self.root/'step_test.py').write_text(other)
+                self.plan['base'] = self.commit()
+                duplicate = self.invoke(self.plan, port=port, extra=flags)
+                self.assertTrue(duplicate.returncode and not duplicate.stdout)
+                self.assertIn('integration inputs unavailable', duplicate.stderr)
         self.assertEqual(len(requests), 2)
 
     def test_reviewed_pair_with_direct_boolean_assertions(self):

@@ -406,7 +406,6 @@ impl<'a> Project<'a> {
             .tests
             .lines()
             .nth(import_line.checked_sub(1).ok_or(mismatch)?)
-            .filter(|line| !line.contains(','))
             .and_then(|line| line.strip_prefix("from "))
             .and_then(|s| s.split_once(" import "))
             .ok_or(mismatch)?

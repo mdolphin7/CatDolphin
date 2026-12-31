@@ -26,8 +26,10 @@ and their citation requirements are unchanged.
 
 A direct test may import multiple distinct ASCII names on one line, as in
 `from fees import UNIT, charge`. Aliases, wildcards and parenthesized lists
-are outside this lookup. Downstream caller links and the local subtraction
-rule still require their original import forms.
+are outside this lookup. Separate names with commas and optional spaces or
+tabs. Reserved Python names are excluded. Grouped imports count toward
+ambiguity for reviewed model repairs. Downstream caller links and the local
+subtraction rule ignore grouped imports when selecting a test.
 
 ## Offline checks
 

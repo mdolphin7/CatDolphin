@@ -2,6 +2,8 @@
 
 const limit = 512 * 1024;
 const identifier = s => typeof s === 'string' && /^[A-Za-z_]\w{0,255}$/.test(s);
+const forbidden = new Set(('False None True __debug__ __peg_parser__ and as assert async await break class continue def del ' +
+  'elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield').split(' '));
 const safe = s => typeof s === 'string' && !/[\p{Cs}\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(s);
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const bytes = s => new TextEncoder().encode(s).length;
@@ -53,7 +55,9 @@ function parseTrace(report) {
     const stem = module.replaceAll('.', '/');
     check([stem, 'src/'+stem].some(p => source.path === p+'.py' || source.path === p+'/__init__.py'));
     if (direct && statement.excerpt.includes(',')) {
-      const names = statement.excerpt.slice(('from ' + module + ' import ').length).split(',').map(s => s.trim());
+      const names = statement.excerpt.slice(('from ' + module + ' import ').length).split(',')
+        .map(s => s.replace(/^[ \t]+|[ \t]+$/g, ''));
+      check([...module.split('.'), ...names].every(name => !forbidden.has(name)));
       check(names.every(identifier) && new Set(names).size === names.length && names.includes(definition(source)));
       return;
     }
@@ -104,7 +108,9 @@ function parseTrace(report) {
       const predicate = kind === 'Direct test' && line.endsWith(')') && line.slice(0, -1).trimEnd().endsWith(')') &&
         ['self.assertTrue(', 'self.assertFalse('].some(prefix =>
           line.startsWith(prefix) && line.slice(prefix.length).trimStart().startsWith(name + '('));
-      check(statement.line < assertion.line && (predicate ||
+      const integerFirst = kind === 'Direct test' && /^self\.assertEqual\(\s*[+-]?(?:0|[1-9]\d*)\s*,/.test(line) &&
+        line.slice(line.indexOf(',') + 1).trimStart().startsWith(name + '(');
+      check(statement.line < assertion.line && (predicate || integerFirst ||
         ['assert ', 'self.assertEqual('].some(prefix => line.startsWith(prefix + name + '('))));
       add(kind, source, assertion, [source, statement, assertion]);
     }

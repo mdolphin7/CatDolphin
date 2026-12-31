@@ -27,7 +27,7 @@ struct Operand {
     evidence: usize,
 }
 
-fn allowed(name: &str, python: bool) -> bool {
+pub(super) fn allowed(name: &str, python: bool) -> bool {
     // In addition to ASCII identifier syntax, module bindings have
     // additional language-specific restrictions, including strict-mode JS.
     let forbidden = if python {

@@ -42,16 +42,32 @@ test('binds references to source rows and preserves only reported citations', ()
 });
 
 test('allows distinct plain names only on direct test imports', () => {
-  for (const names of ['UNIT, scale', 'scale,UNIT']) {
+  for (const names of ['UNIT, scale', 'scale,UNIT', 'scale,\tUNIT']) {
     const data = sample();
     data.retrieved[7].excerpt = 'from lib import ' + names;
     assert.equal(parseTrace(data).links[1].kind, 'Direct test');
     data.retrieved[5].excerpt = 'from cart import total, UNIT';
     assert.throws(() => parseTrace(data));
   }
-  for (const names of ['scale, scale', 'scale, *', 'scale,', 'scale, x as y', 'scale_extra, UNIT']) {
+  for (const names of ['scale, scale', 'scale, *', 'scale,', 'scale, x as y', 'scale_extra, UNIT', 'scale, class', 'scale,\u00a0UNIT']) {
     const data = sample();
     data.retrieved[7].excerpt = 'from lib import ' + names;
+    assert.throws(() => parseTrace(data));
+  }
+});
+
+test('accepts integer-first direct tests with grouped imports only at direct endpoints', () => {
+  const data = sample();
+  data.retrieved[7].excerpt = 'from lib import scale, UNIT';
+  for (const number of ['4', '-12', '+0']) {
+    data.retrieved[8].excerpt = 'self.assertEqual(' + number + ', scale(2))';
+    assert.equal(parseTrace(data).links[1].kind, 'Direct test');
+  }
+  data.retrieved[6].excerpt = 'self.assertEqual(5, total(2))';
+  assert.throws(() => parseTrace(data));
+  data.retrieved[6].excerpt = 'assert total(2) == 5';
+  for (const number of ['04', '4.0', '4 + 0', '']) {
+    data.retrieved[8].excerpt = 'self.assertEqual(' + number + ', scale(2))';
     assert.throws(() => parseTrace(data));
   }
 });

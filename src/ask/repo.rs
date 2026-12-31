@@ -386,12 +386,12 @@ fn imported_paths(row: &Row, suffix: &str) -> Option<[String; 4]> {
 // Only direct tests may import sibling names. Caller edges keep their exact binding.
 fn grouped_import(row: &Row, name: &str) -> Option<[String; 4]> {
     let (module, names) = row.excerpt.strip_prefix("from ")?.split_once(" import ")?;
-    if !names.contains(',') {
+    if !names.contains(',') || !module.split('.').all(|part| integers::allowed(part, true)) {
         return None;
     }
     let mut seen = std::collections::BTreeSet::new();
-    for item in names.split(',').map(str::trim) {
-        if !identifier(item) || item.len() > 256 || !seen.insert(item) {
+    for item in names.split(',').map(|s| s.trim_matches([' ', '\t'])) {
+        if item.len() > 256 || !integers::allowed(item, true) || !seen.insert(item) {
             return None;
         }
     }
@@ -416,10 +416,15 @@ pub(crate) fn module_paths(module: &str) -> Option<[String; 4]> {
 
 // Only link visible lexical evidence. Never use a link as permission to execute a test.
 fn candidates(rows: &[Row], name: &str) -> (Vec<Candidate>, bool) {
-    candidates_in(rows, name, None)
+    candidates_in(rows, name, None, true)
 }
 
-fn candidates_in(rows: &[Row], name: &str, file: Option<&str>) -> (Vec<Candidate>, bool) {
+fn candidates_in(
+    rows: &[Row],
+    name: &str,
+    file: Option<&str>,
+    grouped: bool,
+) -> (Vec<Candidate>, bool) {
     let mut links = Vec::new();
     if !identifier(name) {
         return (links, false);
@@ -466,7 +471,7 @@ fn candidates_in(rows: &[Row], name: &str, file: Option<&str>) -> (Vec<Candidate
         }
         for import in group {
             let Some(paths) = imported_paths(import, &suffix).or_else(|| {
-                if file.is_none() {
+                if grouped {
                     grouped_import(import, name)
                 } else {
                     None
@@ -513,10 +518,11 @@ pub(crate) async fn confirm_pair(
     symbol: &str,
     file: &str,
     test: &str,
+    grouped: bool,
 ) -> Result<Candidate> {
     let mut remaining = SEARCH_BYTES;
     let rows = search_at(root, symbol, base, &mut remaining).await?;
-    let (mut links, truncated) = candidates(&rows, symbol);
+    let (mut links, truncated) = candidates_in(&rows, symbol, None, grouped);
     if !truncated && matches!(links.as_slice(), [pair] if pair.file == file && pair.test == test) {
         return Ok(links.remove(0));
     }
@@ -532,7 +538,7 @@ pub(crate) fn preview_pair(
 ) -> Result<Candidate> {
     let lookup = async {
         check_reviewed(root, base).await?;
-        let candidate = confirm_pair(root, base, symbol, file, test).await?;
+        let candidate = confirm_pair(root, base, symbol, file, test, true).await?;
         check_reviewed(root, base).await?;
         Ok(candidate)
     };
@@ -874,11 +880,16 @@ mod tests {
             row("test_rule.py", 1, ""),
             row("test_rule.py", 2, "assert ready(1)"),
         ];
-        for names in ["ready, LIMIT", "A,ready, B", "LIMIT, ready"] {
+        for names in [
+            "ready, LIMIT",
+            "A,ready, B",
+            "LIMIT, ready",
+            "ready,\tLIMIT",
+        ] {
             rows[1].excerpt = format!("from rule import {names}");
             assert_eq!(candidates(&rows, "ready").0.len(), 1);
             assert!(
-                super::candidates_in(&rows, "ready", Some("rule.py"))
+                super::candidates_in(&rows, "ready", Some("rule.py"), false)
                     .0
                     .is_empty()
             );
@@ -887,6 +898,8 @@ mod tests {
             "ready_more, LIMIT",
             "other as ready, LIMIT",
             "ready, *",
+            "ready, class",
+            "ready,\u{a0}LIMIT",
             "ready,",
             "ready, ready",
             "(ready, LIMIT)",
@@ -911,7 +924,7 @@ mod tests {
             rows.push(row("test_rule.py", 2, assertion));
             assert_eq!(candidates(&rows, "ready").0.len(), 1);
             assert!(
-                super::candidates_in(&rows, "ready", Some("rule.py"))
+                super::candidates_in(&rows, "ready", Some("rule.py"), false)
                     .0
                     .is_empty()
             );
