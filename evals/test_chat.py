@@ -188,6 +188,8 @@ class ChatTest(unittest.TestCase):
                                  text=True, capture_output=True, timeout=20)
         for timer in timers:
             timer.join()
+        self.assertIn('question 1: model call accounting blocked', out.stderr)
+        self.assertNotIn('Service?', out.stderr)
         self.assertTrue(out.returncode and not out.stdout)
         self.assertEqual(len(requests), 2)
         status = self.status()

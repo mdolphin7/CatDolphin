@@ -294,16 +294,26 @@ impl Chat {
         Ok(query)
     }
 
+    fn batch_entry(&self, docs: &Documents<'_>, line: &str) -> Result<(usize, Query)> {
+        let rest = line
+            .trim()
+            .strip_prefix("/rows ")
+            .ok_or("expected /rows NUMBER QUESTION")?;
+        let (numbers, prompt) = selected_question(rest.trim_start())?;
+        Ok((docs.extraction_index(numbers)?, self.query(prompt.into())?))
+    }
+
     async fn read_batch(&self, docs: &Documents<'_>, count: u8) -> Result<Vec<(usize, Query)>> {
         let mut plan = Vec::new();
-        for _ in 0..count {
-            let line = read_line().await?.ok_or("incomplete extraction batch")?;
-            let rest = line
-                .trim()
-                .strip_prefix("/rows ")
-                .ok_or("expected /rows NUMBER QUESTION for every batch entry")?;
-            let (numbers, prompt) = selected_question(rest.trim_start())?;
-            plan.push((docs.extraction_index(numbers)?, self.query(prompt.into())?));
+        for position in 1..=count {
+            let line = read_line()
+                .await
+                .map_err(|e| format!("batch question {position}: {e}"))?
+                .ok_or_else(|| format!("missing batch question {position} of {count}"))?;
+            let entry = self
+                .batch_entry(docs, &line)
+                .map_err(|e| format!("batch question {position}: {e}"))?;
+            plan.push(entry);
         }
         if read_line().await?.is_some() {
             return Err("extra input after extraction batch".into());
@@ -339,7 +349,7 @@ impl Chat {
         let result: Result<()> = (|| {
             let mut answers = Vec::new();
             let mut ids = Vec::new();
-            for (index, query) in plan {
+            for (position, (index, query)) in plan.into_iter().enumerate() {
                 batch.check()?;
                 docs.check_outputs()?;
                 docs.ask(
@@ -353,7 +363,8 @@ impl Chat {
                         answers.push(document_receipt(answer, Some(&[index]))?);
                         Ok(())
                     },
-                )?;
+                )
+                .map_err(|e| format!("batch {id} question {}: {e}", position + 1))?;
             }
             let status = ledger.status_for_runs(&ids)?;
             if status.runs.len() != usize::from(count) || !status.runs.iter().map(|r| r.id).eq(ids)

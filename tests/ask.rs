@@ -3429,17 +3429,26 @@ fn document_batch_checks_all_rows_before_spending_and_delivers_once() {
     fs::write(root.join("a"), "service Birch\n\n").unwrap();
     fs::write(root.join("b"), "owner Maple").unwrap();
     let flags = ["--extract", "--batch", "2"];
-    for tail in [
-        "",
-        "/quit\n",
-        "/rows 2 Blank?\n",
-        "/rows 4 Missing?\n",
-        "/rows 1,3 Both?\n",
-        "/rows 3 Owner?\nextra\n",
+    for (tail, reason) in [
+        ("", "missing batch question 2 of 2"),
+        ("/quit\n", "batch question 2: expected /rows"),
+        ("/rows 2 Blank?\n", "batch question 2: choose nonblank"),
+        ("/rows 4 Missing?\n", "batch question 2: choose 1-8"),
+        (
+            "/rows 1,3 Both?\n",
+            "batch question 2: expected one document row",
+        ),
+        (
+            "/rows 3 Owner?\nextra\n",
+            "extra input after extraction batch",
+        ),
     ] {
         let input = format!("/rows 1 Service?\n{tail}");
         let out = document_turn(root, 1, &flags, input.as_bytes());
         assert!(!out.status.success() && out.stdout.is_empty());
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(error.contains(reason), "{error}");
+        assert!(!error.contains('?'));
     }
     let db = root.join("ledger");
     assert!(Ledger::open(&db).unwrap().status().unwrap().runs.is_empty());
@@ -3485,6 +3494,9 @@ fn document_batch_checks_all_rows_before_spending_and_delivers_once() {
         assert_eq!((last.usage.calls, last.usage.unreported_calls), (2, 0));
         if attempt == 0 {
             assert!(!out.status.success() && out.stdout.is_empty());
+            let error = String::from_utf8(out.stderr).unwrap();
+            assert!(error.contains(&format!("batch {} question 2: answer is absent", parent.id)));
+            assert!(!error.contains("invented") && !error.contains("Owner?"));
             assert_eq!(parent.state, "failed");
             assert_eq!(last.state, "failed");
         } else {
